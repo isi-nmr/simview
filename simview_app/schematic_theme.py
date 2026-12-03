@@ -4,6 +4,7 @@ import pyqtgraph as pg
 from PyQt6.QtGui import QColor, QPainter, QPixmap
 from PyQt6.QtWidgets import QLabel, QWidget
 
+from .schematic_paths import SchematicPath
 
 def dark_diagram_color(color):
     hue, saturation, lightness, alpha = color.getHslF()
@@ -11,6 +12,7 @@ def dark_diagram_color(color):
 
 
 def theme_plot(plot, dark):
+    plot.schematic_dark = dark
     plot.setBackground("#151b23" if dark else "#f3f3f3")
     for location in ("left", "bottom"):
         axis = plot.getPlotItem().getAxis(location)
@@ -29,6 +31,13 @@ def theme_plot(plot, dark):
             item.setColor(dark_diagram_color(item.color))
         elif isinstance(item, pg.LinearRegionItem):
             item.setBrush(dark_diagram_color(item.brush.color()))
+        elif isinstance(item, SchematicPath):
+            pen = item.pen()
+            pen.setColor(dark_diagram_color(pen.color()))
+            item.setPen(pen)
+            brush = item.brush()
+            brush.setColor(dark_diagram_color(brush.color()))
+            item.setBrush(brush)
 
 
 def legend_swatches(dialog):

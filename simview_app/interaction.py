@@ -5,7 +5,9 @@ from bisect import bisect_left
 from collections import Counter
 from collections.abc import Collection
 from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 import pyqtgraph as pg
@@ -27,7 +29,8 @@ from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_
 from .ppg_phases import assign_rf_phases
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
-from .schematic_theme import legend_swatches, theme_plot, theme_swatches
+from .schematic_paths import MIN_BATCHED_EVENTS, SchematicTrace, schematic_paths
+from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, theme_swatches
 
 
 _PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -71,8 +74,37 @@ _SCHEMATIC_TICKS = [
 ]
 
 
+@dataclass
+class TimingCaption:
+    text: str
+    color: str
+    tooltip: str
+    item: pg.TextItem | None = None
+
+    def show(self, plot, x, y):
+        if self.item is None:
+            color = QColor(self.color)
+            if getattr(plot, "schematic_dark", False):
+                color = dark_diagram_color(color)
+            self.item = pg.TextItem(self.text, color=color)
+            self.item.setToolTip(self.tooltip)
+            self.item.cursor_channel = "Timing"
+            plot.addItem(self.item, ignoreBounds=True)
+        self.item.setPos(x, y)
+
+    def hide(self, plot):
+        if self.item is not None:
+            plot.removeItem(self.item)
+            self.item = None
+
+
 class SchematicPlotItem(pg.PlotItem):
     _rebuilding = False
+    _collecting_traces = False
+
+    def __init__(self, **kwargs):
+        self.schematic_traces = []
+        super().__init__(**kwargs)
 
     @contextmanager
     def rebuild(self):
@@ -81,6 +113,7 @@ class SchematicPlotItem(pg.PlotItem):
         try:
             yield
         finally:
+            self._collecting_traces = False
             self._rebuilding = False
             self.updateDecimation()
             self.updateParamList()
@@ -97,7 +130,18 @@ class SchematicPlotItem(pg.PlotItem):
         self.itemMeta.pop(item, None)
         super().removeItem(item)
 
+    def plot(self, *args, **kwargs):
+        if not self._collecting_traces:
+            return super().plot(*args, **kwargs)
+        trace = SchematicTrace(*args, **kwargs)
+        self.schematic_traces.append(trace)
+        return trace
+
+    def listDataItems(self):
+        return super().listDataItems() + self.schematic_traces
+
     def clear_schematic_items(self):
+        self.schematic_traces.clear()
         scene = self.scene()
         if self.legend is not None or scene is None:
             self.clear()
@@ -480,23 +524,69 @@ class InteractionMixin:
                     break
 
         swatches = legend_swatches(dialog)
+        render_timer = QTimer(dialog)
+        render_timer.setInterval(1)
+        pending_render = None
+        pending_view = None
 
-        def render(combo_index: int, *, keep_view: bool = False, events: list[dict] | None = None) -> None:
+        def finish_render():
+            nonlocal pending_render, pending_view
+            render_timer.stop()
+            if pending_render is not None:
+                pending_render.close()
+                pending_render = None
+            pending_view = None
+            schematic.setUpdatesEnabled(True)
+
+        def advance_render():
+            if pending_render is None:
+                return
             dialog.setUpdatesEnabled(False)
             try:
-                render_section(combo_index, keep_view=keep_view, events=events)
+                next(pending_render)
+            except StopIteration:
+                finish_render()
+            except Exception:
+                finish_render()
+                raise
             finally:
                 dialog.setUpdatesEnabled(True)
 
-        def render_section(combo_index: int, *, keep_view: bool, events: list[dict] | None) -> None:
+        render_timer.timeout.connect(advance_render)
+        dialog.finished.connect(finish_render)
+
+        def render(combo_index: int, *, keep_view: bool = False, events: list[dict] | None = None) -> None:
+            nonlocal pending_render, pending_view
+            previous_view = pending_view or view_box.viewRange()
+            finish_render()
+            full_ppg = section_combo.itemData(combo_index) == "structure"
+            if full_ppg and events is None:
+                events = self.build_full_ppg_schematic_events()
+            previous_range = previous_view if keep_view else None
+            steps = render_section(combo_index, previous_range=previous_range, events=events)
+            if full_ppg and len(events) >= MIN_BATCHED_EVENTS:
+                # Leave the old frame on screen while the next one is assembled.
+                pending_render, pending_view = steps, previous_view
+                schematic.setUpdatesEnabled(False)
+                timeline_slider.setEnabled(False)
+                time_range.setText("Drawing sequence…")
+                render_timer.start()
+                return
+            dialog.setUpdatesEnabled(False)
+            try:
+                for _ in steps:
+                    pass
+            finally:
+                dialog.setUpdatesEnabled(True)
+
+        def render_section(combo_index: int, *, previous_range, events: list[dict] | None):
             selection = section_combo.itemData(combo_index)
             full_ppg = selection == "structure"
             shown = {name for name, box in channel_boxes.items() if box.isChecked()} if full_ppg else _PPG_CHANNELS
             for name, entry in legend_entries.items():
                 entry.setVisible(name in shown if name in channel_boxes else full_ppg)
-            previous_range = view_box.viewRange() if keep_view else None
             scroll = schematic_scroll.verticalScrollBar()
-            scroll_position = scroll.value() if keep_view else 0
+            scroll_position = scroll.value() if previous_range is not None else 0
             view_box.separate_zoom = full_ppg
             view_box.fit_range = None
             delay_scale_label.setVisible(full_ppg)
@@ -510,7 +600,7 @@ class InteractionMixin:
                 + "   Drag: pan   Double-click: reset"
             )
             if full_ppg:
-                self.render_full_ppg_schematic(
+                yield from self.full_ppg_schematic_steps(
                     schematic, delay_scale=delay_scale.currentData(),
                     shown_channels=shown,
                     combine_gradients=combine_box.isChecked(),
@@ -567,7 +657,7 @@ class InteractionMixin:
             def set_loop_expansion(expanded):
                 self.expand_ppg_loops = expanded
                 self.__dict__.pop("ppg_expanded_loops", None)
-                render(section_combo.currentIndex())
+                render(section_combo.currentIndex(), keep_view=True)
 
             expand_loops.toggled.connect(set_loop_expansion)
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
@@ -970,19 +1060,27 @@ class InteractionMixin:
         cls, events: list[dict], records: list[dict], parameters: dict, vector_lists: Collection[str] = (),
     ) -> list[dict]:
         """Select iterations for gradient lists advanced by a compiled loop."""
+        candidates = [event for event in events
+                      if event["kind"] == "gradient" and "loop_list_indices" not in event]
+        if not candidates:
+            return events
+        indices = [event["record_index"] for event in candidates]
         for loop in reversed(events):
             count = loop.get("count")
             start = loop.get("start_record_index")
             if loop["kind"] != "loop" or not isinstance(count, int) or count <= 1 or start is None:
                 continue
             stop = loop["record_index"]
+            matching = candidates[bisect_left(indices, start):bisect_left(indices, stop)]
+            if not matching:
+                continue
             advanced = {
                 name for record in records[start:stop]
                 for name in re.findall(r"\b([A-Za-z_]\w*)\.inc\b", record["text"].partition(";")[0])
             }
             gradients = [
                 (event, set(re.findall(r"\b[A-Za-z_]\w*\b", event["text"].partition(";")[0])))
-                for event in events if event["kind"] == "gradient" and start <= event["record_index"] < stop
+                for event in matching
             ]
             names = {
                 name for _, symbols in gradients for name in symbols
@@ -997,11 +1095,11 @@ class InteractionMixin:
             components = [axis for name, values in lists.items()
                           for axis in ([values[i::3] for i in range(3)] if name in vector_lists else [values])]
             sample_count = min(count, *(len(axis) for axis in components))
-            indices = cls.representative_gradient_indices(components, sample_count)
+            samples = cls.representative_gradient_indices(components, sample_count)
             for event, symbols in gradients:
                 indexed_lists = symbols & lists.keys()
-                if indexed_lists and "loop_list_indices" not in event:
-                    event["phase_encode_indices"] = indices
+                if indexed_lists:
+                    event["phase_encode_indices"] = samples
                     event["indexed_gradient_lists"] = indexed_lists
         return events
 
@@ -1301,12 +1399,17 @@ class InteractionMixin:
 
     @staticmethod
     def layout_ppg_timing_labels(
-        plot: pg.PlotWidget, labels: list[tuple[float, float, pg.TextItem, bool]],
+        plot: pg.PlotWidget, labels: list[tuple[float, float, TimingCaption, bool]],
     ) -> None:
         view = plot.getViewBox()
         # Place wider brackets first so long durations stay readable in the overview.
         labels = sorted(labels, key=lambda label: label[1] - label[0], reverse=True)
-        bounds = [item.boundingRect() for _, _, item, _ in labels]
+        document = QtGui.QTextDocument()
+        widths = {}
+        for _, _, caption, _ in labels:
+            if caption.text not in widths:
+                document.setPlainText(caption.text)
+                widths[caption.text] = document.idealWidth()
         previous_geometry = None
 
         def layout(*_args) -> None:
@@ -1321,13 +1424,13 @@ class InteractionMixin:
             # Delay captions have the first row. Keep the remaining rows for
             # phase and frequency captions, with details on their markers.
             rows: list[list[tuple[float, float]]] = [[] for _ in range(_PPG_TIMING_ROWS)]
-            for (left, right, item, fit_bracket), rect in zip(labels, bounds, strict=True):
+            for left, right, caption, fit_bracket in labels:
                 visible_left = max(left, view_left)
                 visible_right = min(right, view_right)
-                width = rect.width()
+                width = widths[caption.text]
                 if (visible_right <= visible_left or width + 4 > view_width
                         or fit_bracket and width + 4 > (visible_right - visible_left) * pixels_per_unit):
-                    item.hide()
+                    caption.hide(plot)
                     continue
                 center = (visible_left + visible_right) / 2
                 pixel = (center - view_left) * pixels_per_unit
@@ -1344,10 +1447,9 @@ class InteractionMixin:
                     spans.insert(index, (label_left, label_right))
                     break
                 else:
-                    item.hide()
+                    caption.hide(plot)
                     continue
-                item.setPos(view_left + label_left / pixels_per_unit, -0.58 - _PPG_TIMING_ROW_STEP * row)
-                item.show()
+                caption.show(plot, view_left + label_left / pixels_per_unit, -0.58 - _PPG_TIMING_ROW_STEP * row)
 
         plot._ppg_timing_layout = layout
         view.sigXRangeChanged.connect(layout)
@@ -1416,12 +1518,26 @@ class InteractionMixin:
         shown_channels: Collection[str] | None = None, combine_gradients: bool = False,
         autoscale_gradients: bool = False, step_loop=None, toggle_loop=None, events: list[dict] | None = None,
     ) -> dict[str, float | None]:
+        steps = self.full_ppg_schematic_steps(
+            plot, delay_scale=delay_scale, shown_channels=shown_channels, combine_gradients=combine_gradients,
+            autoscale_gradients=autoscale_gradients, step_loop=step_loop, toggle_loop=toggle_loop, events=events,
+        )
+        try:
+            while True:
+                next(steps)
+        except StopIteration as finished:
+            return finished.value
+
+    def full_ppg_schematic_steps(
+        self, plot, *, delay_scale, shown_channels, combine_gradients, autoscale_gradients,
+        step_loop, toggle_loop, events,
+    ):
         plot_item = plot.getPlotItem()
         with plot_item.rebuild() if isinstance(plot_item, SchematicPlotItem) else nullcontext():
-            return self._render_full_ppg_schematic(
+            return (yield from self._render_full_ppg_schematic(
                 plot, delay_scale, shown_channels, combine_gradients, autoscale_gradients,
                 step_loop, toggle_loop, events,
-            )
+            ))
 
     def _render_full_ppg_schematic(
         self, plot, delay_scale, shown_channels, combine_gradients, autoscale_gradients,
@@ -1432,6 +1548,10 @@ class InteractionMixin:
         self.clear_schematic(plot)
         if events is None:
             events = self.build_full_ppg_schematic_events()
+        plot_item = plot.getPlotItem()
+        batch_paths = isinstance(plot_item, SchematicPlotItem) and len(events) >= MIN_BATCHED_EVENTS
+        if batch_paths:
+            plot_item._collecting_traces = True
         delay_lengths = {}
         structure = self.pulseProgramStructure
         recorded_candidates = []
@@ -1545,7 +1665,7 @@ class InteractionMixin:
             plot.plot([0.0, total_width], [value, value], pen=pg.mkPen("#777777"))
 
         loop_row_ends: list[float] = []
-        timing_labels: list[tuple[float, float, pg.TextItem, bool]] = []
+        timing_labels: list[tuple[float, float, TimingCaption, bool]] = []
         label_metrics = QtGui.QFontMetrics(plot.font())
         units_per_pixel = total_width / max(1000, plot.width() - 60)
         rf_label_end = -np.inf
@@ -1570,13 +1690,14 @@ class InteractionMixin:
             marker = plot.plot([left, left], [-0.12, -0.29], pen=pg.mkPen(color, width=2))
             marker.setToolTip(tooltip)
             cursor_samples(marker, name, [left, right], value, channel="Timing")
-            item = pg.TextItem(caption, color=color, anchor=(0, 0))
-            item.setToolTip(tooltip)
-            item.cursor_channel = "Timing"
-            plot.addItem(item, ignoreBounds=True)
-            timing_labels.append((left, max(right, left + total_width * 1e-6), item, False))
+            label = TimingCaption(caption, color, tooltip)
+            timing_labels.append((left, max(right, left + total_width * 1e-6), label, False))
 
+        slice_deadline = perf_counter() + .012
         for index, (event, left, right) in enumerate(positioned):
+            if batch_paths and perf_counter() >= slice_deadline:
+                yield
+                slice_deadline = perf_counter() + .012
             _, physical_start, physical_end = scheduled[index]
             center = (left + right) * 0.5
             kind, text = str(event["kind"]), str(event["text"])
@@ -1614,11 +1735,7 @@ class InteractionMixin:
                 self.add_schematic_hover_region(plot, left, right, -0.82, -0.25, tooltip, channel="Timing")
                 named_duration = token and not _PPG_TIME.fullmatch(token)
                 caption = f"{token} · {length}" if named_duration else length
-                item = pg.TextItem(caption, color=color, anchor=(0.0, 0.0))
-                item.setToolTip(tooltip)
-                item.cursor_channel = "Timing"
-                plot.addItem(item, ignoreBounds=True)
-                timing_labels.append((left, right, item, True))
+                timing_labels.append((left, right, TimingCaption(caption, color, tooltip), True))
             annotations = [
                 (f"{role} {channel}", self.format_ppg_frequency(lower, upper),
                  f"Compiled frequency offset · {symbol}", _PPG_FREQUENCY_COLOR)
@@ -1972,6 +2089,9 @@ class InteractionMixin:
                 for position, name in ticks
             ]
             self.configure_schematic_lanes(plot, ticks)
+        if batch_paths:
+            for item in schematic_paths(plot_item.schematic_traces):
+                plot.addItem(item, ignoreBounds=True)
         timing_bottom = -0.65 - _PPG_TIMING_ROW_STEP * _PPG_TIMING_ROWS
         plot.setYRange(timing_bottom, top + _PPG_LOOP_ROW_STEP * len(module_row_ends), padding=0)
         if timing_labels:

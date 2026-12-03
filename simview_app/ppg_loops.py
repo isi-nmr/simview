@@ -124,13 +124,15 @@ def ppg_frequency_offsets(
             if name not in lists:
                 continue
             values = lists[name]
+            if (positions := records[index].get("loop_list_indices")) is not None:
+                value = float(values[positions[name] % len(values)])
+                offsets.setdefault(index, []).append(("Rx" if receive else "Tx", f"f{channel}", symbol, value, value))
+                continue
             enclosing = [
                 end for end, advances in strides.items()
                 if name in advances and loops[end]["start_record_index"] <= index < end
             ]
-            if (positions := records[index].get("loop_list_indices")) is not None:
-                selected = values[[positions[name] % len(values)]]
-            elif enclosing:
+            if enclosing:
                 end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"])
                 stride = strides[end][name]
                 count = min(loops[end]["count"], len(values) // gcd(stride, len(values)))

@@ -83,6 +83,72 @@ def test_schematic_timeline_slider_tracks_zoom_and_pan(qapp, isolated_settings):
         gui.close()
 
 
+def test_dense_schematic_batches_paths_and_keeps_individual_readings(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    program = "start, 10u grad_ramp{0,0,20}\n100u\nlo to start times NSlices\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("dense.ppg")),
+                                                {"NSlices": "160"}, "dense.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    gui.expand_ppg_loops = True
+    plot = SchematicPlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        traces = plot.listDataItems()
+        regions = [item for item in plot.getPlotItem().items if isinstance(item, QtWidgets.QGraphicsPathItem)]
+        assert 0 < len(regions) < len(traces) / 10
+        ramps = [trace for trace in traces if trace.toolTip().startswith("Gz PPG expression:")]
+        assert len(ramps) == 160
+        assert waveform_values_at(plot, ramps[-1].getData()[0][-1], 1.)[:2] == ("Gz", {"Gz": "20%"})
+        assert plot.cursor_time_from_x(float("inf")) == pytest.approx(.0176)
+    finally:
+        gui.clear_schematic(plot)
+        plot.close()
+
+
+def test_unfolded_schematic_yields_to_gui_and_keeps_zoom(qapp, isolated_settings):
+    gui = GUIapp()
+    gui.expand_ppg_loops = False
+    records = program_records("start, 10u grad_ramp{0,0,20}\n100u\nlo to start times NSlices\n",
+                              Path("dense.ppg"))
+    gui.pulseProgramStructure = evaluate_program(records, {"NSlices": "160"}, "dense.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    gui.show_sequence_schematic()
+    dialog = gui._sequenceSchematicDialog
+    plot = dialog.findChild(pg.PlotWidget)
+    expand = next(box for box in dialog.findChildren(QtWidgets.QCheckBox) if box.text() == "Expand loops")
+    try:
+        plot.setXRange(0, .5, padding=0)
+        old_count = len(plot.listDataItems())
+        beats = []
+        heartbeat = QtCore.QTimer(dialog)
+        heartbeat.timeout.connect(lambda: beats.append(len(plot.listDataItems())))
+        heartbeat.start(1)
+        expand.click()
+        assert len(plot.listDataItems()) == old_count
+        deadline = time.monotonic() + 5
+        while plot.cursor_time_from_x is None or plot.cursor_time_from_x(float("inf")) < .017:
+            assert time.monotonic() < deadline
+            QtTest.QTest.qWait(5)
+        # A cursor transform is installed before curves finish; wait for Qt to paint the final frame.
+        while not plot.updatesEnabled():
+            assert time.monotonic() < deadline
+            QtTest.QTest.qWait(5)
+        assert any(old_count < count < len(plot.listDataItems()) for count in beats)
+        assert plot.viewRange()[0] == pytest.approx((0, .5))
+        expand.click()
+        assert len(plot.listDataItems()) == old_count
+        expand.click()
+        assert not plot.updatesEnabled()
+        expand.click()
+        qapp.processEvents()
+        assert plot.updatesEnabled()
+        assert len(plot.listDataItems()) == old_count
+        assert plot.viewRange()[0] == pytest.approx((0, .5))
+    finally:
+        dialog.close()
+        gui.close()
+
+
 @pytest.fixture(scope="session")
 def qapp() -> QtWidgets.QApplication:
     app = QtWidgets.QApplication.instance()
@@ -632,17 +698,21 @@ def test_full_ppg_scales_idle_delays_and_keeps_their_duration_labels(qapp: QtWid
         "parameters": {"d0": 0.8, "d1": 0.001},
     }
     plot = pg.PlotWidget()
+    plot.resize(1000, 500)
+    plot.show()
+    qapp.processEvents()
     widths = {}
     for scale in ("proportional", "compressed", "uniform"):
         gui.render_full_ppg_schematic(plot, delay_scale=scale)
-        labels = {item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem)}
-        assert {"d0 · 800 ms", "d1 · 1 ms"} <= labels
-        widths[scale] = [
-            np.ptp(curve.getData()[0]) for curve in plot.listDataItems() if curve.toolTip().startswith("PPG delay:")
-        ]
+        delays = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("PPG delay:")]
+        widths[scale] = [np.ptp(curve.getData()[0]) for curve in delays]
+        for curve, caption in zip(delays, ("d0 · 800 ms", "d1 · 1 ms"), strict=True):
+            plot.setXRange(*curve.getData()[0][[0, -1]], padding=0)
+            assert any(item.toPlainText() == caption for item in plot.items() if isinstance(item, pg.TextItem))
     assert widths["proportional"][0] / widths["proportional"][1] == pytest.approx(800)
     assert widths["compressed"][0] < widths["proportional"][0] / 10
     assert widths["uniform"][0] == pytest.approx(widths["uniform"][1])
+    plot.close()
 
 
 @pytest.mark.parametrize("scale", ["proportional", "uniform"])
@@ -720,7 +790,9 @@ def test_full_ppg_labels_rf_and_gradient_durations(qapp: QtWidgets.QApplication)
     gui.render_full_ppg_schematic(plot)
 
     labels = {item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem)}
-    assert {"d4 · 144 µs", "p0 · 2.1 ms", "p1 · 1.7 ms"} <= labels
+    assert {"p0 · 2.1 ms", "p1 · 1.7 ms"} <= labels
+    assert any(line.toolTip().startswith("PPG gradient: d4\nDuration: 144 µs") for line in plot.listDataItems())
+    plot.close()
 
 
 def test_full_ppg_shows_compiled_preparation_despite_saved_method_flags(
@@ -756,7 +828,8 @@ def test_full_ppg_shows_compiled_preparation_despite_saved_method_flags(
     gui.render_full_ppg_schematic(plot)
 
     labels = {item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem)}
-    assert {"FOV saturation", "fovWait · 144 µs"} <= labels
+    assert "FOV saturation" in labels
+    assert any(line.toolTip().startswith("PPG delay: fovWait\nDuration: 144 µs") for line in plot.listDataItems())
     assert "Fat suppression" not in labels
     assert any(curve.toolTip().startswith("PPG RF pulse: fovPul") for curve in plot.listDataItems())
     plot.close()
@@ -1270,12 +1343,13 @@ def test_full_ppg_dense_preparation_keeps_waveforms_visible(qapp: QtWidgets.QApp
 
     intervals = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("PPG gradient: d4")]
     assert len(intervals) == 25
-    labels = [item for item in plot.items() if isinstance(item, pg.TextItem) and item.toPlainText() == "d4 · 144 µs"]
-    assert len(labels) == 25
-    assert not any(label.isVisible() for label in labels)
+    def gradient_captions():
+        return [item for item in plot.items() if isinstance(item, pg.TextItem) and item.toPlainText() == "d4 · 144 µs"]
+
+    assert not gradient_captions()
     plot.setXRange(0, intervals[7].getData()[0][-1], padding=0)
     qapp.processEvents()
-    labels = [label for label in labels if label.isVisible()]
+    labels = gradient_captions()
     assert len(labels) == 8
     assert len({label.pos().y() for label in labels}) == 1
     view = plot.getViewBox()
@@ -1333,7 +1407,7 @@ def test_full_ppg_delay_labels_fit_the_visible_bracket(qapp: QtWidgets.QApplicat
     label = next(item for item in visible_labels() if item.toPlainText() == "10 µs")
     assert left < label.pos().x() < end and label.pos().y() < -.48
     plot.setXRange(end - .001, end + 4, padding=0)
-    assert not label.isVisible() and short_bracket.isVisible()
+    assert label.scene() is None and short_bracket.isVisible()
     plot.setXRange(fitted_x[1], fitted_x[1] + 4, padding=0)
     assert not any(item.toolTip().startswith(("PPG delay:", "PPG gradient:")) for item in visible_labels())
     assert plot.viewRange()[1] == fitted_y
