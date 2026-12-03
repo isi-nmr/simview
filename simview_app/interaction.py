@@ -2117,9 +2117,6 @@ class InteractionMixin:
 
     @staticmethod
     def render_ppg_adc_window(plot: pg.PlotWidget, left: float, right: float, caption: str) -> None:
-        region = pg.LinearRegionItem((left, right), movable=False, brush=pg.mkBrush(70, 120, 210, 45), pen=None)
-        region.setZValue(-10)
-        plot.addItem(region)
         curve = plot.plot([left, right], [.28, .28], pen=pg.mkPen(_ADC_COLOR, width=3),
                           fillLevel=.06, brush=pg.mkBrush(70, 120, 210, 110))
         cursor_samples(curve, "ADC", [left, right], "Acquiring")

@@ -960,6 +960,7 @@ def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
     gui.render_full_ppg_schematic(plot, delay_scale="proportional")
 
     adc, = [curve for curve in plot.listDataItems() if curve.toolTip() == "ADC · 100 µs"]
+    assert not any(isinstance(item, pg.LinearRegionItem) for item in plot.getPlotItem().items)
     start, end = adc.getData()[0]
     assert plot.cursor_time_from_x(start) == pytest.approx(20e-6)
     assert plot.cursor_time_from_x(end) == pytest.approx(120e-6)
