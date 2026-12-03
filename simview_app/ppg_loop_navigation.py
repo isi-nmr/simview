@@ -108,6 +108,8 @@ def select_loop_records(records, loops, structure, aliases, selections):
     registers = tuple(name for name in phases if re.fullmatch(r"ph\d+", name))
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
              | {name.casefold() for name in gradient_names})
+    if "grad_matrix" in structure["parameters"]:
+        names.add("grad_matrix")
     changes = [pointer_updates(code, names, registers, structure, aliases) for code in codes]
 
     def summarize(node):

@@ -149,9 +149,11 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     delays, delay_lists, frequencies = {}, {}, {}
     gradient_vectors = set()
     gradient_scalars = set()
+    uses_polarity_list = False
     delay_updates = set()
     for record in records:
         code = record["text"].partition(";")[0].strip()
+        uses_polarity_list |= bool(re.search(r"\bplusminus\b", code))
         reference = LIST_REFERENCE.fullmatch(code)
         if not reference:
             scale = DELAY_SCALE.fullmatch(code)
@@ -202,6 +204,15 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 gradient_scalars.add(name)
             if "grad_vector" in kind and isinstance(value, list) and value and len(value) % 3 == 0:
                 gradient_vectors.add(name)
+    if uses_polarity_list:
+        parameters.setdefault("plusminus", [1., -1.])
+        gradient_scalars.add("plusminus")
+    # ParaVision stores each logical axis as a column of the logical-to-magnet transform.
+    for name in ("ACQ_grad_matrix", "ACQ_GradientMatrix"):
+        values = parameters.get(name)
+        if isinstance(values, list) and values and len(values) % 9 == 0 and np.isfinite(values).all():
+            parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()
+            break
     structure = dict(source=source, records=records, parameters=parameters, compiled_delays=delays,
                      compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
                      frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,

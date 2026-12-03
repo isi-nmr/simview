@@ -1562,6 +1562,9 @@ class InteractionMixin:
                         np.clip(values[indices_by_length[values.size]], -1.0, 1.0).tolist()
                         for values in compiled_target
                     ]
+                if (targets := event.get("programmed_gradient_targets")) is not None:
+                    compiled_values = [[float(np.clip(value / 100., -1., 1.)) if np.isfinite(value) else None
+                                        for value in axis] for axis in targets]
                 shape_unavailable = shaped and compiled_target is None
                 if gradient_off:
                     active_axes = [
@@ -1571,7 +1574,8 @@ class InteractionMixin:
                 elif compiled_values is not None:
                     active_axes = [
                         index for index, targets in enumerate(compiled_values)
-                        if any(targets) or any(state is None or abs(state) > 1e-12 for state in gradient_states[index])
+                        if any(target is None or target for target in targets)
+                        or any(state is None or abs(state) > 1e-12 for state in gradient_states[index])
                     ]
                 elif gradient_options & {"magnet_coord", "rps_coord"} or len(components) != 3:
                     active_axes = range(3)
@@ -1962,17 +1966,21 @@ class InteractionMixin:
         sample_x = np.append(sample_positions, right)
         endpoints = []
         gradient_hovers: dict[float, list[str]] = {}
+        programmed_axes = event.get("programmed_gradient_axes", (False, False, False))
         for index, (axis, samples) in enumerate(zip(_PPG_GRADIENTS, values, strict=True)):
             samples = np.unique(np.atleast_2d(samples), axis=0)
             heights = np.clip(samples / 100.0, -1.0, 1.0)
             endpoints.append(np.unique(heights[:, -1]).tolist())
             lane = lanes.get(axis)
-            if lane is None or (not np.any(heights) and all(state == 0.0 for state in previous[index])):
+            zero = not np.any(heights)
+            if lane is None or (zero and not programmed_axes[index] and all(state == 0.0 for state in previous[index])):
                 continue
             low, high = samples[:, -1].min(), samples[:, -1].max()
             end_samples = f"{low:.6g}%" if low == high else f"{low:.6g}% to {high:.6g}%"
+            zero_message = "The programmed waveform is zero in this iteration.\n" if zero and programmed_axes[index] else ""
             tooltip = (
                 f"{axis} {origin} gradient\nEnd amplitude: {end_samples}\n"
+                f"{zero_message}"
                 f"Programmed duration: {self.format_ppg_duration(duration)}\n"
                 f"Source: {event['source']}:{event['line']}\n{event['text']}"
             )

@@ -252,6 +252,39 @@ def test_live_ppg_loop_arrows_follow_nested_program_lists(qapp, isolated_setting
         gui.close()
 
 
+def test_source_shape_edit_keeps_zero_iteration_visible_and_renders_the_new_samples(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.expand_ppg_loops = False
+    records = program_records(
+        "define delay Window = {$Duration}\n"
+        "define list<grad_shape> Shape = {$Samples}\n"
+        "define list<grad_scalar> OnOff = {0, 1}\n"
+        "start, Window grad_shape{0,0,Shape()*OnOff}\n"
+        "0u OnOff.inc\nlo to start times 2\n",
+        Path("shape.ppg"),
+    )
+    plot = pg.PlotWidget()
+    try:
+        for duration, samples in ((.002, "2 4"), (.0002, "3 5")):
+            gui.pulseProgramStructure = evaluate_program(
+                records, {"Duration": str(duration), "Samples": f"( 2 )\n{samples}"}, "shape.ppg",
+            )
+            gui.pulseProgramStructure["execute_counted_loops"] = True
+            gui.ppg_loop_iterations = {}
+            gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+            zero, = [line for line in plot.listDataItems()
+                     if "The programmed waveform is zero in this iteration" in line.toolTip()]
+            assert plot.cursor_time_from_x(zero.getData()[0][-1]) == pytest.approx(duration)
+            loop = next(event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop")
+            gui.ppg_loop_iterations = {loop["selection_key"]: 1}
+            gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+            trace, = [line for line in plot.listDataItems() if line.toolTip().startswith("Gz programmed gradient")]
+            _, readings, _ = waveform_values_at(plot, trace.getData()[0][0], 1.)
+            assert list(readings.values()) == [f"{samples.split()[0]}%"]
+    finally:
+        plot.close()
+
+
 def test_full_ppg_uses_caption_for_expanded_epi_loop(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.pulseProgramStructure = {

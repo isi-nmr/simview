@@ -259,6 +259,8 @@ class ProgramExecutionView:
                 self.execution_status = "Preview uses the current method values."
             structure = self.pulseProgramStructure
             lists = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
+            if "grad_matrix" in structure["parameters"]:
+                lists.add("grad_matrix")
             return with_gradient_list_indices(expanded, structure["parameters"], lists)
         except ValueError as error:
             self.execution_status = f"Schematic preview. {error}."

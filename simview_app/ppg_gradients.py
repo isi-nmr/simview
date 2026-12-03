@@ -98,6 +98,15 @@ def gradient_samples(text, parameters, *, iteration=0, indexed_lists=(), list_in
     return samples if np.isfinite(samples).all() else None
 
 
+def gradient_matrix(parameters, list_indices, options):
+    matrices = parameters.get("grad_matrix")
+    if not matrices or set(options) & {"magnet_coord", "xyzb0", "shims"}:
+        return None
+    index = (list_indices or {}).get("grad_matrix", 0) % len(matrices)
+    matrix = np.asarray(matrices[index])
+    return matrix if np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-5, rtol=0.) else None
+
+
 class ProgramGradientView:
     """Supply source-derived gradient samples to SimView's existing PPG renderer."""
 
@@ -115,15 +124,36 @@ class ProgramGradientView:
             return events
         parameters = self.pulseProgramStructure["parameters"]
         for event in events:
-            if event.get("gradient_command") in ("grad_ramp", "grad_off", "groff") and BARE_TRANSITION.match(event["text"]):
+            command = event.get("gradient_command")
+            if command in ("grad_ramp", "grad_off", "groff") and BARE_TRANSITION.match(event["text"]):
                 event.update(duration=0.0, duration_token=None)
-            if event.get("gradient_command") != "grad_shape" or "compiled_gradient_samples" in event:
+            if command not in ("grad_ramp", "grad_shape"):
                 continue
             indices = event.get("phase_encode_indices", [0])
+            lists = event.get("indexed_gradient_lists", ())
+            pointers = event.get("gradient_list_indices")
+            matrix_pointers = event.get("loop_list_indices", pointers)
+            matrix = gradient_matrix(parameters, matrix_pointers,
+                                     (option.casefold() for option in event["gradient_options"]))
+            if command == "grad_ramp":
+                components = event["gradient_components"]
+                components = components * 3 if len(components) == 1 else components
+                if matrix is not None and len(components) == 3:
+                    logical = np.asarray([
+                        [self.resolve_ppg_gradient_component(component, axis, index, indexed_lists=lists,
+                                                             list_indices=pointers) for index in indices]
+                        for axis, component in enumerate(components)
+                    ], dtype=float)
+                    # Preserve unresolved components only on the physical axes they affect.
+                    known = matrix @ np.nan_to_num(logical)
+                    unknown = (np.abs(matrix) > 1e-12) @ np.isnan(logical)
+                    event["programmed_gradient_targets"] = np.where(unknown, np.nan, known)
+                continue
+            if "compiled_gradient_samples" in event:
+                continue
             waveforms = [
-                gradient_samples(event["text"], parameters, iteration=index,
-                                 indexed_lists=event.get("indexed_gradient_lists", ()),
-                                 list_indices=event.get("gradient_list_indices"))
+                gradient_samples(event["text"], parameters, iteration=index, indexed_lists=lists,
+                                 list_indices=pointers)
                 for index in indices
             ]
             if all(waveform is not None for waveform in waveforms):
@@ -134,8 +164,13 @@ class ProgramGradientView:
                         continue
                 else:
                     waveform = waveforms[0]
+                active = [component not in {"0", "0.", "0.0"} for component in event["gradient_components"][:3]]
+                if matrix is not None:
+                    waveform = np.einsum("ab,b...->a...", matrix, waveform)
+                    active = (np.abs(matrix) > 1e-12) @ active
                 event["compiled_gradient_samples"] = waveform
                 event["programmed_gradient"] = True
+                event["programmed_gradient_axes"] = tuple(active)
         return events
 
     def render_recorded_ppg_gradient(self, plot, event, left, right, profile, previous, colors, lanes,
@@ -166,9 +201,17 @@ class ProgramGradientView:
         if any(isinstance(values := parameters.get(name), list) and len(set(values)) > 1
                for name in advanced & symbols):
             return result
-        waveforms = [gradient_samples(code, parameters, list_indices=record.get("gradient_list_indices"))
-                     for record, code in shaped]
-        if not waveforms or any(waveform is None for waveform in waveforms):
+        waveforms = []
+        for record, code in shaped:
+            pointers = record.get("gradient_list_indices")
+            waveform = gradient_samples(code, parameters, list_indices=pointers)
+            if waveform is None:
+                return result
+            qualifiers = (SHAPED_GRADIENT.search(code)[1] or "").split(",")
+            matrix = gradient_matrix(parameters, record.get("loop_list_indices", pointers),
+                                     (qualifier.strip().casefold() for qualifier in qualifiers))
+            waveforms.append(waveform if matrix is None else matrix @ waveform)
+        if not waveforms:
             return result
         structure = {**self.pulseProgramStructure, "gradient_vectors": waveforms}
         waveform = build_compiled_epi_waveform(structure, block)

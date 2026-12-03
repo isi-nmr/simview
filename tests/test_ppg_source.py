@@ -75,3 +75,56 @@ def test_executed_gradient_lists_advance_independently(tmp_path):
     shapes = [event["compiled_gradient_samples"][1].tolist() for event in events
               if event.get("gradient_command") == "grad_shape"]
     assert shapes == [[7., 3.5], [11., 5.5], [7., 3.5]]
+
+
+def test_source_gradient_shapes_follow_the_builtin_plusminus_list(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "define list<grad_shape> SliceRamp = {$Samples}\n"
+        "slice, 50u grad_shape{0,0,SliceRamp()*plusminus}\n"
+        "0u plusminus.inc\nlo to slice times 2\n"
+    )
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "slice.ppg"),
+                                                  {"Samples": "( 2 )\n10 20"}, "slice.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    waveforms = [event["compiled_gradient_samples"][2].tolist() for event in view.build_full_ppg_schematic_events()
+                 if event.get("gradient_command") == "grad_shape"]
+    assert waveforms == [[10., 20.], [-10., -20.]]
+
+    view.expand_ppg_loops = False
+    events = view.build_full_ppg_schematic_events()
+    loop = next(event for event in events if event["kind"] == "loop")
+    view.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = view.build_full_ppg_schematic_events()
+    assert events[0]["compiled_gradient_samples"][2].tolist() == [-10., -20.]
+
+
+def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "define list<grad_shape> Shape = {7, 11}\n"
+        "grad_matrix.res\n"
+        "slice, 50u grad_shape{0,0,Shape()}\n"
+        "20u grad_ramp<rps_coord>{0,20,0}\n"
+        "30u grad_ramp<magnet_coord>{0,20,0}\n"
+        "grad_matrix.inc\nlo to slice times 2\n"
+    )
+    view = Preview()
+    view.expand_ppg_loops = False
+    raw = {"ACQ_grad_matrix": "( 2, 3, 3 )\n1 0 0 0 1 0 0 0 1  0 0 -1 1 0 0 0 -1 0"}
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "rotation.ppg"),
+                                                  raw, "rotation.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    events = view.build_full_ppg_schematic_events()
+    assert events[0]["compiled_gradient_samples"].tolist() == [[0., 0.], [0., 0.], [7., 11.]]
+    loop = next(event for event in events if event["kind"] == "loop")
+    view.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = view.build_full_ppg_schematic_events()
+    assert events[0]["compiled_gradient_samples"].tolist() == [[0., 0.], [-7., -11.], [0., 0.]]
+    assert events[1]["programmed_gradient_targets"].tolist() == [[20.], [0.], [0.]]
+    assert "programmed_gradient_targets" not in events[2]
