@@ -435,8 +435,9 @@ def test_full_ppg_shows_frequency_offsets_and_the_loop_range(
 def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp):
     gui = GUIapp()
     gui.expand_ppg_loops = False
-    program = "echo, 100u\nipp1\nlo to echo times 2\nph1 = 0 1 2\n"
-    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("phase.ppg")), {}, "phase.ppg")
+    program = "echo, (p0 ph1):f1\n90u\nipp1\nlo to echo times 2\nph1 = 0 1 2\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("phase.ppg")),
+                                                  {"P": "( 1 )\n10"}, "phase.ppg")
     gui.pulseProgramStructure["execute_counted_loops"] = True
     loop = next(event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop")
     gui.ppg_expanded_loops = {loop["selection_key"]: None}
@@ -446,6 +447,9 @@ def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp):
         phase = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Phase ph1 ·")]
         assert [curve.toolTip().splitlines()[0] for curve in phase] == ["Phase ph1 · 0° → 90°", "Phase ph1 · 90° → 180°"]
         assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in phase] == pytest.approx((100e-6, 200e-6))
+        applied = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Tx f1 phase ·")]
+        assert [curve.toolTip().splitlines()[0] for curve in applied] == ["Tx f1 phase · 0°", "Tx f1 phase · 90°"]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in applied] == pytest.approx((0., 100e-6))
     finally:
         plot.close()
         gui.close()
@@ -981,6 +985,27 @@ def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp)
         assert plot.cursor_time_from_x(receiver.getData()[0]) == pytest.approx((20e-6, 120e-6))
         assert plot.cursor_time_from_x(1e6) == pytest.approx(180e-6)
         assert not any(curve.toolTip().startswith("ADC placeholder") for curve in plot.listDataItems())
+    finally:
+        plot.close()
+
+
+@pytest.mark.parametrize("instruction", ["AQ_(job0)", "AQ_(job0) ADC_START_(job0)", "aq_job0 dwgen_job0"])
+def test_blocking_acquisition_uses_receiver_job_time(qapp, instruction):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    text = f"20u\nADC_INIT_(job0, ph1, ph0)\n{instruction}\n50u\n"
+    gui.pulseProgramStructure = evaluate_program(
+        program_records(text, Path("dtiRARE.ppg")),
+        {"ACQ_jobs": "( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)", "PVM_AcquisitionTime": ".04"},
+        "dtiRARE.ppg",
+    )
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        receiver, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert plot.cursor_time_from_x(receiver.getData()[0]) == pytest.approx((20e-6, 120e-6))
+        trailing, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("PPG delay: 50u")]
+        assert plot.cursor_time_from_x(trailing.getData()[0][[0, -1]]) == pytest.approx((120e-6, 170e-6))
     finally:
         plot.close()
 

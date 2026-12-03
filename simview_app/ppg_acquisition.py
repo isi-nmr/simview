@@ -9,7 +9,7 @@ from .ppg_jcamp import ARRAY_HEADER
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
 ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
 ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
-ACQUIRE = re.compile(r"^(?:\w+\s*,\s*)?aq_(\w+)\b", re.I)
+ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 
 
@@ -73,16 +73,16 @@ class ProgramAcquisitionView:
             code = event["text"].partition(";")[0].strip()
             acquisition = ACQUIRE.search(code)
             gate = ADC_GATE.search(code)
-            if acquisition and (job := jobs.get(acquisition[1].casefold())) is not None:
-                # The aq instruction blocks. A stand-alone dwgen starts the
-                # receiver while subsequent instructions run in parallel.
-                if event["kind"] == "acquisition":
-                    event["duration"] = job.duration
-                if gate is None:
-                    event["adc_job"] = job
-            if gate and (job := jobs.get(gate[1].casefold())) is not None:
-                event["adc_gate"] = job.duration
+            start = gate or acquisition
+            if start and (job := jobs.get(start[1].casefold())) is not None:
+                duration = event.get("adc_gate") or job.duration
+                event["adc_gate"] = duration
                 event["adc_job"] = job
+                # The aq instruction blocks. A stand-alone dwgen only starts
+                # the receiver, so the surrounding instruction keeps its time.
+                if acquisition:
+                    event["duration"] = (max(event.get("duration") or 0., duration)
+                                         if event["kind"] == "gradient" else duration)
                 if (setup := pending.pop(job.index, None)) is not None:
                     setup["paired_adc_gate"] = True
             elif (setup_token := ADC_SETUP.search(code)) and (job := jobs.get(setup_token[1].casefold())) is not None:

@@ -76,6 +76,7 @@ def read_pulse_program_structure(
     include_recorded_gradients: bool = True,
 ) -> dict[str, object]:
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
+    from simview_app.ppg_acquisition import receiver_jobs
     from simview_app.ppg_jcamp import read_parameters
     from simview_app.ppg_source import add_saved_program_waveforms, evaluate_program, program_records
 
@@ -171,6 +172,16 @@ def read_pulse_program_structure(
         if index < len(pulse_values):
             parameters[name] = pulse_values[index]
     origin_path = find_origin_acquisition_path(sim_path)
+    saved_jobs = {}
+    for folder in dict.fromkeys((local_path, local_path.parent, origin_path)):
+        if folder is None:
+            continue
+        try:
+            saved_jobs = receiver_jobs(read_parameters(folder / "acqp").get("ACQ_jobs", ""))
+        except OSError:
+            continue
+        if saved_jobs:
+            break
     if origin_path is not None:
         try:
             method_text = (origin_path / "method").read_text(errors="replace")
@@ -276,6 +287,7 @@ def read_pulse_program_structure(
             )
         },
         "frequency_lists_hz": _read_compiled_frequency_lists(text),
+        "receiver_jobs": saved_jobs,
         "adc_gate_durations": _read_compiled_dwell_times(text),
         "gradient_ramps": gradient_ramps,
         "gradient_vectors": _read_shaped_gradient_vectors(gcon_sections, gradient_factors),

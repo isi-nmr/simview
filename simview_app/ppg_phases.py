@@ -130,9 +130,12 @@ def phase_pointer_changes(code, legacy_registers):
             yield name, operation
 
 
-def assign_rf_phases(events, records, tables, *, resolve_pulses):
+def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
     """Track phase pointers on the displayed instruction stream."""
-    phases = {name: values for (name, channel), values in tables.items() if channel == 0 and len(values)}
+    phases = {}
+    for (name, channel), values in tables.items():
+        if len(values):
+            phases.setdefault(name, {})[channel] = values
     cursors = dict.fromkeys(phases, 0)
     if not cursors:
         return
@@ -151,18 +154,23 @@ def assign_rf_phases(events, records, tables, *, resolve_pulses):
             packed_end = event["end_record_index"]
         if resolve_pulses and event and event["kind"] == "rf":
             for pulse in event.get("rf_pulses", (event,)):
-                name = pulse.get("rf_phase")
+                symbol = pulse.get("rf_phase")
+                name = aliases.get(symbol, symbol)
                 if name in phases:
-                    table = phases[name]
-                    position = cursors[name] % len(table)
-                    pulse["programmed_phase_entry"] = (table[position], position + 1, len(table))
+                    candidates = phases[name]
+                    table = candidates.get(pulse.get("rf_channel"), candidates.get(0))
+                    if table is None and len(candidates) == 1:
+                        table = next(iter(candidates.values()))
+                    if table is not None:
+                        position = cursors[name] % len(table)
+                        pulse["programmed_phase_entry"] = (table[position], position + 1, len(table))
         code = record["text"].partition(";")[0]
         changes = []
-        for name, operation in phase_pointer_changes(code, legacy_registers):
+        for symbol, operation in phase_pointer_changes(code, legacy_registers):
+            name = aliases.get(symbol, symbol)
             if name not in cursors:
                 continue
-            table = phases[name]
-            before = table[cursors[name] % len(table)]
+            previous = cursors[name]
             if operation == "inc":
                 cursors[name] += 1
             elif operation == "dec":
@@ -173,9 +181,11 @@ def assign_rf_phases(events, records, tables, *, resolve_pulses):
                 saved_cursors[name] = cursors[name]
             else:
                 cursors[name] = saved_cursors[name]
-            after = table[cursors[name] % len(table)]
-            if before != after:
-                changes.append((name, before, after))
+            for channel, table in phases[name].items():
+                before, after = table[previous % len(table)], table[cursors[name] % len(table)]
+                if before != after:
+                    label = f"{symbol} (NCO {channel})" if len(phases[name]) > 1 else symbol
+                    changes.append((label, before, after))
         if not changes or index <= packed_end:
             continue
         if event is None:
@@ -197,7 +207,9 @@ class ProgramPhaseView:
         degrees, position, size = entry
         structure = self.pulseProgramStructure
         tables = structure["rf_phase_lists"]
-        structure["rf_phase_lists"] = {(event["rf_phase"], 0): [degrees]}
+        name = event["rf_phase"]
+        canonical = structure.get("rf_phase_aliases", {}).get(name, name)
+        structure["rf_phase_lists"] = {(canonical, 0): [degrees]}
         self.phase_entry_description = f"phase-cycle entry {position} of {size}"
         try:
             return super().render_ppg_rf_pulse(plot, event, left, right, caption, recorded, placeholder_pen, **lanes)

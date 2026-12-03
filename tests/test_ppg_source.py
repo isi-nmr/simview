@@ -7,6 +7,15 @@ from simview_app.ppg_source import evaluate_program, program_records
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
+def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
+    (tmp_path / "_FCube1.output").write_text("Pulse program output\n")
+    (tmp_path / "pulseprogram.precomp").write_text("aq_job0 dwgen_job0\n")
+    (tmp_path / "method").touch()
+    (tmp_path / "acqp").write_text("##$ACQ_jobs=( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n##END=\n")
+    structure = read_pulse_program_structure(str(tmp_path), "demo.ppg")
+    assert structure["receiver_jobs"]["job0"].duration == pytest.approx(100e-6)
+
+
 def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

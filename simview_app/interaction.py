@@ -17,6 +17,7 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
+from .ppg_acquisition import ACQUIRE
 from .ppg_execution import MAX_INSTRUCTIONS
 from .ppg_loop_navigation import select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
@@ -645,7 +646,7 @@ class InteractionMixin:
                 kind = "gradient"
             elif re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
                 kind = "rf"
-            elif re.search(r"\b(?:aq|adc|dwgen)_[A-Za-z0-9_]+", text, re.IGNORECASE):
+            elif ACQUIRE.search(codes[record_index]) or re.search(r"\b(?:adc|dwgen)_[A-Za-z0-9_]+", text, re.IGNORECASE):
                 kind = "acquisition"
             elif rf_control:
                 kind = "rf_control"
@@ -767,6 +768,7 @@ class InteractionMixin:
                     adc_setups[setup_job[1].casefold()] = event
             events.append(event)
         assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
+                         aliases=structure.get("rf_phase_aliases", {}),
                          resolve_pulses=structure.get("execute_counted_loops", False))
         return self.annotate_ppg_gradient_variants(
             events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
@@ -1462,6 +1464,20 @@ class InteractionMixin:
         unresolved_height = 0.12
         last_adc_gate_end = -np.inf
         event_times = set()
+        applied_phases = {}
+
+        def annotate_timing(name, value, description, color, left, right, event):
+            caption = f"{name} · {value}"
+            tooltip = f"{caption}\n{description}\nSource: {event['source']}:{event['line']}"
+            marker = plot.plot([left, left], [-0.12, -0.29], pen=pg.mkPen(color, width=2))
+            marker.setToolTip(tooltip)
+            cursor_samples(marker, name, [left, right], value, channel="Timing")
+            item = pg.TextItem(caption, color=color, anchor=(0, 0))
+            item.setToolTip(tooltip)
+            item.cursor_channel = "Timing"
+            plot.addItem(item, ignoreBounds=True)
+            timing_labels.append((left, max(right, left + total_width * 1e-6), item, False))
+
         for index, (event, left, right) in enumerate(positioned):
             _, physical_start, physical_end = scheduled[index]
             center = (left + right) * 0.5
@@ -1499,16 +1515,7 @@ class InteractionMixin:
             if annotations:
                 event_times.add(physical_start)
             for name, value, description, color in annotations:
-                caption = f"{name} · {value}"
-                tooltip = f"{caption}\n{description}\nSource: {event['source']}:{event['line']}"
-                marker = plot.plot([left, left], [-0.12, -0.29], pen=pg.mkPen(color, width=2))
-                marker.setToolTip(tooltip)
-                cursor_samples(marker, name, [left, right], value, channel="Timing")
-                item = pg.TextItem(caption, color=color, anchor=(0, 0))
-                item.setToolTip(tooltip)
-                item.cursor_channel = "Timing"
-                plot.addItem(item, ignoreBounds=True)
-                timing_labels.append((left, max(right, left + total_width * 1e-6), item, False))
+                annotate_timing(name, value, description, color, left, right, event)
             if kind not in {"gradient", "epi_readout"}:
                 hold_end = min(right, float(display_time(next_gradient_times[index])))
                 for axis_index, states in enumerate(gradient_states):
@@ -1543,6 +1550,14 @@ class InteractionMixin:
                         event_times.update(pulse_edges)
                         if pulse is not event:
                             pulse_left, pulse_right = map(float, display_time(pulse_edges))
+                    if (entry := pulse.get("programmed_phase_entry")) is not None:
+                        degrees, _, _ = entry
+                        channel = pulse["rf_channel"]
+                        if degrees != applied_phases.get(channel):
+                            annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°",
+                                            f"Programmed RF phase · {pulse['rf_phase']}", _RF_PHASE_COLOR,
+                                            pulse_left, pulse_right, pulse)
+                            applied_phases[channel] = degrees
                     rf_color = self.render_ppg_rf_pulse(
                         plot, pulse, pulse_left, pulse_right, caption,
                         recorded_rf.get(event.get("internal_line")) if pulse is event else None, placeholder_pen,
