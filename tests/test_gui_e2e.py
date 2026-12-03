@@ -9,11 +9,25 @@ from PyQt6 import QtCore, QtGui, QtTest, QtWidgets
 from PyQt6.QtCore import QSettings
 
 from simView import GUIapp
-from simview_app.interaction import SchematicViewBox
+from simview_app.interaction import SchematicPlotWidget, SchematicViewBox
 from simview_app.ppg_source import evaluate_program, program_records
 from simview_app.schematic_cursor import cursor_samples, waveform_values_at
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def test_schematic_rebuild_batches_curve_bookkeeping(qapp, monkeypatch):
+    plot = SchematicPlotWidget()
+    updated = []
+    monkeypatch.setattr(pg.PlotItem, "updateParamList", lambda _: updated.append(True))
+    for _ in range(2):
+        with plot.getPlotItem().rebuild():
+            plot.clear()
+            for index in range(10):
+                plot.plot([0, 1], [index, index])
+        assert len(plot.getPlotItem().itemMeta) == 10
+    assert len(updated) == 2
+    plot.close()
 
 
 @pytest.fixture(scope="session")

@@ -4,6 +4,7 @@ import ast
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Collection
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -70,7 +71,37 @@ _SCHEMATIC_TICKS = [
 ]
 
 
+class SchematicPlotItem(pg.PlotItem):
+    _rebuilding = False
+
+    @contextmanager
+    def rebuild(self):
+        # PlotItem normally refreshes its curve lists on every insertion and removal.
+        self._rebuilding = True
+        try:
+            yield
+        finally:
+            self._rebuilding = False
+            self.updateDecimation()
+            self.updateParamList()
+
+    def updateDecimation(self):
+        if not self._rebuilding:
+            super().updateDecimation()
+
+    def updateParamList(self):
+        if not self._rebuilding:
+            super().updateParamList()
+
+    def removeItem(self, item):
+        self.itemMeta.pop(item, None)
+        super().removeItem(item)
+
+
 class SchematicPlotWidget(pg.PlotWidget):
+    def __init__(self, *, viewBox=None):
+        super().__init__(plotItem=SchematicPlotItem(viewBox=viewBox))
+
     def contextMenuEvent(self, event):
         scene_position = self.mapToScene(event.pos())
         for item in self.items(event.pos()):
@@ -1315,6 +1346,19 @@ class InteractionMixin:
         shown_channels: Collection[str] | None = None, combine_gradients: bool = False,
         autoscale_gradients: bool = False, step_loop=None, toggle_loop=None, events: list[dict] | None = None,
     ) -> dict[str, float | None]:
+        plot_item = plot.getPlotItem()
+        with plot_item.rebuild() if isinstance(plot_item, SchematicPlotItem) else nullcontext():
+            return self._render_full_ppg_schematic(
+                plot, delay_scale, shown_channels, combine_gradients, autoscale_gradients,
+                step_loop, toggle_loop, events,
+            )
+
+    def _render_full_ppg_schematic(
+        self, plot, delay_scale, shown_channels, combine_gradients, autoscale_gradients,
+        step_loop, toggle_loop, events,
+    ):
+        # Both ranges are set from the scheduled events below.
+        plot.disableAutoRange()
         self.clear_schematic(plot)
         if events is None:
             events = self.build_full_ppg_schematic_events()
@@ -1401,6 +1445,8 @@ class InteractionMixin:
         if end > physical_edges[-1]:
             display_edges.append(display_edges[-1] + (end - physical_edges[-1]) / _PPG_SECONDS_PER_UNIT)
             physical_edges.append(end)
+        physical_edges = np.asarray(physical_edges)
+        display_edges = np.asarray(display_edges)
 
         def display_time(seconds):
             return np.interp(seconds, physical_edges, display_edges)
