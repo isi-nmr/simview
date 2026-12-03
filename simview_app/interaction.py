@@ -19,6 +19,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 from .constants import _UNSET
 from .ppg_loops import collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
+from .schematic_theme import legend_swatches, theme_plot, theme_swatches
 
 
 _PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
@@ -291,7 +292,7 @@ class InteractionMixin:
         channel_layout.addStretch()
         layout.addWidget(channel_controls)
         view_box = SchematicViewBox()
-        schematic = pg.PlotWidget(background="#f3f3f3", viewBox=view_box)
+        schematic = pg.PlotWidget(viewBox=view_box)
         schematic.showGrid(x=True, y=False, alpha=0.15)
         schematic.setLabel("bottom", "Time", units="s")
         schematic.getPlotItem().hideButtons()
@@ -352,13 +353,17 @@ class InteractionMixin:
                     initial_index = index
                     break
 
-        def render(combo_index: int, *, keep_x: bool = False) -> None:
+        swatches = legend_swatches(dialog)
+
+        def render(combo_index: int, *, keep_view: bool = False) -> None:
             selection = section_combo.itemData(combo_index)
             full_ppg = selection == "structure"
             shown = {name for name, box in channel_boxes.items() if box.isChecked()} if full_ppg else _PPG_CHANNELS
             for name, entry in legend_entries.items():
                 entry.setVisible(name in shown if name in channel_boxes else full_ppg)
-            x_range = view_box.viewRange()[0] if keep_x else None
+            previous_range = view_box.viewRange() if keep_view else None
+            scroll = schematic_scroll.verticalScrollBar()
+            scroll_position = scroll.value() if keep_view else 0
             view_box.separate_zoom = full_ppg
             view_box.fit_range = None
             delay_scale_label.setVisible(full_ppg)
@@ -393,15 +398,19 @@ class InteractionMixin:
                     f"Executed {cycle['label']}: {self.format_time(float(cycle['start']))} – "
                     f"{self.format_time(float(cycle['end']))}. Exact RF and gradient shapes from the simulated XML timeline."
                 )
+            dark = getattr(self, "darkMode", False)
+            theme_plot(schematic, dark)
+            theme_swatches(swatches, dark)
             view_box.fit_range = view_box.viewRange()
-            if x_range is not None:
-                view_box.setXRange(*x_range, padding=0)
-            schematic_scroll.verticalScrollBar().setValue(0)
+            if previous_range is not None:
+                view_box.setRange(xRange=previous_range[0], yRange=previous_range[1], padding=0)
+            scroll.setValue(scroll_position)
 
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
-            box.toggled.connect(lambda: render(section_combo.currentIndex(), keep_x=True))
+            box.toggled.connect(lambda: render(section_combo.currentIndex(), keep_view=True))
+        dialog.refresh_schematic = lambda: render(section_combo.currentIndex(), keep_view=True)
         section_combo.setCurrentIndex(initial_index)
         render(initial_index)
         close_buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
@@ -2490,7 +2499,7 @@ class InteractionMixin:
         palette.setColor(QPalette.ColorRole.WindowText, Qt.GlobalColor.white)
         palette.setColor(QPalette.ColorRole.Base, QColor(35, 35, 35))
         palette.setColor(QPalette.ColorRole.AlternateBase, QColor(53, 53, 53))
-        palette.setColor(QPalette.ColorRole.ToolTipBase, Qt.GlobalColor.white)
+        palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#2c3745"))
         palette.setColor(QPalette.ColorRole.ToolTipText, Qt.GlobalColor.white)
         palette.setColor(QPalette.ColorRole.Text, Qt.GlobalColor.white)
         palette.setColor(QPalette.ColorRole.Button, QColor(53, 53, 53))
@@ -2538,6 +2547,8 @@ class InteractionMixin:
             pg.setConfigOption("background", "white")
             pg.setConfigOption("foreground", "black")
         self.apply_widget_theme_styles()
+        if (dialog := getattr(self, "_sequenceSchematicDialog", None)) is not None:
+            dialog.refresh_schematic()
 
     def apply_widget_theme_styles(self) -> None:
         if not hasattr(self, "sidePanel"):
