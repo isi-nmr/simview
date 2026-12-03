@@ -794,6 +794,10 @@ def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
     start, end = adc.getData()[0]
     assert plot.cursor_time_from_x(start) == pytest.approx(20e-6)
     assert plot.cursor_time_from_x(end) == pytest.approx(120e-6)
+    if "grad_ramp" in command:
+        assert plot.cursor_event_times == pytest.approx((0, 20e-6, 25e-6, 30e-6, 120e-6))
+    else:
+        assert plot.cursor_event_times == pytest.approx((0, 20e-6, 30e-6, 120e-6))
     channel, readings, _ = waveform_values_at(plot, (start + end) / 2, .28)
     assert channel == "ADC" and readings == {"ADC": "Acquiring"}
     plot.close()

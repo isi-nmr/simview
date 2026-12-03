@@ -65,6 +65,7 @@ _SCHEMATIC_TICKS = [
 
 class SchematicViewBox(pg.ViewBox):
     resetPerformed = pyqtSignal()
+    schematicRendered = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -424,6 +425,7 @@ class InteractionMixin:
             if previous_range is not None:
                 view_box.setRange(xRange=previous_range[0], yRange=previous_range[1], padding=0)
             scroll.setValue(scroll_position)
+            view_box.schematicRendered.emit()
 
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
@@ -1143,6 +1145,7 @@ class InteractionMixin:
         if (cursor := getattr(plot, "cursor_readout", None)) is not None:
             cursor.hide()
         plot.cursor_time_from_x = None
+        plot.cursor_event_times = ()
         plot.clear()
 
     @staticmethod
@@ -1341,12 +1344,17 @@ class InteractionMixin:
         placeholder_pen = pg.mkPen(_PPG_PLACEHOLDER_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
         unresolved_height = 0.12
         last_adc_gate_end = -np.inf
+        event_times = set()
         for index, (event, left, right) in enumerate(positioned):
             _, physical_start, physical_end = scheduled[index]
             center = (left + right) * 0.5
             kind, text = str(event["kind"]), str(event["text"])
             token = event.get("duration_token")
             duration = event.get("duration")
+            if duration is not None and duration > 0 and kind != "rf":
+                event_times.update((physical_start, physical_end))
+            if (gate := event.get("adc_gate")) is not None and gate > 0:
+                event_times.update((physical_start, physical_start + gate))
             gradient_timing = kind == "gradient" and duration is not None
             if right > left and (gradient_timing or kind in {"delay", "rf_control"} or (kind == "loop" and token)):
                 length = self.format_ppg_duration(duration)
@@ -1404,11 +1412,12 @@ class InteractionMixin:
                     caption = pulse.get("duration_token") or f"RF line {event['line']}"
                     pulse_duration = pulse.get("duration")
                     pulse_left, pulse_right = left, right
-                    if pulse is not event and pulse_duration is not None:
+                    if pulse_duration is not None and pulse_duration > 0:
                         inset = alignment * (physical_end - physical_start - pulse_duration)
-                        pulse_left, pulse_right = map(float, display_time(
-                            [physical_start + inset, physical_start + inset + pulse_duration],
-                        ))
+                        pulse_edges = (physical_start + inset, physical_start + inset + pulse_duration)
+                        event_times.update(pulse_edges)
+                        if pulse is not event:
+                            pulse_left, pulse_right = map(float, display_time(pulse_edges))
                     rf_color = self.render_ppg_rf_pulse(
                         plot, pulse, pulse_left, pulse_right, caption,
                         recorded_rf.get(event.get("internal_line")) if pulse is event else None, placeholder_pen,
@@ -1549,6 +1558,8 @@ class InteractionMixin:
                     ramp_duration = default_ramp if explicit_ramp is None else explicit_ramp
                     start_time = physical_start
                     end_time = min(start_time + ramp_duration, next_gradient_times[index])
+                    if end_time > start_time:
+                        event_times.update((start_time, end_time))
                     sample_times = np.linspace(start_time, start_time + ramp_duration, ramp.size)
                     crossed_edges = physical_edges[bisect_left(physical_edges, start_time):bisect_left(physical_edges, end_time)]
                     ramp_times = np.union1d(sample_times[sample_times < end_time], crossed_edges)
@@ -1608,6 +1619,9 @@ class InteractionMixin:
                         "\n\n".join(tooltip for _, tooltip in tooltips),
                     )
             elif kind == "epi_readout":
+                for window_start, window_end in event["acquisition_windows"]:
+                    event_times.update((physical_start + (window_start - event["start"]),
+                                        physical_start + (window_end - event["start"])))
                 gradient_states = self.render_ppg_epi_readout(plot, event, left, right, lanes=lanes)
             elif kind == "acquisition" and "ADC" in lanes:
                 if event.get("paired_adc_gate"):
@@ -1737,6 +1751,7 @@ class InteractionMixin:
         plot.setYRange(-1.1, top + _PPG_LOOP_ROW_STEP * len(module_row_ends), padding=0)
         if timing_labels:
             self.layout_ppg_timing_labels(plot, timing_labels)
+        plot.cursor_event_times = tuple(sorted(time for time in event_times if np.isfinite(time)))
         return dict(sorted(delay_lengths.items(), key=lambda item: (
             0, int(item[0][1:]),
         ) if re.fullmatch(r"d\d+", item[0]) else (1, item[0])))
@@ -2300,6 +2315,15 @@ class InteractionMixin:
                 (float(time[first]), float(time[last + 1]))
                 for first, last in zip(active_starts, active_ends, strict=True)
             )
+        event_times = {start, end}
+        event_times.update(np.clip(edge, start, end) for interval in active_intervals for edge in interval)
+        for module in cycle["modules"]:
+            for event in module["events"]:
+                time = float(event["time"])
+                delay = float(event["delay"])
+                if delay > 0 and start <= time < end:
+                    event_times.update((time, min(time + delay, end)))
+        plot.cursor_event_times = tuple(sorted(time for time in event_times if np.isfinite(time)))
         active_intervals.sort()
         merged_intervals: list[list[float]] = []
         margin = width * 0.002
