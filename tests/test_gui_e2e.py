@@ -429,6 +429,12 @@ def test_full_ppg_shows_frequency_offsets_and_the_loop_range(
     labels = {item.toPlainText(): item.toolTip() for item in plot.items() if isinstance(item, pg.TextItem)}
     assert "rxFreq" in labels["Rx f1 · +125 Hz"]
     assert "sliceFreq" in labels["Tx f1 · −2 to +3 kHz"]
+    before_y = plot.viewRange()[1]
+    minimum_height = plot.minimumHeight()
+    right = plot.viewRange()[0][1]
+    plot.setXRange(right + 1, right + 3, padding=0)
+    assert plot.viewRange()[1] == before_y
+    assert plot.minimumHeight() == minimum_height
     plot.close()
 
 

@@ -35,6 +35,7 @@ _PPG_POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)
 _PPG_TIME_FACTORS = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "s": 1.0}
 _PPG_PLACEHOLDER_COLOR = "#a45309"
 _PPG_TIMING_ROW_STEP = 0.52
+_PPG_TIMING_ROWS = 3
 _PPG_LOOP_ROW_STEP = 0.60
 _PPG_MAX_GRADIENT_VARIANTS = 9
 _PPG_SECONDS_PER_UNIT = 50e-6
@@ -425,7 +426,7 @@ class InteractionMixin:
                     "Brackets show the precompiled loop structure and counts. EPI acquisition trains show "
                     "their repeated gradient and ADC waveforms. "
                     "RF phase uses the first programmed phase-cycle entry when available. "
-                    "Scroll down for more timing and frequency labels."
+                    "Hover over timing markers for details."
                 )
                 details.setVisible(not live)
             else:
@@ -1189,7 +1190,6 @@ class InteractionMixin:
             view.sigXRangeChanged.disconnect(layout)
             view.sigResized.disconnect(layout)
             del plot._ppg_timing_layout
-            plot.setMinimumHeight(0)
         if (cursor := getattr(plot, "cursor_readout", None)) is not None:
             cursor.hide()
         plot.cursor_time_from_x = None
@@ -1204,12 +1204,10 @@ class InteractionMixin:
         # Place wider brackets first so long durations stay readable in the overview.
         labels = sorted(labels, key=lambda label: label[1] - label[0], reverse=True)
         bounds = [item.boundingRect() for _, _, item, _ in labels]
-        row_pixels = max(rect.height() for rect in bounds) + 4
-        fitted_y = view.viewRange()[1]
         previous_geometry = None
 
         def layout(*_args) -> None:
-            nonlocal fitted_y, previous_geometry
+            nonlocal previous_geometry
             view_left, view_right = view.viewRange()[0]
             view_width = view.width()
             geometry = (view_left, view_right, view_width)
@@ -1217,8 +1215,9 @@ class InteractionMixin:
                 return
             previous_geometry = geometry
             pixels_per_unit = view_width / (view_right - view_left)
-            # Delay captions share the fixed row immediately below the brackets.
-            rows: list[list[tuple[float, float]]] = [[]]
+            # Delay captions have the first row. Keep the remaining rows for
+            # phase and frequency captions, with details on their markers.
+            rows: list[list[tuple[float, float]]] = [[] for _ in range(_PPG_TIMING_ROWS)]
             for (left, right, item, fit_bracket), rect in zip(labels, bounds, strict=True):
                 visible_left = max(left, view_left)
                 visible_right = min(right, view_right)
@@ -1242,26 +1241,10 @@ class InteractionMixin:
                     spans.insert(index, (label_left, label_right))
                     break
                 else:
-                    if fit_bracket:
-                        item.hide()
-                        continue
-                    row = len(rows)
-                    rows.append([(label_left, label_right)])
+                    item.hide()
+                    continue
                 item.setPos(view_left + label_left / pixels_per_unit, -0.58 - _PPG_TIMING_ROW_STEP * row)
                 item.show()
-
-            # Only phase and frequency annotations may extend the timing area.
-            was_fitted = view.viewRange()[1] == fitted_y
-            has_annotations = len(rows) > 1
-            lower = -0.65 - _PPG_TIMING_ROW_STEP * len(rows) if has_annotations else -1.1
-            fitted_y = [lower, fitted_y[1]]
-            if was_fitted and view.viewRange()[1] != fitted_y:
-                view.setYRange(*fitted_y, padding=0)
-            if isinstance(view, SchematicViewBox) and view.fit_range is not None:
-                view.fit_range = (view.fit_range[0], fitted_y)
-            axis_height = plot.getPlotItem().getAxis("bottom").height()
-            min_height = (fitted_y[1] - fitted_y[0]) * row_pixels / _PPG_TIMING_ROW_STEP + axis_height + 10
-            plot.setMinimumHeight(int(np.ceil(min_height)) if has_annotations else 0)
 
         plot._ppg_timing_layout = layout
         view.sigXRangeChanged.connect(layout)
@@ -1868,7 +1851,8 @@ class InteractionMixin:
                 for position, name in ticks
             ]
             self.configure_schematic_lanes(plot, ticks)
-        plot.setYRange(-1.1, top + _PPG_LOOP_ROW_STEP * len(module_row_ends), padding=0)
+        timing_bottom = -0.65 - _PPG_TIMING_ROW_STEP * _PPG_TIMING_ROWS
+        plot.setYRange(timing_bottom, top + _PPG_LOOP_ROW_STEP * len(module_row_ends), padding=0)
         if timing_labels:
             self.layout_ppg_timing_labels(plot, timing_labels)
         plot.cursor_event_times = tuple(sorted(time for time in event_times if np.isfinite(time)))
