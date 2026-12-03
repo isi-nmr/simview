@@ -1,60 +1,21 @@
 """Expand the counted parts of a live PPG before SimView schedules its events."""
 
-import ast
-from collections import ChainMap
-from fractions import Fraction
 import operator
 import re
 
 from .ppg_gradients import with_gradient_list_indices
+from .ppg_loops import ALIAS, COUNTED, collect_ppg_loops, integer_value
 
 
-COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?lo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
-ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 COUNTER_TEST = r'if\s+"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)"'
 COUNTER_JUMP = re.compile(COUNTER_TEST + r"\s+goto\s+(\w+)", re.I)
 COUNTER_BLOCK = re.compile(COUNTER_TEST + r"\s*(\{)?", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+)\s*=\s*(.+)"')
 BRANCH_BODY_END = re.compile(r'(?:[{}"]|\w+\s*,|(?:if|else|loop|lo|goto|exit|define)\b)', re.I)
-OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
                "==": operator.eq, "!=": operator.ne}
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 MAX_INSTRUCTIONS = 4000
-
-
-def integer_value(expression, parameters, aliases, runtime):
-    def evaluate(node, active=()):
-        if isinstance(node, ast.Name):
-            name = node.id
-            if name not in runtime and name in aliases and name not in active:
-                return evaluate(ast.parse(aliases[name], mode="eval").body, (*active, name))
-            value = values[name]
-        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-            entries = values[node.value.id]
-            index = evaluate(node.slice, active)
-            if not isinstance(entries, list) or index.denominator != 1 or not 0 <= index < len(entries):
-                raise ValueError
-            value = entries[int(index)]
-        elif isinstance(node, ast.Constant):
-            value = node.value
-        elif isinstance(node, ast.BinOp) and (apply := OPERATIONS.get(type(node.op))) is not None:
-            return apply(evaluate(node.left, active), evaluate(node.right, active))
-        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            operand = evaluate(node.operand, active)
-            return -operand if isinstance(node.op, ast.USub) else operand
-        else:
-            raise ValueError
-        if type(value) not in (int, float):
-            raise ValueError
-        return Fraction(value)
-
-    values = ChainMap(runtime, parameters)
-    try:
-        value = evaluate(ast.parse(expression.strip(), mode="eval").body)
-    except (KeyError, SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
-        return None
-    return int(value) if value.denominator == 1 else None
 
 
 def fold_counter_blocks(records):
@@ -112,8 +73,6 @@ def fold_counter_blocks(records):
 
 def execute_records(records, structure):
     """Return the preview trace and whether it reached the instruction limit."""
-    from simview_app.ppg_loops import collect_ppg_loops
-
     codes = [record["text"].partition(";")[0].strip() for record in records]
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
     parameters = structure["parameters"]

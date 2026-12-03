@@ -18,7 +18,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_loop_navigation import select_loop_records
-from .ppg_loops import collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
+from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_theme import legend_swatches, theme_plot, theme_swatches
@@ -467,12 +467,8 @@ class InteractionMixin:
         delay_names = {"de", *(name.casefold() for name in structure.get("delay_names", []))}
         for record in records:
             code = str(record.get("text", "")).partition(";")[0].strip()
-            alias = re.match(
-                r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?(\w+(?:\[\d+\])?)\s*\}",
-                code, re.IGNORECASE,
-            )
-            if alias:
-                loop_aliases[alias.group(1)] = alias.group(2)
+            if alias := ALIAS.fullmatch(code):
+                loop_aliases[alias[1]] = alias[2].strip()
             declaration = re.fullmatch(r"define\s+delay\s+(\w+)(?:\s*=\s*(.+))?", code, re.IGNORECASE)
             if declaration:
                 name, expression = declaration.groups()

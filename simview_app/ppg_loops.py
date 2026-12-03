@@ -1,14 +1,55 @@
 """Resolve loop spans in a precompiled Bruker pulse program."""
 
+import ast
+from collections import ChainMap
+from fractions import Fraction
+import operator
 import re
 from math import gcd
 
 import numpy as np
 
+COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
+ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
+OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
 )
+
+
+def integer_value(expression, parameters, aliases, runtime):
+    def evaluate(node, active=()):
+        if isinstance(node, ast.Name):
+            name = node.id
+            if name not in runtime and name in aliases and name not in active:
+                return evaluate(ast.parse(aliases[name], mode="eval").body, (*active, name))
+            value = values[name]
+        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            entries = values[node.value.id]
+            index = evaluate(node.slice, active)
+            if not isinstance(entries, list) or index.denominator != 1 or not 0 <= index < len(entries):
+                raise ValueError
+            value = entries[int(index)]
+        elif isinstance(node, ast.Constant):
+            value = node.value
+        elif isinstance(node, ast.BinOp) and (apply := OPERATIONS.get(type(node.op))) is not None:
+            return apply(evaluate(node.left, active), evaluate(node.right, active))
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = evaluate(node.operand, active)
+            return -operand if isinstance(node.op, ast.USub) else operand
+        else:
+            raise ValueError
+        if type(value) not in (int, float):
+            raise ValueError
+        return Fraction(value)
+
+    values = ChainMap(runtime, parameters)
+    try:
+        value = evaluate(ast.parse(expression.strip(), mode="eval").body)
+    except (KeyError, SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
+        return None
+    return int(value) if value.denominator == 1 else None
 
 
 def resolve_loop_count(token: str, structure: dict, aliases: dict[str, str]) -> int | str:
@@ -24,7 +65,8 @@ def resolve_loop_count(token: str, structure: dict, aliases: dict[str, str]) -> 
             return int(value)
         if isinstance(value, str) and re.fullmatch(r"[+-]?\d+", value):
             return int(value)
-    return aliases.get(token, token)
+    value = integer_value(token, parameters, aliases, structure.get("loop_values", {}))
+    return aliases.get(token, token) if value is None else value
 
 
 def ppg_frequency_offsets(
@@ -142,13 +184,13 @@ def collect_ppg_loops(records: list[dict], structure: dict, aliases: dict[str, s
                     "start_record_index": opening + 1, "source_record_index": opener_index,
                 }
         else:
-            counted = re.search(r"\blo\s+to\s+(\w+)\s+times\s+(\w+)", code, re.IGNORECASE)
+            counted = COUNTED.search(code)
             jump = re.search(r'\bgoto\s+(\w+)\s*$', code, re.IGNORECASE)
             if counted or jump:
-                target = (counted or jump)[1]
+                target = counted[2] if counted else jump[1]
                 start = next((i for i in reversed(labels.get(target, [])) if i < index), None)
                 if counted:
-                    token = counted[2]
+                    token = counted[3]
                     count = resolve_loop_count(token, structure, aliases)
                 elif start is not None:
                     conditions = [codes[opener] for _, opener in braces if opener is not None]

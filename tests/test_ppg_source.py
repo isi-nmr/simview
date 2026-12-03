@@ -7,6 +7,36 @@ from simview_app.ppg_source import evaluate_program, program_records
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
+def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "define loopcounter Bands = {$BandCounts[0]}\n"
+        "define loopcounter Echoes = {$EchoImages + 1}\n"
+        "define list<delay> WaitTimes = {$WaitTimesValues}\n"
+        "slice, WaitTimes\n0u WaitTimes.inc\nlo to slice times NSLICES/Bands * Echoes\n"
+    )
+    raw = {"BandCounts": "( 2 )\n4 1", "EchoImages": "2", "NSLICES": "8",
+           "WaitTimesValues": "( 6 )\n0.00001 0.00002 0.00003 0.00004 0.00005 0.00006"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "flash.ppg"),
+                                                    raw, "flash.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    loop = next(event for event in events if event["kind"] == "loop")
+    assert loop["count"] == 6
+    assert loop["count_token"] == "NSLICES/Bands * Echoes"
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 5}
+    events = viewer.build_full_ppg_schematic_events()
+    assert next(event["duration"] for event in events if event["text"] == "slice, WaitTimes") == pytest.approx(60e-6)
+
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event["text"] == "slice, WaitTimes" for event in events) == 6
+
+
 def test_precompiled_diffusion_source_uses_available_method_parameters(tmp_path):
     (tmp_path / "pulseprogram.precomp").write_text(
         '# 10 "DwiHead.mod"\n'
