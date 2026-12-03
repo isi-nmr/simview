@@ -106,6 +106,10 @@ def select_loop_records(records, loops, structure, aliases, selections):
     gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
     phases = {name for name, _ in structure.get("rf_phase_lists", {})}
     registers = tuple(name for name in phases if re.fullmatch(r"ph\d+", name))
+    # Acquisition phase tables can be used as gradient lists without a PPG declaration.
+    pointer_names = {name for code in codes for name, _ in phase_pointer_changes(code, ())}
+    gradient_names.update(name for name, values in structure["parameters"].items()
+                          if isinstance(values, list) and name.casefold() in pointer_names)
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
              | {name.casefold() for name in gradient_names})
     if "grad_matrix" in structure["parameters"]:

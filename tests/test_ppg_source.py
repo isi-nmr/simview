@@ -37,6 +37,31 @@ def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
     assert sum(event["text"] == "slice, WaitTimes" for event in events) == 6
 
 
+def test_rare_echo_iteration_uses_acquisition_phase_table(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "0u ACQ_spatial_phase_1.store\n"
+        "echo1, 0u ACQ_spatial_phase_1.restore\n"
+        "echo, 20u grad_ramp{0, ACQ_spatial_phase_1*g4, 0}\n"
+        "0u ACQ_spatial_phase_1.inc\n"
+        "lo to echo times 3\nlo to echo1 times 2\n"
+    )
+    raw = {"ACQ_spatial_phase_1": "( 3 )\n0 -.5 .75", "ACQ_gradient_amplitude": "( 5 )\n0 0 0 0 20"}
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "dtiRARE.ppg"), raw, "dtiRARE.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = False
+    events = view.build_full_ppg_schematic_events()
+    key = next(event["selection_key"] for event in events if event.get("target") == "echo")
+    for iteration, expected in enumerate((0., -10., 15.)):
+        view.ppg_loop_iterations = {key: iteration}
+        event = next(event for event in view.build_full_ppg_schematic_events() if event["kind"] == "gradient")
+        assert view.resolve_ppg_gradient_component(event["gradient_components"][1], 1,
+                                                   list_indices=event["gradient_list_indices"]) == expected
+
+
 def test_precompiled_diffusion_source_uses_available_method_parameters(tmp_path):
     (tmp_path / "pulseprogram.precomp").write_text(
         '# 10 "DwiHead.mod"\n'
