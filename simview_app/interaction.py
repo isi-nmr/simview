@@ -20,6 +20,7 @@ from .constants import _UNSET
 from .ppg_execution import MAX_INSTRUCTIONS
 from .ppg_loop_navigation import select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
+from .ppg_phases import assign_rf_phases
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_theme import legend_swatches, theme_plot, theme_swatches
@@ -765,6 +766,8 @@ class InteractionMixin:
                 elif setup_job := re.search(r"\badc_(\w+)\b", code, re.IGNORECASE):
                     adc_setups[setup_job[1].casefold()] = event
             events.append(event)
+        assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
+                         resolve_pulses=structure.get("execute_counted_loops", False))
         return self.annotate_ppg_gradient_variants(
             events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
         )
@@ -1205,12 +1208,12 @@ class InteractionMixin:
 
     @staticmethod
     def layout_ppg_timing_labels(
-        plot: pg.PlotWidget, labels: list[tuple[float, float, pg.TextItem]],
+        plot: pg.PlotWidget, labels: list[tuple[float, float, pg.TextItem, bool]],
     ) -> None:
         view = plot.getViewBox()
         # Place wider brackets first so long durations stay readable in the overview.
         labels = sorted(labels, key=lambda label: label[1] - label[0], reverse=True)
-        bounds = [item.boundingRect() for _, _, item in labels]
+        bounds = [item.boundingRect() for _, _, item, _ in labels]
         row_pixels = max(rect.height() for rect in bounds) + 4
         fitted_y = view.viewRange()[1]
         previous_geometry = None
@@ -1225,16 +1228,17 @@ class InteractionMixin:
             previous_geometry = geometry
             pixels_per_unit = view_width / (view_right - view_left)
             rows: list[list[tuple[float, float]]] = []
-            for (left, right, item), rect in zip(labels, bounds, strict=True):
+            for (left, right, item, fit_bracket), rect in zip(labels, bounds, strict=True):
                 visible_left = max(left, view_left)
                 visible_right = min(right, view_right)
-                if visible_right <= visible_left:
+                width = rect.width()
+                if (visible_right <= visible_left or width + 4 > view_width
+                        or fit_bracket and width + 4 > (visible_right - visible_left) * pixels_per_unit):
                     item.hide()
                     continue
                 center = (visible_left + visible_right) / 2
                 pixel = (center - view_left) * pixels_per_unit
-                width = rect.width()
-                label_left = min(max(pixel - width / 2, 2.0), max(view_width - width - 2.0, 2.0))
+                label_left = min(max(pixel - width / 2, 2.0), view_width - width - 2.0)
                 label_right = label_left + width
                 for row, spans in enumerate(rows):
                     index = bisect_left(spans, (label_left, label_right))
@@ -1363,7 +1367,8 @@ class InteractionMixin:
         plot.setLabel("bottom", f"Pulse-program order · {delay_scale} idle delays")
         widths = {
             "rf": 1.0, "gradient": 1.0, "acquisition": 1.0, "epi_readout": 1.0,
-            "subroutine": 0.0, "delay": 0.15, "rf_control": 0.15, "flow": 0.0, "loop": 0.0, "frequency": 0.0,
+            "subroutine": 0.0, "delay": 0.15, "rf_control": 0.15, "flow": 0.0, "loop": 0.0,
+            "frequency": 0.0, "phase": 0.0,
         }
         display_edges = [0.0]
         physical_edges = [0.0]
@@ -1440,7 +1445,7 @@ class InteractionMixin:
             plot.plot([0.0, total_width], [value, value], pen=pg.mkPen("#777777"))
 
         loop_row_ends: list[float] = []
-        timing_labels: list[tuple[float, float, pg.TextItem]] = []
+        timing_labels: list[tuple[float, float, pg.TextItem, bool]] = []
         label_metrics = QtGui.QFontMetrics(plot.font())
         units_per_pixel = total_width / max(1000, plot.width() - 60)
         rf_label_end = -np.inf
@@ -1483,19 +1488,27 @@ class InteractionMixin:
                 item.setToolTip(tooltip)
                 item.cursor_channel = "Timing"
                 plot.addItem(item, ignoreBounds=True)
-                timing_labels.append((left, right, item))
-            for role, channel, symbol, lower, upper in event.get("frequency_offsets", ()):
-                caption = f"{role} {channel} · {self.format_ppg_frequency(lower, upper)}"
-                tooltip = f"{caption}\nCompiled frequency offset · {symbol}\nSource: {event['source']}:{event['line']}"
-                color = _PPG_FREQUENCY_COLOR
+                timing_labels.append((left, right, item, True))
+            annotations = [
+                (f"{role} {channel}", self.format_ppg_frequency(lower, upper),
+                 f"Compiled frequency offset · {symbol}", _PPG_FREQUENCY_COLOR)
+                for role, channel, symbol, lower, upper in event.get("frequency_offsets", ())
+            ]
+            annotations.extend((f"Phase {name}", f"{before:g}° → {after:g}°", "Programmed phase change", _RF_PHASE_COLOR)
+                               for name, before, after in event.get("phase_changes", ()))
+            if annotations:
+                event_times.add(physical_start)
+            for name, value, description, color in annotations:
+                caption = f"{name} · {value}"
+                tooltip = f"{caption}\n{description}\nSource: {event['source']}:{event['line']}"
                 marker = plot.plot([left, left], [-0.12, -0.29], pen=pg.mkPen(color, width=2))
                 marker.setToolTip(tooltip)
-                cursor_samples(marker, f"{role} {channel}", [left, right], self.format_ppg_frequency(lower, upper), channel="Timing")
+                cursor_samples(marker, name, [left, right], value, channel="Timing")
                 item = pg.TextItem(caption, color=color, anchor=(0, 0))
                 item.setToolTip(tooltip)
                 item.cursor_channel = "Timing"
                 plot.addItem(item, ignoreBounds=True)
-                timing_labels.append((left, max(right, left + total_width * 1e-6), item))
+                timing_labels.append((left, max(right, left + total_width * 1e-6), item, False))
             if kind not in {"gradient", "epi_readout"}:
                 hold_end = min(right, float(display_time(next_gradient_times[index])))
                 for axis_index, states in enumerate(gradient_states):

@@ -432,6 +432,25 @@ def test_full_ppg_shows_frequency_offsets_and_the_loop_range(
     plot.close()
 
 
+def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp):
+    gui = GUIapp()
+    gui.expand_ppg_loops = False
+    program = "echo, 100u\nipp1\nlo to echo times 2\nph1 = 0 1 2\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("phase.ppg")), {}, "phase.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    loop = next(event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    gui.ppg_expanded_loops = {loop["selection_key"]: None}
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        phase = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Phase ph1 ·")]
+        assert [curve.toolTip().splitlines()[0] for curve in phase] == ["Phase ph1 · 0° → 90°", "Phase ph1 · 90° → 180°"]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in phase] == pytest.approx((100e-6, 200e-6))
+    finally:
+        plot.close()
+        gui.close()
+
+
 def test_full_ppg_uses_explicit_ramp_time(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.pulseProgramStructure = {
@@ -1087,8 +1106,12 @@ def test_full_ppg_dense_preparation_keeps_waveforms_visible(qapp: QtWidgets.QApp
     assert len(intervals) == 25
     labels = [item for item in plot.items() if isinstance(item, pg.TextItem) and item.toPlainText() == "d4 · 144 µs"]
     assert len(labels) == 25
-    assert all(label.isVisible() for label in labels)
-    assert len({label.pos().y() for label in labels}) > 4
+    assert not any(label.isVisible() for label in labels)
+    plot.setXRange(0, intervals[7].getData()[0][-1], padding=0)
+    qapp.processEvents()
+    labels = [label for label in labels if label.isVisible()]
+    assert len(labels) == 8
+    assert len({label.pos().y() for label in labels}) == 1
     view = plot.getViewBox()
     view_rect = view.sceneBoundingRect()
     assert all(view_rect.contains(label.sceneBoundingRect()) for label in labels)
@@ -1099,11 +1122,10 @@ def test_full_ppg_dense_preparation_keeps_waveforms_visible(qapp: QtWidgets.QApp
     waveform_top = view.mapViewToScene(QtCore.QPointF(0, 5)).y()
     waveform_bottom = view.mapViewToScene(QtCore.QPointF(0, 0)).y()
     assert waveform_bottom - waveform_top >= 240
-    assert scroll.verticalScrollBar().maximum() > 0
     scroll.close()
 
 
-def test_full_ppg_timing_labels_use_fewer_rows_on_zoom(qapp: QtWidgets.QApplication) -> None:
+def test_full_ppg_delay_labels_fit_the_visible_bracket(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     instructions = [
         "d4 grad_ramp{0, 0, 10}",
@@ -1120,7 +1142,7 @@ def test_full_ppg_timing_labels_use_fewer_rows_on_zoom(qapp: QtWidgets.QApplicat
     plot.resize(1100, 600)
     plot.show()
     qapp.processEvents()
-    gui.render_full_ppg_schematic(plot)
+    gui.render_full_ppg_schematic(plot, delay_scale="proportional")
 
     def visible_labels():
         return [
@@ -1128,16 +1150,20 @@ def test_full_ppg_timing_labels_use_fewer_rows_on_zoom(qapp: QtWidgets.QApplicat
             if isinstance(item, pg.TextItem) and item.isVisible()
         ]
 
-    assert {"d5 · 66.533 ms", "10 µs"} <= {item.toPlainText() for item in visible_labels()}
-    overview_bottom = plot.viewRange()[1][0]
-    end = next(
-        curve.getData()[0][-1] for curve in plot.listDataItems()
+    assert "d5 · 66.533 ms" in {item.toPlainText() for item in visible_labels()}
+    assert "10 µs" not in {item.toPlainText() for item in visible_labels()}
+    short_bracket = next(
+        curve for curve in plot.listDataItems()
         if curve.toolTip().startswith("PPG delay: 10u")
     )
+    left, end = short_bracket.getData()[0][[0, -1]]
     plot.setXRange(0, end, padding=0)
 
     assert {"10 µs", "d4 · 144 µs"} <= {item.toPlainText() for item in visible_labels()}
-    assert plot.viewRange()[1][0] > overview_bottom
+    label = next(item for item in visible_labels() if item.toPlainText() == "10 µs")
+    assert left < label.pos().x() < end and label.pos().y() < -.48
+    plot.setXRange(end - .001, end + 4, padding=0)
+    assert not label.isVisible() and short_bracket.isVisible()
     plot.close()
 
 

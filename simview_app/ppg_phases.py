@@ -130,26 +130,39 @@ def phase_pointer_changes(code, legacy_registers):
             yield name, operation
 
 
-def assign_rf_phases(events, records, tables):
-    """Attach the selected phase table entry before applying the line's advances."""
-    cursors = dict.fromkeys((name for name, _ in tables), 0)
+def assign_rf_phases(events, records, tables, *, resolve_pulses):
+    """Track phase pointers on the displayed instruction stream."""
+    phases = {name: values for (name, channel), values in tables.items() if channel == 0 and len(values)}
+    cursors = dict.fromkeys(phases, 0)
     if not cursors:
         return
     saved_cursors = cursors.copy()
     legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
-    pulses = {event["record_index"]: event.get("rf_pulses", (event,))
-              for event in events if event["kind"] == "rf"}
+    by_record = {event["record_index"]: event for event in events}
+    markers = []
+    packed_end = -1
     for index, record in enumerate(records):
-        for pulse in pulses.get(index, ()):
-            name = pulse.get("rf_phase")
-            phase_table = tables.get((name, 0))
-            if phase_table:
-                position = pulse.get("loop_list_indices", cursors)[name] % len(phase_table)
-                pulse["programmed_phase_entry"] = (phase_table[position], position + 1, len(phase_table))
+        if (positions := record.get("loop_list_indices")) is not None:
+            for name in cursors:
+                cursors[name] = positions.get(name, cursors[name])
+            saved_cursors.update(record.get("saved_phase_indices", {}))
+        event = by_record.get(index)
+        if event and event["kind"] == "epi_readout":
+            packed_end = event["end_record_index"]
+        if resolve_pulses and event and event["kind"] == "rf":
+            for pulse in event.get("rf_pulses", (event,)):
+                name = pulse.get("rf_phase")
+                if name in phases:
+                    table = phases[name]
+                    position = cursors[name] % len(table)
+                    pulse["programmed_phase_entry"] = (table[position], position + 1, len(table))
         code = record["text"].partition(";")[0]
+        changes = []
         for name, operation in phase_pointer_changes(code, legacy_registers):
             if name not in cursors:
                 continue
+            table = phases[name]
+            before = table[cursors[name] % len(table)]
             if operation == "inc":
                 cursors[name] += 1
             elif operation == "dec":
@@ -160,21 +173,22 @@ def assign_rf_phases(events, records, tables):
                 saved_cursors[name] = cursors[name]
             else:
                 cursors[name] = saved_cursors[name]
+            after = table[cursors[name] % len(table)]
+            if before != after:
+                changes.append((name, before, after))
+        if not changes or index <= packed_end:
+            continue
+        if event is None:
+            event = {**record, "kind": "phase", "record_index": index, "duration": 0.}
+            markers.append(event)
+        event["phase_changes"] = changes
+    if markers:
+        events.extend(markers)
+        events.sort(key=lambda event: event["record_index"])
 
 
 class ProgramPhaseView:
     """Provide per-pulse phase offsets to SimView's existing waveform renderer."""
-
-    def select_active_ppg_records(self, records, parameters, compiled_lines=()):
-        selected = super().select_active_ppg_records(records, parameters, compiled_lines)
-        self.phase_records = selected
-        return selected
-
-    def build_full_ppg_schematic_events(self):
-        events = super().build_full_ppg_schematic_events()
-        if self.pulseProgramStructure.get("execute_counted_loops"):
-            assign_rf_phases(events, self.phase_records, self.pulseProgramStructure.get("rf_phase_lists", {}))
-        return events
 
     def render_ppg_rf_pulse(self, plot, event, left, right, caption, recorded, placeholder_pen, **lanes):
         entry = event.get("programmed_phase_entry")

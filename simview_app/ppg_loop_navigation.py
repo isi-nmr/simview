@@ -150,7 +150,8 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     def append_record(index, state, *, text=None):
         positions = {name: state.get((name, "current"), 0) for name in names}
         result.append({**records[index], "original_record_index": index, "loop_list_indices": positions,
-                       "gradient_list_indices": {name: positions[name.casefold()] for name in gradient_names}})
+                       "gradient_list_indices": {name: positions[name.casefold()] for name in gradient_names},
+                       "saved_phase_indices": {name: state.get((name, "saved"), 0) for name in phases}})
         if text is not None:
             result[-1]["text"] = text
 
