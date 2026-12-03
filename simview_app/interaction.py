@@ -1267,7 +1267,10 @@ class InteractionMixin:
                 if is_control:
                     parallel_clock[event["record_index"]] = start
             scheduled.append((event, start, end))
-        end = max(physical_edges[-1], *parallel_clock.values()) if parallel_clock else physical_edges[-1]
+        # A nonblocking ADC gate can remain active after the final instruction.
+        adc_end = max((start + gate for event, start, _ in scheduled
+                       if (gate := event.get("adc_gate")) is not None and gate > 0), default=0.0)
+        end = max(physical_edges[-1], max(parallel_clock.values(), default=0.0), adc_end)
         if end > physical_edges[-1]:
             display_edges.append(display_edges[-1] + (end - physical_edges[-1]) / _PPG_SECONDS_PER_UNIT)
             physical_edges.append(end)
@@ -1401,7 +1404,7 @@ class InteractionMixin:
                     rf_label_end = label_right
             elif kind == "gradient":
                 gate = event.get("adc_gate")
-                if "ADC" in lanes and gate is not None and 0 < gate and physical_start + gate <= physical_edges[-1]:
+                if "ADC" in lanes and gate is not None and gate > 0:
                     last_adc_gate_end = physical_start + gate
                     self.render_ppg_adc_window(
                         plot, left, float(display_time(last_adc_gate_end)), f"ADC · {self.format_ppg_duration(gate)}",
@@ -1587,7 +1590,7 @@ class InteractionMixin:
                 if event.get("paired_adc_gate"):
                     continue
                 gate = event.get("adc_gate")
-                if gate is not None and 0 < gate and physical_start + gate <= physical_edges[-1]:
+                if gate is not None and gate > 0:
                     last_adc_gate_end = physical_start + gate
                     self.render_ppg_adc_window(
                         plot, left, float(display_time(last_adc_gate_end)), f"ADC · {self.format_ppg_duration(gate)}",
@@ -1608,16 +1611,9 @@ class InteractionMixin:
                     self.add_schematic_hover_region(plot, left, right, 0.06, 0.5, tooltip, channel="ADC")
                 else:
                     name = "Navigator ADC" if re.search(r"\bdwgen_Navigator\b", text, re.IGNORECASE) else "ADC"
-                    caption, color = f"{name} · {self.format_ppg_duration(duration)}", _ADC_COLOR
-                    region = pg.LinearRegionItem(
-                        (left, right), movable=False, brush=pg.mkBrush(70, 120, 210, 45), pen=None,
-                    )
-                    region.setZValue(-10)
-                    plot.addItem(region)
-                    curve = plot.plot([left, right], [0.28, 0.28], pen=pg.mkPen(color, width=3))
-                    cursor_samples(curve, "ADC", [left, right], "Acquiring")
-                    curve.setToolTip(caption)
-                if (not setup and duration is not None and duration > 0) or right - left > 8 * units_per_pixel:
+                    self.render_ppg_adc_window(plot, left, right, f"{name} · {self.format_ppg_duration(duration)}")
+                    continue
+                if right - left > 8 * units_per_pixel:
                     _, _, anchor = label_position(caption, center)
                     item = pg.TextItem(caption, color=color, anchor=(anchor, 1.0))
                     item.setPos(center, 0.38)
@@ -1978,7 +1974,8 @@ class InteractionMixin:
         region = pg.LinearRegionItem((left, right), movable=False, brush=pg.mkBrush(70, 120, 210, 45), pen=None)
         region.setZValue(-10)
         plot.addItem(region)
-        curve = plot.plot([left, right], [.28, .28], pen=pg.mkPen(_ADC_COLOR, width=3))
+        curve = plot.plot([left, right], [.28, .28], pen=pg.mkPen(_ADC_COLOR, width=3),
+                          fillLevel=.06, brush=pg.mkBrush(70, 120, 210, 110))
         cursor_samples(curve, "ADC", [left, right], "Acquiring")
         curve.setToolTip(caption)
         item = pg.TextItem(caption, color=_ADC_COLOR, anchor=(.5, 1.0))

@@ -749,6 +749,27 @@ def test_full_ppg_keeps_parallel_gradients_on_the_rf_and_adc_timeline(qapp: QtWi
     plot.close()
 
 
+@pytest.mark.parametrize("command", ["10u dwgen_job0", "10u grad_ramp{0,0,20} dwgen_job0"])
+def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.pulseProgramStructure = evaluate_program(
+        program_records("20u\n" + command, Path("test.ppg")),
+        {"ACQ_jobs": "( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)"},
+        "test.ppg", gradient_ramp_us=5,
+    )
+    plot = pg.PlotWidget()
+    gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+
+    adc, = [curve for curve in plot.listDataItems() if curve.toolTip() == "ADC · 100 µs"]
+    start, end = adc.getData()[0]
+    assert plot.cursor_time_from_x(start) == pytest.approx(20e-6)
+    assert plot.cursor_time_from_x(end) == pytest.approx(120e-6)
+    channel, readings, _ = waveform_values_at(plot, (start + end) / 2, .28)
+    assert channel == "ADC" and readings == {"ADC": "Acquiring"}
+    plot.close()
+
+
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

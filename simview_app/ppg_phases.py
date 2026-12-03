@@ -187,8 +187,7 @@ class ProgramPhaseView:
             self.phase_entry_description = None
 
     def phase_tooltip(self, tooltip):
-        description = getattr(self, "phase_entry_description", None)
-        if description and tooltip.startswith("RF phase ·"):
+        if tooltip.startswith("RF phase ·") and (description := self.__dict__.get("phase_entry_description")):
             return tooltip.replace("first phase-cycle entry", description).replace(
                 "First phase-cycle entry only.", f"{description.capitalize()} only.")
         return tooltip
