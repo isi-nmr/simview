@@ -19,6 +19,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 from .constants import _UNSET
 from .ppg_loops import collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
+from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_theme import legend_swatches, theme_plot, theme_swatches
 
 
@@ -293,6 +294,7 @@ class InteractionMixin:
         layout.addWidget(channel_controls)
         view_box = SchematicViewBox()
         schematic = pg.PlotWidget(viewBox=view_box)
+        schematic.cursor_readout = SchematicCursor(schematic, self.format_ppg_duration)
         schematic.showGrid(x=True, y=False, alpha=0.15)
         schematic.setLabel("bottom", "Time", units="s")
         schematic.getPlotItem().hideButtons()
@@ -1267,6 +1269,13 @@ class InteractionMixin:
         def display_time(seconds):
             return np.interp(seconds, physical_edges, display_edges)
 
+        plot.cursor_time_from_x = lambda x: np.interp(x, display_edges, physical_edges)
+        plot.cursor_x_from_time = display_time
+        plot.cursor_time_is_estimated = any(
+            event.get("duration") is None
+            and (event["kind"] in {"rf", "gradient", "acquisition"} or event.get("duration_token"))
+            for event in events
+        )
         if parallel_clock:
             scheduled.sort(key=lambda row: row[1])
         positioned = [(event, float(display_time(start)), float(display_time(end))) for event, start, end in scheduled]
@@ -1327,6 +1336,7 @@ class InteractionMixin:
                 color = _PPG_FREQUENCY_COLOR
                 marker = plot.plot([left, left], [-0.12, -0.29], pen=pg.mkPen(color, width=2))
                 marker.setToolTip(tooltip)
+                cursor_samples(marker, f"{role} {channel}", [left, right], self.format_ppg_frequency(lower, upper))
                 item = pg.TextItem(caption, color=color, anchor=(0, 0))
                 item.setToolTip(tooltip)
                 plot.addItem(item, ignoreBounds=True)
@@ -1347,6 +1357,8 @@ class InteractionMixin:
                             pen=placeholder_pen if state is None else pg.mkPen(gradient_colors[axis_index], width=1.1),
                         )
                         hold.setProperty("ppgGradientAxis", _PPG_GRADIENTS[axis_index])
+                        cursor_samples(hold, _PPG_GRADIENTS[axis_index], [hold_start, hold_end],
+                                       [100 * state] * 2 if state is not None else "Unresolved", "%")
                         if state is None:
                             hold.setToolTip("Gradient hold: amplitude unresolved. Dashed trace is a placeholder.")
             if kind == "rf":
@@ -1530,6 +1542,9 @@ class InteractionMixin:
                         shape_placeholder = held_placeholder or start_state is None or ramp_placeholder
                         curve = plot.plot(shape_x, shape_y, pen=placeholder_pen if shape_placeholder else actual_pen)
                         curve.setProperty("ppgGradientAxis", _PPG_GRADIENTS[axis_index])
+                        values = (100 * (start_state + ramp * (target - start_state))
+                                  if start_state is not None and target is not None else "Unresolved")
+                        cursor_samples(curve, _PPG_GRADIENTS[axis_index], shape_x, values, "%", step=False)
                         curve.setToolTip(gradient_tooltip)
                     if ramp_right < right:
                         for target in dict.fromkeys(targets):
@@ -1540,6 +1555,8 @@ class InteractionMixin:
                                 pen=placeholder_pen if held_placeholder else actual_pen,
                             )
                             hold.setProperty("ppgGradientAxis", _PPG_GRADIENTS[axis_index])
+                            cursor_samples(hold, _PPG_GRADIENTS[axis_index], [ramp_right, right],
+                                           [100 * target] * 2 if target is not None else "Unresolved", "%")
                             hold.setToolTip(gradient_tooltip)
                     gradient_hovers.setdefault(lane, []).append((max(right, ramp_right), gradient_tooltip))
                     end_fraction = float(ramp[-1])
@@ -1576,6 +1593,7 @@ class InteractionMixin:
                     color = _PPG_PLACEHOLDER_COLOR
                     tooltip = f"ADC placeholder: {caption}. Sampling window unresolved.\n{text}"
                     curve = plot.plot([left, right], [0.28, 0.28], pen=placeholder_pen)
+                    cursor_samples(curve, "ADC", [left, right], caption)
                     curve.setToolTip(tooltip)
                     self.add_schematic_hover_region(plot, left, right, 0.06, 0.5, tooltip)
                 else:
@@ -1587,6 +1605,7 @@ class InteractionMixin:
                     region.setZValue(-10)
                     plot.addItem(region)
                     curve = plot.plot([left, right], [0.28, 0.28], pen=pg.mkPen(color, width=3))
+                    cursor_samples(curve, "ADC", [left, right], "Acquiring")
                     curve.setToolTip(caption)
                 if (not setup and duration is not None and duration > 0) or right - left > 8 * units_per_pixel:
                     _, _, anchor = label_position(caption, center)
@@ -1757,6 +1776,10 @@ class InteractionMixin:
                 pen=placeholder_pen if placeholder else pg.mkPen(color, width=1.6),
                 stepMode=None if placeholder else "right",
             )
+            samples = ("Unresolved" if placeholder else amplitude if origin == "Recorded RF envelope"
+                       else amplitude * 100)
+            cursor_samples(envelope, "RF amplitude", x, samples,
+                           "" if origin == "Recorded RF envelope" else "%")
             rf_tooltip = self.ppg_rf_tooltip(event, caption, origin)
             envelope.setToolTip(rf_tooltip)
             self.add_schematic_hover_region(plot, left, right, rf_lane - 0.08, rf_lane + 0.82, rf_tooltip)
@@ -1814,6 +1837,7 @@ class InteractionMixin:
     ) -> None:
         y = np.where(np.abs(amplitude) > 1e-12, lane + _RF_PHASE_HEIGHT * phase / 360.0, np.nan)
         trace = plot.plot(x, y, pen=pen, stepMode="right", connect="finite")
+        cursor_samples(trace, "RF phase", x, np.where(np.abs(amplitude) > 1e-12, phase, np.nan), "°")
         trace.setToolTip(tooltip)
 
     def render_recorded_ppg_gradient(
@@ -1845,6 +1869,7 @@ class InteractionMixin:
             for profile in heights:
                 y = lane + _PPG_GRADIENT_LANE_HEIGHT * np.append(profile, profile[-1])
                 curve = plot.plot(sample_x, y, pen=pg.mkPen(colors[index], width=1.1), stepMode="right")
+                cursor_samples(curve, axis, sample_x, 100 * np.append(profile, profile[-1]), "%")
                 curve.setProperty("ppgGradientAxis", axis)
                 curve.setToolTip(tooltip)
             gradient_hovers.setdefault(lane, []).append(tooltip)
@@ -1911,6 +1936,7 @@ class InteractionMixin:
                 pen=pg.mkPen(colors[axis], width=1.1), stepMode="right",
             )
             curve.setProperty("ppgGradientAxis", channel)
+            cursor_samples(curve, channel, map_time(sample_time), gradient, "%")
             curve.setToolTip("\n".join([
                 f"{origin} EPI gradient G{axis}", f"{event['source']}:{event['line']}",
                 *([train_label, *shape_lengths] if train_label else []),
@@ -1943,6 +1969,7 @@ class InteractionMixin:
         region.setZValue(-10)
         plot.addItem(region)
         curve = plot.plot([left, right], [.28, .28], pen=pg.mkPen(_ADC_COLOR, width=3))
+        cursor_samples(curve, "ADC", [left, right], "Acquiring")
         curve.setToolTip(caption)
         item = pg.TextItem(caption, color=_ADC_COLOR, anchor=(.5, 1.0))
         item.setPos((left + right) * .5, .38)
@@ -2257,6 +2284,9 @@ class InteractionMixin:
         def map_time(values):
             return np.interp(values, np.asarray(breakpoints), np.asarray(mapped_breakpoints))
 
+        plot.cursor_time_from_x = lambda x: np.interp(x, mapped_breakpoints, breakpoints)
+        plot.cursor_x_from_time = map_time
+        plot.cursor_time_is_estimated = False
         mapped_start, mapped_end = float(map_time(start)), float(map_time(end))
         self.configure_schematic_lanes(plot)
         bottom_axis = plot.getPlotItem().getAxis("bottom")
@@ -2281,7 +2311,8 @@ class InteractionMixin:
             time, amplitude = time[mask], data[mask]
             peak = max(float(np.max(np.abs(amplitude))), 1e-12)
             x = map_time(time)
-            plot.plot(x, _RF_LANE + 0.72 * amplitude / peak, pen=pg.mkPen(_RF_COLOR, width=1.5), stepMode="right")
+            trace = plot.plot(x, _RF_LANE + 0.72 * amplitude / peak, pen=pg.mkPen(_RF_COLOR, width=1.5), stepMode="right")
+            cursor_samples(trace, f"RF amplitude · NCO {nco}", x, amplitude)
             phase = recorded_rf_phase(signals, time)
             if phase is not None:
                 self.render_schematic_rf_phase(
@@ -2295,10 +2326,11 @@ class InteractionMixin:
                 continue
             peak = max(float(np.max(np.abs(data))), 1e-12)
             lane = _SCHEMATIC_LANES[f"G{gradient_axis}"]
-            plot.plot(
+            trace = plot.plot(
                 map_time(time), lane + 0.38 * data / peak,
                 pen=pg.mkPen(colors[gradient_axis], width=1.4), stepMode="right",
             )
+            cursor_samples(trace, f"G{gradient_axis}", map_time(time), data, "%")
 
         for visible_start, visible_end in acquisition_windows:
             mapped_window_start, mapped_window_end = map_time([visible_start, visible_end])
@@ -2308,7 +2340,8 @@ class InteractionMixin:
             )
             region.setZValue(-10)
             plot.addItem(region)
-            plot.plot([mapped_window_start, mapped_window_end], [0.25, 0.25], pen=pg.mkPen(_ADC_COLOR, width=3))
+            trace = plot.plot([mapped_window_start, mapped_window_end], [0.25, 0.25], pen=pg.mkPen(_ADC_COLOR, width=3))
+            cursor_samples(trace, "ADC", [mapped_window_start, mapped_window_end], "Acquiring")
             text = pg.TextItem("acq", color=_ADC_COLOR, anchor=(0.5, 1.0))
             text.setPos((mapped_window_start + mapped_window_end) * 0.5, 0.35)
             plot.addItem(text)

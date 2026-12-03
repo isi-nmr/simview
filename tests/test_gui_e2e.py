@@ -10,6 +10,7 @@ from PyQt6.QtCore import QSettings
 
 from simView import GUIapp
 from simview_app.interaction import SchematicViewBox
+from simview_app.ppg_source import evaluate_program, program_records
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -48,6 +49,31 @@ def wait_for_bruker_load(gui: GUIapp, qapp: QtWidgets.QApplication, timeout_s: f
                 return
         time.sleep(0.01)
     pytest.fail("Timed out waiting for asynchronous Bruker load to finish.")
+
+
+def test_full_ppg_hover_reads_engineering_values(qapp, isolated_settings):
+    gui = GUIapp()
+    gui.pulseProgramStructure = evaluate_program(
+        program_records("1m grad_ramp{0,0,20}\n(p0 ph1):f1\nph1 = 1\n", Path("test.ppg")),
+        {"P": "( 1 )\n400"}, "test.ppg", gradient_ramp_us=100,
+    )
+    gui.show_sequence_schematic()
+    dialog = gui._sequenceSchematicDialog
+    try:
+        plot = dialog.findChild(pg.PlotWidget)
+        qapp.processEvents()
+        x = float(plot.cursor_x_from_time(0.0012))
+        position = plot.getViewBox().mapViewToScene(QtCore.QPointF(x, 4.2))
+        plot.cursor_readout.show_at((position,))
+        tooltip = QtWidgets.QToolTip.text()
+        assert all(text in tooltip for text in ("1.2 ms", "Gz", "20%", "RF amplitude", "100%", "RF phase", "90°"))
+        gui.themeMode = "dark"
+        gui.apply_theme_settings()
+        assert plot.backgroundBrush().color().name() == "#151b23"
+    finally:
+        QtWidgets.QToolTip.hideText()
+        dialog.close()
+        gui.close()
 
 
 @pytest.mark.parametrize("view", ["full_ppg", "executed"])
