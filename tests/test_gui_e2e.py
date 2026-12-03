@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PyQt6 import QtCore, QtGui, QtTest, QtWidgets
+from PyQt6 import QtCore, QtGui, QtTest, QtWidgets, sip
 from PyQt6.QtCore import QSettings
 
 from simView import GUIapp
@@ -27,6 +27,30 @@ def test_schematic_rebuild_batches_curve_bookkeeping(qapp, monkeypatch):
                 plot.plot([0, 1], [index, index])
         assert len(plot.getPlotItem().itemMeta) == 10
     assert len(updated) == 2
+    plot.close()
+
+
+def test_schematic_rebuild_disposes_traces_in_place(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    plot = SchematicPlotWidget()
+    view = plot.getViewBox()
+    # The cursor and measurement guides can live directly in the view.
+    guide = pg.InfiniteLine()
+    view.addItem(guide, ignoreBounds=True)
+    trace = plot.plot([0, 1], [.25, .25])
+    rect = QtWidgets.QGraphicsRectItem(0, 0, 1, 1)
+    plot.addItem(rect)
+    scene = plot.scene()
+    scene.hoverItems[trace] = None
+    scene.dragItem = trace
+
+    gui.clear_schematic(plot)
+
+    assert sip.isdeleted(trace) and sip.isdeleted(rect)
+    assert not plot.listDataItems() and not view.addedItems
+    assert not plot.getPlotItem().itemMeta
+    assert scene.dragItem is None and not scene.hoverItems
+    assert guide.scene() is scene and not sip.isdeleted(guide)
     plot.close()
 
 

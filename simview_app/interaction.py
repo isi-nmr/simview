@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PyQt6 import QtGui, QtWidgets
+from PyQt6 import QtGui, QtWidgets, sip
 from PyQt6.QtCore import QPointF, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QListWidgetItem
@@ -96,6 +96,31 @@ class SchematicPlotItem(pg.PlotItem):
     def removeItem(self, item):
         self.itemMeta.pop(item, None)
         super().removeItem(item)
+
+    def clear_schematic_items(self):
+        scene = self.scene()
+        if self.legend is not None or scene is None:
+            self.clear()
+            return
+
+        # A schematic owns its traces and labels. Destroying them in Qt lets it
+        # release their signal connections without a Python slot search per item.
+        retired = set(self.items)
+        view = self.getViewBox()
+        view.addedItems[:] = [item for item in view.addedItems if item not in retired]
+        self.items.clear()
+        self.curves.clear()
+        self.dataItems.clear()
+        self.itemMeta.clear()
+        self.avgCurves.clear()
+        if scene.dragItem in retired:
+            scene.dragItem = None
+        scene.lastHoverEvent = None
+        for item in retired:
+            scene.hoverItems.pop(item, None)
+            sip.delete(item)
+        view.queueUpdateAutoRange()
+        self.updateParamList()
 
 
 class SchematicPlotWidget(pg.PlotWidget):
@@ -1227,7 +1252,11 @@ class InteractionMixin:
             cursor.hide()
         plot.cursor_time_from_x = None
         plot.cursor_event_times = ()
-        plot.clear()
+        plot_item = plot.getPlotItem()
+        if isinstance(plot_item, SchematicPlotItem):
+            plot_item.clear_schematic_items()
+        else:
+            plot.clear()
 
     @staticmethod
     def layout_ppg_timing_labels(
