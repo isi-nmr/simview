@@ -20,6 +20,7 @@ SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
 GRADIENT_CONSTANTS = re.compile(r"define\s+list\s*<\s*grad_(?:scalar|shape)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
+RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
 
 
 def program_records(text, path, *, include_blank=False, initial_source=None):
@@ -129,6 +130,16 @@ def parameter_values(raw):
 
 def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None):
     import numpy as np
+
+    # ParaVision uses comment concatenation in its receiver macros.
+    # Standard cpp expands those comments into whitespace. Normalize the
+    # tokens after subroutine expansion so job arguments have been substituted.
+    normalized_records = []
+    for record in records:
+        code, separator, comment = record["text"].partition(";")
+        joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
+        normalized_records.append(record if joined == code else {**record, "text": joined + separator + comment})
+    records = normalized_records
 
     parameters = parameter_values(raw)
     parameters.setdefault("ACQ_scan_type", "Scan_Experiment")

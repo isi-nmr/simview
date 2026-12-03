@@ -1019,11 +1019,17 @@ def test_blocking_acquisition_uses_receiver_job_time(qapp, instruction):
 
 
 @pytest.mark.parametrize("timing_available", [True, False])
-def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(qapp, timing_available):
+@pytest.mark.parametrize(("receiver_instructions", "setup_time"), [
+    ("ADC_INIT_(job0, ph0, ph1)\nAQ_(job0) ADC_START_(job0)\n10u ADC_END_(job0)", 0.),
+    ("(rde1 de1 adc_ job0 ph0 syrec_ job0) (1u 1u ph1:r):f_ job0\n"
+     "aq_ job0 dwgen_ job0\n10u eoscnpzbwrif_ job0", 2e-6),
+])
+def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(
+    qapp, timing_available, receiver_instructions, setup_time,
+):
     gui = GUIapp()
     gui.expand_ppg_loops = False
-    text = ("echo, (p0 ph1):f1\nADC_INIT_(job0, ph0, ph1)\n"
-            "AQ_(job0) ADC_START_(job0)\n10u ADC_END_(job0)\n"
+    text = ("echo, (p0 ph1):f1\n" + receiver_instructions + "\n"
             "lo to echo times 2\nipp0\nph0 = 0 2\nph1 = 1\n")
     raw = {"P": "( 1 )\n20"}
     if timing_available:
@@ -1040,7 +1046,7 @@ def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(qapp, tim
         receiver = [curve for curve in curves if curve.toolTip().startswith(prefix)]
         phases = [curve for curve in curves if curve.toolTip().startswith("Rx job0 phase · 0°")]
         assert len(receiver) == len(phases) == 2
-        starts = [.00002, .00015 if timing_available else .00005]
+        starts = [20e-6 + setup_time, (150e-6 if timing_available else 50e-6) + 2 * setup_time]
         assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in receiver] == pytest.approx(starts)
         assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in phases] == pytest.approx(starts)
         assert not any(curve.toolTip().startswith("Phase ph0 ·") for curve in curves)
