@@ -256,7 +256,7 @@ class InteractionMixin:
         if dialog is not None:
             dialog.close()
 
-    def show_sequence_schematic(self) -> None:
+    def show_sequence_schematic(self, *, ppg_events: list[dict] | None = None) -> None:
         dialog = getattr(self, "_sequenceSchematicDialog", None)
         if dialog is not None:
             if dialog.isMinimized():
@@ -384,14 +384,14 @@ class InteractionMixin:
 
         swatches = legend_swatches(dialog)
 
-        def render(combo_index: int, *, keep_view: bool = False) -> None:
+        def render(combo_index: int, *, keep_view: bool = False, events: list[dict] | None = None) -> None:
             dialog.setUpdatesEnabled(False)
             try:
-                render_section(combo_index, keep_view=keep_view)
+                render_section(combo_index, keep_view=keep_view, events=events)
             finally:
                 dialog.setUpdatesEnabled(True)
 
-        def render_section(combo_index: int, *, keep_view: bool) -> None:
+        def render_section(combo_index: int, *, keep_view: bool, events: list[dict] | None) -> None:
             selection = section_combo.itemData(combo_index)
             full_ppg = selection == "structure"
             shown = {name for name, box in channel_boxes.items() if box.isChecked()} if full_ppg else _PPG_CHANNELS
@@ -420,6 +420,7 @@ class InteractionMixin:
                     autoscale_gradients=autoscale_box.isChecked(),
                     step_loop=step_loop,
                     toggle_loop=toggle_loop,
+                    events=events,
                 )
                 if live:
                     dialog.ppg_execution_notice.setText(self.execution_status)
@@ -462,6 +463,7 @@ class InteractionMixin:
                 expanded[key] = None
             refresh_timer.start()
 
+        section_combo.setCurrentIndex(initial_index)
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
         if live:
@@ -473,12 +475,11 @@ class InteractionMixin:
             expand_loops.toggled.connect(set_loop_expansion)
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
             box.toggled.connect(lambda: render(section_combo.currentIndex(), keep_view=True))
-        dialog.refresh_schematic = lambda: render(section_combo.currentIndex(), keep_view=True)
+        dialog.refresh_schematic = lambda events=None: render(section_combo.currentIndex(), keep_view=True, events=events)
         refresh_timer = QTimer(dialog)
         refresh_timer.setSingleShot(True)
         refresh_timer.timeout.connect(dialog.refresh_schematic)
-        section_combo.setCurrentIndex(initial_index)
-        render(initial_index)
+        render(initial_index, events=ppg_events)
         close_buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         close_buttons.rejected.connect(dialog.reject)
         layout.addWidget(close_buttons)
@@ -1312,10 +1313,11 @@ class InteractionMixin:
     def render_full_ppg_schematic(
         self, plot: pg.PlotWidget, *, delay_scale: str = "compressed",
         shown_channels: Collection[str] | None = None, combine_gradients: bool = False,
-        autoscale_gradients: bool = False, step_loop=None, toggle_loop=None,
+        autoscale_gradients: bool = False, step_loop=None, toggle_loop=None, events: list[dict] | None = None,
     ) -> dict[str, float | None]:
         self.clear_schematic(plot)
-        events = self.build_full_ppg_schematic_events()
+        if events is None:
+            events = self.build_full_ppg_schematic_events()
         delay_lengths = {}
         structure = self.pulseProgramStructure
         recorded_candidates = []
@@ -1551,7 +1553,9 @@ class InteractionMixin:
                         channel = pulse["rf_channel"]
                         if degrees != applied_phases.get(channel) or repeated_pulses[pulse["source"], pulse["line"]] > 1:
                             annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°",
-                                            f"Programmed RF phase · {pulse['rf_phase']}", _RF_PHASE_COLOR,
+                                            f"Phase-table offset · {pulse['rf_phase']}\n"
+                                            "Transmit frequency changes contribute to the accumulated phase.",
+                                            _RF_PHASE_COLOR,
                                             pulse_left, pulse_right, pulse)
                             applied_phases[channel] = degrees
                     rf_color = self.render_ppg_rf_pulse(
@@ -2003,7 +2007,14 @@ class InteractionMixin:
         gradient_hovers: dict[float, list[str]] = {}
         programmed_axes = event.get("programmed_gradient_axes", (False, False, False))
         for index, (axis, samples) in enumerate(zip(_PPG_GRADIENTS, values, strict=True)):
-            samples = np.unique(np.atleast_2d(samples), axis=0)
+            samples = np.atleast_2d(samples)
+            if samples.shape[0] > 1:
+                # Deduplicate the few selected variants without sorting long sample rows.
+                variants = []
+                for row in samples:
+                    if not any(np.array_equal(row, candidate) for candidate in variants):
+                        variants.append(row)
+                samples = np.stack(variants)
             heights = np.clip(samples / 100.0, -1.0, 1.0)
             endpoints.append(np.unique(heights[:, -1]).tolist())
             lane = lanes.get(axis)

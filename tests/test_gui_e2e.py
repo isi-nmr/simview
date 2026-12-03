@@ -373,6 +373,34 @@ def test_full_ppg_labels_echo_loops_consistently(qapp: QtWidgets.QApplication, s
     plot.close()
 
 
+def test_full_ppg_reuses_validated_events_on_open_and_live_refresh(qapp, monkeypatch):
+    gui = GUIapp()
+    gui.pulseProgramStructure = evaluate_program(program_records("20u\n", Path("demo.ppg")), {}, "demo.ppg")
+    initial = gui.build_full_ppg_schematic_events()
+    gui.pulseProgramStructure = evaluate_program(program_records("40u\n", Path("demo.ppg")), {}, "demo.ppg")
+    updated = gui.build_full_ppg_schematic_events()
+    calls = []
+
+    def should_not_resolve():
+        calls.append(True)
+        return []
+
+    monkeypatch.setattr(gui, "build_full_ppg_schematic_events", should_not_resolve)
+    try:
+        gui.show_sequence_schematic(ppg_events=initial)
+        dialog = gui._sequenceSchematicDialog
+        plot = dialog.findChild(pg.PlotWidget)
+        assert plot.cursor_event_times[-1] == pytest.approx(20e-6)
+        initial_range = plot.viewRange()
+        dialog.refresh_schematic(updated)
+        assert plot.cursor_event_times[-1] == pytest.approx(40e-6)
+        assert plot.viewRange() == initial_range
+        assert not calls
+    finally:
+        gui.close_sequence_schematic()
+        gui.close()
+
+
 def test_full_ppg_overlays_distinct_loop_gradient_amplitudes(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     program = [
