@@ -1217,7 +1217,8 @@ class InteractionMixin:
                 return
             previous_geometry = geometry
             pixels_per_unit = view_width / (view_right - view_left)
-            rows: list[list[tuple[float, float]]] = []
+            # Delay captions share the fixed row immediately below the brackets.
+            rows: list[list[tuple[float, float]]] = [[]]
             for (left, right, item, fit_bracket), rect in zip(labels, bounds, strict=True):
                 visible_left = max(left, view_left)
                 visible_right = min(right, view_right)
@@ -1230,7 +1231,9 @@ class InteractionMixin:
                 pixel = (center - view_left) * pixels_per_unit
                 label_left = min(max(pixel - width / 2, 2.0), view_width - width - 2.0)
                 label_right = label_left + width
-                for row, spans in enumerate(rows):
+                candidate_rows = range(1) if fit_bracket else range(1, len(rows))
+                for row in candidate_rows:
+                    spans = rows[row]
                     index = bisect_left(spans, (label_left, label_right))
                     if index and spans[index - 1][1] + 4 > label_left:
                         continue
@@ -1239,21 +1242,26 @@ class InteractionMixin:
                     spans.insert(index, (label_left, label_right))
                     break
                 else:
+                    if fit_bracket:
+                        item.hide()
+                        continue
                     row = len(rows)
                     rows.append([(label_left, label_right)])
                 item.setPos(view_left + label_left / pixels_per_unit, -0.58 - _PPG_TIMING_ROW_STEP * row)
                 item.show()
 
-            # Extend the canvas for dense stacks so the waveform lanes keep their height.
+            # Only phase and frequency annotations may extend the timing area.
             was_fitted = view.viewRange()[1] == fitted_y
-            fitted_y = [min(-1.1, -0.65 - _PPG_TIMING_ROW_STEP * len(rows)), fitted_y[1]]
-            if was_fitted:
+            has_annotations = len(rows) > 1
+            lower = -0.65 - _PPG_TIMING_ROW_STEP * len(rows) if has_annotations else -1.1
+            fitted_y = [lower, fitted_y[1]]
+            if was_fitted and view.viewRange()[1] != fitted_y:
                 view.setYRange(*fitted_y, padding=0)
             if isinstance(view, SchematicViewBox) and view.fit_range is not None:
                 view.fit_range = (view.fit_range[0], fitted_y)
             axis_height = plot.getPlotItem().getAxis("bottom").height()
             min_height = (fitted_y[1] - fitted_y[0]) * row_pixels / _PPG_TIMING_ROW_STEP + axis_height + 10
-            plot.setMinimumHeight(int(np.ceil(min_height)) if rows else 0)
+            plot.setMinimumHeight(int(np.ceil(min_height)) if has_annotations else 0)
 
         plot._ppg_timing_layout = layout
         view.sigXRangeChanged.connect(layout)

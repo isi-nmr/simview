@@ -1202,6 +1202,10 @@ def test_full_ppg_delay_labels_fit_the_visible_bracket(qapp: QtWidgets.QApplicat
     qapp.processEvents()
     gui.render_full_ppg_schematic(plot, delay_scale="proportional")
 
+    fitted_x = plot.viewRange()[0]
+    fitted_y = plot.viewRange()[1]
+    minimum_height = plot.minimumHeight()
+
     def visible_labels():
         return [
             item for item in plot.items()
@@ -1222,6 +1226,10 @@ def test_full_ppg_delay_labels_fit_the_visible_bracket(qapp: QtWidgets.QApplicat
     assert left < label.pos().x() < end and label.pos().y() < -.48
     plot.setXRange(end - .001, end + 4, padding=0)
     assert not label.isVisible() and short_bracket.isVisible()
+    plot.setXRange(fitted_x[1], fitted_x[1] + 4, padding=0)
+    assert not any(item.toolTip().startswith(("PPG delay:", "PPG gradient:")) for item in visible_labels())
+    assert plot.viewRange()[1] == fitted_y
+    assert plot.minimumHeight() == minimum_height
     plot.close()
 
 
