@@ -5,6 +5,11 @@ from math import gcd
 
 import numpy as np
 
+INDEX_ASSIGNMENT = re.compile(
+    r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
+    re.I,
+)
+
 
 def resolve_loop_count(token: str, structure: dict, aliases: dict[str, str]) -> int | str:
     parameters = structure.get("parameters", {})
@@ -38,10 +43,7 @@ def ppg_frequency_offsets(
             for name, operation in re.findall(r"\b(\w+)\.(inc|dec|res|store|restore)\b", code, re.IGNORECASE)
             if name.casefold() in lists
         ]
-        assignment = re.fullmatch(
-            r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
-            code.strip(), re.IGNORECASE,
-        )
+        assignment = INDEX_ASSIGNMENT.fullmatch(code.strip())
         if assignment:
             destination, source, sign, operand = assignment.groups()
             name = destination.casefold()
@@ -84,7 +86,9 @@ def ppg_frequency_offsets(
                 end for end, advances in strides.items()
                 if name in advances and loops[end]["start_record_index"] <= index < end
             ]
-            if enclosing:
+            if (positions := records[index].get("loop_list_indices")) is not None:
+                selected = values[[positions[name] % len(values)]]
+            elif enclosing:
                 end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"])
                 stride = strides[end][name]
                 count = min(loops[end]["count"], len(values) // gcd(stride, len(values)))

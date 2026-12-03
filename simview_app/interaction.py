@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PyQt6 import QtGui, QtWidgets
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QListWidgetItem
 from PyQt6.QtWidgets import QApplication
@@ -17,6 +17,7 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
+from .ppg_loop_navigation import select_loop_records
 from .ppg_loops import collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
@@ -395,6 +396,7 @@ class InteractionMixin:
                     shown_channels=shown,
                     combine_gradients=combine_box.isChecked(),
                     autoscale_gradients=autoscale_box.isChecked(),
+                    step_loop=step_loop,
                 )
                 delay_key.setText("    ".join(
                     f"{token} = {self.format_ppg_duration(duration)}" for token, duration in lengths.items()
@@ -426,6 +428,11 @@ class InteractionMixin:
                 view_box.setRange(xRange=previous_range[0], yRange=previous_range[1], padding=0)
             scroll.setValue(scroll_position)
             view_box.schematicRendered.emit()
+
+        def step_loop(event, direction):
+            selections = self.__dict__.setdefault("ppg_loop_iterations", {})
+            selections[event["selection_key"]] = (event["iteration"] + direction) % event["count"]
+            QTimer.singleShot(0, lambda: dialog.refresh_schematic() if self._sequenceSchematicDialog is dialog else None)
 
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
@@ -481,6 +488,10 @@ class InteractionMixin:
                 if not re.fullmatch(r"ph\d+", name, re.IGNORECASE):
                     delay_aliases[name.casefold()] = expression.strip()
         loops = collect_ppg_loops(active_records, structure, loop_aliases)
+        if structure.get("execute_counted_loops") and not getattr(self, "expand_ppg_loops", True):
+            active_records = select_loop_records(
+                active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
+            )
         frequency_offsets = ppg_frequency_offsets(
             active_records, loops, structure.get("frequency_lists_hz", {}), structure, loop_aliases,
         )
@@ -497,7 +508,8 @@ class InteractionMixin:
             record = active_records[loop["source_record_index"]]
             text = str(record["text"])
             token = self.get_ppg_duration_token(text)
-            duration = self.resolve_ppg_duration(token, delay_aliases) if token else None
+            duration = (self.resolve_ppg_duration(token, delay_aliases, list_indices=record.get("loop_list_indices"))
+                        if token else None)
             return {
                 **loop, "kind": "loop", "record_index": index, "expanded": expanded,
                 "line": record["line"], "source": record.get("source", ""), "text": text,
@@ -559,6 +571,7 @@ class InteractionMixin:
         adc_setups: dict[str, dict] = {}
         epi_readout_end = -1
         for record_index, record in enumerate(active_records):
+            list_indices = record.get("loop_list_indices")
             if record_index <= epi_readout_end:
                 continue
             if record_index in epi_readouts:
@@ -624,6 +637,8 @@ class InteractionMixin:
                 "record_index": record_index,
                 "internal_line": record.get("internal_line"),
             }
+            if list_indices is not None:
+                event["loop_list_indices"] = list_indices
             if kind == "rf":
                 pulses = []
                 for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", codes[record_index], re.IGNORECASE):
@@ -633,7 +648,7 @@ class InteractionMixin:
                         shape = shape or shape_list
                         pulses.append({
                             **event, "duration_token": pulse_token,
-                            "duration": self.resolve_ppg_duration(pulse_token, delay_aliases),
+                            "duration": self.resolve_ppg_duration(pulse_token, delay_aliases, list_indices=list_indices),
                             "rf_shape": shape.casefold() if shape else None, "rf_channel": int(channel),
                             "rf_phase": phase.casefold() if phase else None,
                         })
@@ -665,7 +680,7 @@ class InteractionMixin:
                     event["duration"] = float(acquisition_ms) * 1e-3
             if duration_token:
                 event["duration_token"] = duration_token
-                resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases)
+                resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases, list_indices=list_indices)
                 if resolved_duration is not None:
                     event["duration"] = resolved_duration
                 if re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
@@ -693,7 +708,9 @@ class InteractionMixin:
                     )
                     if ramp_token:
                         event["gradient_ramp_token"] = ramp_token
-                        event["gradient_ramp_duration"] = self.resolve_ppg_duration(ramp_token, delay_aliases)
+                        event["gradient_ramp_duration"] = self.resolve_ppg_duration(
+                            ramp_token, delay_aliases, list_indices=list_indices,
+                        )
                 if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", text, re.IGNORECASE):
                     event["duration"] = 0.0
                 event["gradient_order"] = gradient_order
@@ -859,7 +876,7 @@ class InteractionMixin:
             indices = cls.representative_gradient_indices(components, sample_count)
             for event, symbols in gradients:
                 indexed_lists = symbols & lists.keys()
-                if indexed_lists:
+                if indexed_lists and "loop_list_indices" not in event:
                     event["phase_encode_indices"] = indices
                     event["indexed_gradient_lists"] = indexed_lists
         return events
@@ -1135,6 +1152,13 @@ class InteractionMixin:
 
     @staticmethod
     def clear_schematic(plot: pg.PlotWidget) -> None:
+        if (position_controls := getattr(plot, "_ppg_loop_layout", None)) is not None:
+            view = plot.getViewBox()
+            view.sigRangeChanged.disconnect(position_controls)
+            view.sigResized.disconnect(position_controls)
+            for proxy, _, _ in plot._ppg_loop_controls:
+                plot.scene().removeItem(proxy)
+            del plot._ppg_loop_layout, plot._ppg_loop_controls
         layout = getattr(plot, "_ppg_timing_layout", None)
         if layout is not None:
             view = plot.getViewBox()
@@ -1211,10 +1235,50 @@ class InteractionMixin:
         view.sigResized.connect(layout)
         layout()
 
+    @staticmethod
+    def add_loop_iteration_control(plot, x, y, name, event, step_loop):
+        controls = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(controls)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        for direction, arrow, action in (
+            (-1, Qt.ArrowType.LeftArrow, "Previous"), (1, Qt.ArrowType.RightArrow, "Next"),
+        ):
+            button = QtWidgets.QToolButton(controls)
+            button.setArrowType(arrow)
+            button.setAccessibleName(f"{action} {name} iteration")
+            button.setToolTip(button.accessibleName())
+            button.setAutoRaise(True)
+            button.clicked.connect(lambda _, way=direction: step_loop(event, way))
+            layout.addWidget(button)
+            if direction < 0:
+                layout.addWidget(QtWidgets.QLabel(f"{name} {event['iteration'] + 1}/{event['count']}", controls))
+        controls.adjustSize()
+        proxy = QtWidgets.QGraphicsProxyWidget()
+        proxy.setWidget(controls)
+        proxy.setZValue(100)
+        plot.scene().addItem(proxy)
+        if not hasattr(plot, "_ppg_loop_layout"):
+            plot._ppg_loop_controls = []
+            view = plot.getViewBox()
+
+            def position_controls(*_args):
+                bounds = view.sceneBoundingRect()
+                for item, center, top in plot._ppg_loop_controls:
+                    anchor = view.mapViewToScene(QPointF(center, top))
+                    item.setVisible(bounds.contains(anchor))
+                    item.setPos(anchor - QPointF(item.size().width() / 2, item.size().height()))
+
+            plot._ppg_loop_layout = position_controls
+            view.sigRangeChanged.connect(position_controls)
+            view.sigResized.connect(position_controls)
+        plot._ppg_loop_controls.append((proxy, x, y))
+        plot._ppg_loop_layout()
+
     def render_full_ppg_schematic(
         self, plot: pg.PlotWidget, *, delay_scale: str = "compressed",
         shown_channels: Collection[str] | None = None, combine_gradients: bool = False,
-        autoscale_gradients: bool = False,
+        autoscale_gradients: bool = False, step_loop=None,
     ) -> dict[str, float | None]:
         self.clear_schematic(plot)
         events = self.build_full_ppg_schematic_events()
@@ -1702,9 +1766,11 @@ class InteractionMixin:
                     "echo": "Echoes",
                     "slice": "slices",
                     "acc": "averages",
-                    "start": str(event.get("count_token", "scan")),
-                }.get(event["target"], event["target"])
+                }.get(event["target"], event["target"] if event["count_token"].isdecimal() else event["count_token"])
                 count = event["count"]
+                if step_loop is not None and "selection_key" in event:
+                    self.add_loop_iteration_control(plot, (target_x + right) * 0.5, y, loop_name, event, step_loop)
+                    continue
                 item = pg.TextItem(
                     f"{loop_name} ×{count}" if count is not None else f"{loop_name} (runtime)",
                     color="#111827", anchor=(0.5, 1.0),
@@ -2171,12 +2237,15 @@ class InteractionMixin:
         match = re.match(rf"([A-Za-z_]\w*(?:\[\d+\])?|{_PPG_TIME.pattern})(?=\s|;|$)", body, re.IGNORECASE)
         return match.group(1) if match else None
 
-    def resolve_ppg_duration(self, token: str, aliases: dict[str, str] | None = None) -> float | None:
+    def resolve_ppg_duration(
+        self, token: str, aliases: dict[str, str] | None = None, *, list_indices: dict | None = None,
+    ) -> float | None:
         """Resolve a PPG delay token to seconds using the output D array."""
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
         compiled_delays = structure.get("compiled_delays", {})
         delay_lists = structure.get("compiled_delay_lists", {})
+        list_indices = list_indices or {}
         aliases = {name.casefold(): value for name, value in (aliases or {}).items()}
         resolving = set()
 
@@ -2196,7 +2265,8 @@ class InteractionMixin:
                 if name in compiled_delays:
                     return float(compiled_delays[name])
                 if name in delay_lists and delay_lists[name]:
-                    return float(delay_lists[name][0])
+                    values = delay_lists[name]
+                    return float(values[list_indices.get(name, 0) % len(values)])
                 if name in aliases:
                     if name in resolving:
                         raise ValueError

@@ -177,8 +177,9 @@ def test_live_ppg_opens_with_counted_loop_brackets(qapp, isolated_settings):
         expand = next(box for box in dialog.findChildren(QtWidgets.QCheckBox) if box.text() == "Expand loops")
         plot = dialog.findChild(pg.PlotWidget)
         assert not expand.isChecked()
-        assert {"Slices ×2", "Repetitions ×3"} <= {
-            item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem)
+        assert {"Slices 1/2", "Repetitions 1/3"} <= {
+            label.text() for item in plot.items() if isinstance(item, QtWidgets.QGraphicsProxyWidget)
+            for label in item.widget().findChildren(QtWidgets.QLabel)
         }
         assert [event["kind"] for event in gui.build_full_ppg_schematic_events()] == ["delay", "delay", "loop", "loop"]
 
@@ -188,6 +189,64 @@ def test_live_ppg_opens_with_counted_loop_brackets(qapp, isolated_settings):
         assert gui.execution_status.startswith("Preview runs the counted loops")
         expand.click()
         assert sum(event["kind"] == "loop" for event in gui.build_full_ppg_schematic_events()) == 2
+    finally:
+        dialog.close()
+        gui.close()
+
+
+def test_live_ppg_loop_arrows_follow_nested_program_lists(qapp, isolated_settings):
+    gui = GUIapp()
+    gui.expand_ppg_loops = False
+    records = program_records(
+        "define list<grad_scalar> Scale = {10, 20, 30, 40}\n"
+        "define list<delay> Wait = {$Delays}\n"
+        "define list<frequency> Tx = {$Frequencies}\n"
+        "outer, 0u\nloop Slices\n{\n"
+        "Wait grad_ramp{0,0,Scale}\n1u Tx:f1\n(p0 ph1):f1\n"
+        "0u Scale.inc Wait.inc Tx.inc ipp1\n}\n"
+        "lo to outer times Repetitions\nph1 = 0 1 2 3\n",
+        Path("indexed.ppg"),
+    )
+    gui.pulseProgramStructure = evaluate_program(records, {
+        "Slices": "2", "Repetitions": "1000001", "P": "( 1 )\n10",
+        "Delays": "( 4 )\n0.0001 0.0002 0.0003 0.0004", "Frequencies": "( 4 )\n100 200 300 400",
+    }, "indexed.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    gui.show_sequence_schematic()
+    dialog = gui._sequenceSchematicDialog
+    plot = dialog.findChild(pg.PlotWidget)
+
+    def values():
+        events = gui.build_full_ppg_schematic_events()
+        gradient = next(event for event in events if event["kind"] == "gradient")
+        level = gui.resolve_ppg_gradient_component("Scale", 2, list_indices=gradient["gradient_list_indices"])
+        frequency = next(event["frequency_offsets"][0][3:] for event in events if event.get("frequency_offsets"))
+        phase = next(event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf")
+        return level, gradient["duration"], frequency, phase
+
+    def arrow(label):
+        return next((item, button) for item in plot.items() if isinstance(item, QtWidgets.QGraphicsProxyWidget)
+                    for button in item.widget().findChildren(QtWidgets.QToolButton) if button.accessibleName() == label)
+
+    try:
+        assert values() == (10, 0.0001, (100, 100), 0)
+        qapp.processEvents()
+        before = plot.viewRange()[0]
+        proxy, button = arrow("Next Repetitions iteration")
+        center = proxy.deviceTransform(plot.viewportTransform()).map(QtCore.QPointF(button.geometry().center()))
+        QtTest.QTest.mouseClick(plot.viewport(), QtCore.Qt.MouseButton.LeftButton, pos=center.toPoint())
+        qapp.processEvents()
+        assert plot.viewRange()[0] == pytest.approx(before)
+        assert values() == (30, 0.0003, (300, 300), 180)
+        arrow("Next Slices iteration")[1].click()
+        qapp.processEvents()
+        assert values() == (40, 0.0004, (400, 400), 270)
+        arrow("Next Slices iteration")[1].click()
+        qapp.processEvents()
+        assert values() == (30, 0.0003, (300, 300), 180)
+        arrow("Previous Repetitions iteration")[1].click()
+        qapp.processEvents()
+        assert values() == (10, 0.0001, (100, 100), 0)
     finally:
         dialog.close()
         gui.close()

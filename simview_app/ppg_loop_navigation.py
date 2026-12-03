@@ -1,0 +1,142 @@
+"""Resolve the programmed list pointers for one displayed iteration per loop."""
+
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+import re
+
+from .ppg_loops import INDEX_ASSIGNMENT, resolve_loop_count
+from .ppg_phases import phase_pointer_changes
+
+
+@dataclass
+class Loop:
+    end: int
+    count: int
+    iteration: int
+    body: list = field(default_factory=list)
+    step: dict = field(default_factory=dict)
+    completed: dict = field(default_factory=dict)
+
+
+def compose(first, second):
+    """Apply pointer updates in order. Each update reads a slot and adds an offset."""
+    updates = first.copy()
+    for slot, (source, offset) in second.items():
+        original, earlier_offset = first.get(source, (source, 0))
+        updates[slot] = original, earlier_offset + offset
+    return updates
+
+
+def repeat(updates, count):
+    result = {}
+    while count:
+        if count % 2:
+            result = compose(result, updates)
+        count //= 2
+        if count:
+            updates = compose(updates, updates)
+    return result
+
+
+def pointer_updates(code, names, registers, structure, aliases):
+    updates = {}
+    for name, operation in phase_pointer_changes(code, registers):
+        if name not in names:
+            continue
+        slot = (name, "current")
+        saved = (name, "saved")
+        if operation in ("inc", "dec"):
+            change = {slot: (slot, 1 if operation == "inc" else -1)}
+        elif operation == "res":
+            change = {slot: (None, 0)}
+        elif operation == "store":
+            change = {saved: (slot, 0)}
+        else:
+            change = {slot: (saved, 0)}
+        updates = compose(updates, change)
+    if match := INDEX_ASSIGNMENT.fullmatch(code.strip()):
+        destination, source, sign, token = match.groups()
+        name = destination.casefold()
+        value = resolve_loop_count(token, structure, aliases)
+        if name in names and (source is None or source.casefold() in names) and isinstance(value, int):
+            slot = (name, "current")
+            origin = (source.casefold(), "current") if source is not None else None
+            updates = compose(updates, {slot: (origin, -value if sign == "-" else value)})
+    return updates
+
+
+def select_loop_records(records, loops, structure, aliases, selections):
+    codes = [record["text"].partition(";")[0] for record in records]
+    starts = defaultdict(list)
+    occurrences = Counter()
+    for end, loop in sorted(loops.items(), reverse=True):
+        start, count = loop["start_record_index"], loop["count"]
+        if start is None or not isinstance(count, int) or count < 1:
+            continue
+        # A conditional backward jump need not run the same body each time.
+        if loop["source_record_index"] == end and not re.search(r"\blo\s+to\b", codes[end], re.I):
+            continue
+        opener = records[loop["source_record_index"]]
+        identity = (structure.get("source"), opener.get("source_path", opener.get("source")), opener["line"],
+                    loop["target"], loop["count_token"])
+        key = (*identity, occurrences[identity])
+        occurrences[identity] += 1
+        starts[start].append((end, loop, key))
+    if not starts:
+        return records
+
+    root = Loop(len(records), 1, 0)
+    active = [root]
+    for index in range(len(records)):
+        while active[-1].end < index:
+            active.pop()
+        for end, loop, key in starts[index]:
+            if end > active[-1].end:
+                # Overlapping control flow has no single nested iteration to display.
+                continue
+            count = loop["count"]
+            iteration = min(selections.get(key, 0), count - 1)
+            node = Loop(end, count, iteration)
+            active[-1].body.append(node)
+            active.append(node)
+            if count > 1:
+                loop.update(selection_key=key, iteration=iteration)
+        active[-1].body.append(index)
+
+    gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
+    phases = {name for name, _ in structure.get("rf_phase_lists", {})}
+    registers = tuple(name for name in phases if re.fullmatch(r"ph\d+", name))
+    names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
+             | {name.casefold() for name in gradient_names})
+    changes = [pointer_updates(code, names, registers, structure, aliases) for code in codes]
+
+    def summarize(node):
+        for item in node.body:
+            if isinstance(item, Loop):
+                summarize(item)
+                update = item.completed
+            else:
+                update = changes[item]
+            node.step = compose(node.step, update)
+        node.completed = repeat(node.step, node.count)
+
+    def apply(state, updates):
+        return {**state, **{slot: state.get(source, 0) + offset for slot, (source, offset) in updates.items()}}
+
+    result = list(records)
+
+    def display(node, entry):
+        state = apply(entry, repeat(node.step, node.iteration))
+        for item in node.body:
+            if isinstance(item, Loop):
+                display(item, state)
+                state = apply(state, item.completed)
+            else:
+                positions = {name: state.get((name, "current"), 0) for name in names}
+                result[item] = {**records[item], "loop_list_indices": positions,
+                                "gradient_list_indices": {name: positions[name.casefold()] for name in gradient_names}}
+                state = apply(state, changes[item])
+
+    summarize(root)
+    display(root, {})
+    return result

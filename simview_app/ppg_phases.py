@@ -117,6 +117,19 @@ def phase_tables(records, parameters):
     return tables
 
 
+def phase_pointer_changes(code, legacy_registers):
+    for token in POINTER_OPERATION.finditer(code.casefold()):
+        operation = token["operation"]
+        names = (token["name"],)
+        if token["legacy"]:
+            operation = {"i": "inc", "d": "dec", "r": "res"}[token["legacy"]]
+            names = legacy_registers if token["register"] == "all" else (f"ph{token['register']}",)
+        elif token["caret"]:
+            operation, names = "inc", (token["caret"],)
+        for name in names:
+            yield name, operation
+
+
 def assign_rf_phases(events, records, tables):
     """Attach the selected phase table entry before applying the line's advances."""
     cursors = dict.fromkeys((name for name, _ in tables), 0)
@@ -131,30 +144,22 @@ def assign_rf_phases(events, records, tables):
             name = pulse.get("rf_phase")
             phase_table = tables.get((name, 0))
             if phase_table:
-                position = cursors[name] % len(phase_table)
+                position = pulse.get("loop_list_indices", cursors)[name] % len(phase_table)
                 pulse["programmed_phase_entry"] = (phase_table[position], position + 1, len(phase_table))
-        code = record["text"].partition(";")[0].casefold()
-        for token in POINTER_OPERATION.finditer(code):
-            operation = token["operation"]
-            names = (token["name"],)
-            if token["legacy"]:
-                operation = {"i": "inc", "d": "dec", "r": "res"}[token["legacy"]]
-                names = legacy_registers if token["register"] == "all" else (f"ph{token['register']}",)
-            elif token["caret"]:
-                operation, names = "inc", (token["caret"],)
-            for name in names:
-                if name not in cursors:
-                    continue
-                if operation == "inc":
-                    cursors[name] += 1
-                elif operation == "dec":
-                    cursors[name] -= 1
-                elif operation == "res":
-                    cursors[name] = 0
-                elif operation == "store":
-                    saved_cursors[name] = cursors[name]
-                else:
-                    cursors[name] = saved_cursors[name]
+        code = record["text"].partition(";")[0]
+        for name, operation in phase_pointer_changes(code, legacy_registers):
+            if name not in cursors:
+                continue
+            if operation == "inc":
+                cursors[name] += 1
+            elif operation == "dec":
+                cursors[name] -= 1
+            elif operation == "res":
+                cursors[name] = 0
+            elif operation == "store":
+                saved_cursors[name] = cursors[name]
+            else:
+                cursors[name] = saved_cursors[name]
 
 
 class ProgramPhaseView:
