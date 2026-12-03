@@ -13,7 +13,7 @@ SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
     r"define\s+(delay|pulse|list\s*<\s*(?:delay|frequency|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
-    r"\{\s*\$(\w+)(?:\[(\d+)\])?\s*\}", re.I,
+    r"\{\s*\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
@@ -142,6 +142,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     records = normalized_records
 
     parameters = parameter_values(raw)
+    dimensions = {name: tuple(int(extent) for extent in header[1].split(","))
+                  for name, value in raw.items() if isinstance(parameters.get(name), list)
+                  and (header := ARRAY_HEADER.match(value))}
     parameters.setdefault("ACQ_scan_type", "Scan_Experiment")
     dimension = re.fullmatch(r"([123])D", str(parameters.get("PVM_SpatDimEnum", "")), re.I)
     if dimension:
@@ -224,7 +227,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if isinstance(values, list) and values and len(values) % 9 == 0 and np.isfinite(values).all():
             parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()
             break
-    structure = dict(source=source, records=records, parameters=parameters, compiled_delays=delays,
+    structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
+                     compiled_delays=delays,
                      compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
                      frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,

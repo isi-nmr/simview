@@ -400,7 +400,7 @@ def test_full_ppg_overlays_distinct_loop_gradient_amplitudes(qapp: QtWidgets.QAp
 
     np.testing.assert_allclose(sorted(endpoints("Gy")), [2 - .42 * .2, 2 + .42 * .2])
     np.testing.assert_allclose(endpoints("Gx"), [3 + .42 * .1])
-    assert any("ssfp ×100" == item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem))
+    assert any("l4 ×100" == item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem))
     plot.close()
 
 

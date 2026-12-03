@@ -12,6 +12,47 @@ BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: oper
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
 
 
+def indexed_parameter(node, parameters, dimensions, evaluate):
+    indices = []
+    while isinstance(node, ast.Subscript):
+        index = float(evaluate(node.slice))
+        if not index.is_integer() or index < 0:
+            raise ValueError("Invalid gradient parameter index")
+        indices.append(int(index))
+        node = node.value
+    name = ast.unparse(node)
+    values = parameters.get(name)
+    if not isinstance(values, list):
+        raise ValueError("Unresolved gradient parameter")
+    shape = dimensions.get(name, (len(values),))
+    if len(indices) != len(shape):
+        raise ValueError("Gradient parameter needs one index per dimension")
+    offset = 0
+    for index, extent in zip(reversed(indices), shape, strict=True):
+        if index >= extent:
+            raise ValueError("Gradient parameter index exceeds its dimension")
+        offset = offset * extent + index
+    return float(values[offset])
+
+
+def gradient_binary(node, evaluate):
+    apply = BINARY_OPERATORS.get(type(node.op))
+    if apply is None:
+        raise ValueError("Unsupported gradient arithmetic")
+    if apply is not operator.mul:
+        return apply(evaluate(node.left), evaluate(node.right))
+    try:
+        left = evaluate(node.left)
+    except ValueError:
+        right = evaluate(node.right)
+        if not np.any(right):
+            return right
+        raise
+    if not np.any(left):
+        return left
+    return left * evaluate(node.right)
+
+
 def with_gradient_list_indices(records, parameters, names):
     """Track list pointers on the executed records before any display grouping."""
     operations = [[match.groups() for match in LIST_OPERATION.finditer(record["text"].partition(";")[0])]
@@ -41,7 +82,7 @@ def with_gradient_list_indices(records, parameters, names):
     return result
 
 
-def gradient_samples(text, parameters, *, iteration=0, indexed_lists=(), list_indices=None):
+def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None):
     """Evaluate scalar terms and sampled shape calls for the three displayed axes."""
     match = SHAPED_GRADIENT.search(text.partition(";")[0])
     if not match:
@@ -53,6 +94,7 @@ def gradient_samples(text, parameters, *, iteration=0, indexed_lists=(), list_in
     if len(components) != 3:
         return None
     list_indices = list_indices or {}
+    dimensions = dimensions or {}
 
     def evaluate(node):
         if isinstance(node, ast.Constant) and type(node.value) in (float, int):
@@ -69,24 +111,22 @@ def gradient_samples(text, parameters, *, iteration=0, indexed_lists=(), list_in
                 return float(value[index])
             if name.startswith("ACQ_spatial_phase_"):
                 return 0.0
+        if isinstance(node, ast.Attribute):
+            value = parameters.get(ast.unparse(node))
+            if isinstance(value, (int, float)):
+                return float(value)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args and not node.keywords:
             samples = parameters.get(node.func.id)
             if isinstance(samples, list) and samples:
                 return np.asarray(samples, dtype=float)
-        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-            values = parameters.get(node.value.id)
-            index = evaluate(node.slice)
-            if isinstance(values, list) and isinstance(index, float) and index.is_integer() and index >= 0:
-                return float(values[int(index)])
+        if isinstance(node, ast.Subscript):
+            return indexed_parameter(node, parameters, dimensions, evaluate)
         if isinstance(node, ast.UnaryOp):
             if isinstance(node.op, (ast.UAdd, ast.USub)):
                 value = evaluate(node.operand)
                 return -value if isinstance(node.op, ast.USub) else value
-        if isinstance(node, ast.BinOp) and (apply := BINARY_OPERATORS.get(type(node.op))) is not None:
-            left = evaluate(node.left)
-            if isinstance(node.op, ast.Mult) and not np.any(left):
-                return left
-            return apply(left, evaluate(node.right))
+        if isinstance(node, ast.BinOp):
+            return gradient_binary(node, evaluate)
         raise ValueError("Unresolved gradient expression")
 
     try:
@@ -152,7 +192,8 @@ class ProgramGradientView:
             if "compiled_gradient_samples" in event:
                 continue
             waveforms = [
-                gradient_samples(event["text"], parameters, iteration=index, indexed_lists=lists,
+                gradient_samples(event["text"], parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                                 iteration=index, indexed_lists=lists,
                                  list_indices=pointers)
                 for index in indices
             ]
@@ -204,7 +245,8 @@ class ProgramGradientView:
         waveforms = []
         for record, code in shaped:
             pointers = record.get("gradient_list_indices")
-            waveform = gradient_samples(code, parameters, list_indices=pointers)
+            waveform = gradient_samples(code, parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                                        list_indices=pointers)
             if waveform is None:
                 return result
             qualifiers = (SHAPED_GRADIENT.search(code)[1] or "").split(",")

@@ -20,6 +20,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, attach_receiver_gates
 from .ppg_execution import MAX_INSTRUCTIONS
+from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
@@ -2249,25 +2250,21 @@ class InteractionMixin:
                     if value_index < len(value) and isinstance(value[value_index], (int, float)):
                         return float(value[value_index])
                 raise ValueError
-            if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-                values = parameters.get(node.value.id)
-                index = evaluate(node.slice)
-                if isinstance(values, list) and index.is_integer() and 0 <= index < len(values):
-                    return float(values[int(index)])
-                raise ValueError
+            if isinstance(node, ast.Attribute):
+                value = parameters.get(ast.unparse(node))
+                if isinstance(value, (int, float)):
+                    return float(value)
+            if isinstance(node, ast.Subscript):
+                return indexed_parameter(node, parameters, structure.get("parameter_dimensions", {}), evaluate)
             if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
                 value = evaluate(node.operand)
                 return value if isinstance(node.op, ast.UAdd) else -value
-            if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-                left, right = evaluate(node.left), evaluate(node.right)
-                if isinstance(node.op, ast.Add): return left + right
-                if isinstance(node.op, ast.Sub): return left - right
-                if isinstance(node.op, ast.Mult): return left * right
-                return left / right
+            if isinstance(node, ast.BinOp):
+                return gradient_binary(node, evaluate)
             raise ValueError
         try:
             return evaluate(tree)
-        except (ValueError, ZeroDivisionError):
+        except (IndexError, ValueError, ZeroDivisionError):
             return None
 
     def get_ppg_duration_token(self, text: str) -> str | None:
@@ -2289,6 +2286,8 @@ class InteractionMixin:
         resolving = set()
 
         def parse(expression: str) -> ast.Expression:
+            if re.fullmatch(r"[A-Za-z_]\w*", expression):
+                return ast.Expression(ast.Name(id=expression))
             converted = re.sub(
                 rf"(?<![\w.])({_PPG_NUMBER})\s*([nums])\b",
                 lambda match: f"({match[1]}*{_PPG_TIME_FACTORS[match[2].casefold()]})",

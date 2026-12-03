@@ -7,6 +7,24 @@ from simview_app.ppg_source import evaluate_program, program_records
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
+def test_programmed_gradients_use_zero_factors_and_parameter_fields(tmp_path):
+    viewer = InteractionMixin()
+    text = (
+        'define delay dSpoil = {$SliceSpoiler.dur}\n'
+        'define delay del\n"del = dSpoil / 2"\n'
+        'del\n'
+        'dSpoil grad_ramp{7 + MissingList * 0, Spoilers[1][2], SliceSpoiler.ampl}\n'
+    )
+    raw = {"SliceSpoiler.dur": "0.001", "SliceSpoiler.ampl": "12", "Spoilers": "( 2, 3 )\n1 2 3 4 5 6"}
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
+    delay, ramp = viewer.build_full_ppg_schematic_events()
+    assert delay["duration"] == pytest.approx(.0005)
+    assert ramp["duration"] == pytest.approx(.001)
+    assert [viewer.resolve_ppg_gradient_component(component) for component in ramp["gradient_components"]] == [7, 6, 12]
+    assert viewer.resolve_ppg_gradient_component("MissingList * 2") is None
+    assert viewer.resolve_ppg_gradient_component("Spoilers[0][3]") is None
+
+
 def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     (tmp_path / "_FCube1.output").write_text("Pulse program output\n")
     (tmp_path / "pulseprogram.precomp").write_text("aq_job0 dwgen_job0\n")
