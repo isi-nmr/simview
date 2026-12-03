@@ -2,6 +2,7 @@ import os
 import re
 import ast
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
-from .ppg_acquisition import ACQUIRE
+from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, attach_receiver_gates
 from .ppg_execution import MAX_INSTRUCTIONS
 from .ppg_loop_navigation import select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
@@ -601,7 +602,6 @@ class InteractionMixin:
                 if depth == 0:
                     break
                 gcon_blocks[index] = control
-        adc_setups: dict[str, dict] = {}
         epi_readout_end = -1
         for record_index, record in enumerate(active_records):
             list_indices = record.get("loop_list_indices")
@@ -646,7 +646,7 @@ class InteractionMixin:
                 kind = "gradient"
             elif re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
                 kind = "rf"
-            elif ACQUIRE.search(codes[record_index]) or re.search(r"\b(?:adc|dwgen)_[A-Za-z0-9_]+", text, re.IGNORECASE):
+            elif any(command.search(codes[record_index]) for command in (ACQUIRE, ADC_GATE, ADC_END, ADC_SETUP)):
                 kind = "acquisition"
             elif rf_control:
                 kind = "rf_control"
@@ -706,11 +706,6 @@ class InteractionMixin:
                         event["duration"] = sum(
                             self.resolve_ppg_duration(value) or 0.0 for value in values
                         )
-            if kind == "acquisition" and text.lower().startswith(("aq_", "aqjob")):
-                parameters = structure.get("parameters", {})
-                acquisition_ms = parameters.get("PVM_SpecAcquisitionTime", parameters.get("PVM_AcquisitionTime"))
-                if isinstance(acquisition_ms, (int, float)):
-                    event["duration"] = float(acquisition_ms) * 1e-3
             if duration_token:
                 event["duration_token"] = duration_token
                 resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases, list_indices=list_indices)
@@ -758,18 +753,11 @@ class InteractionMixin:
                         self.select_fixed_ppg_gradient_polarity(event)
             if record_index in frequency_offsets:
                 event["frequency_offsets"] = frequency_offsets[record_index]
-            if kind in {"acquisition", "gradient"}:
-                code = codes[record_index]
-                if gate_job := re.search(r"\bdwgen_(\w+)\b", code, re.IGNORECASE):
-                    setup = adc_setups.pop(gate_job[1].casefold(), None)
-                    if setup is not None and (event.get("adc_gate") or 0) > 0:
-                        setup["paired_adc_gate"] = True
-                elif setup_job := re.search(r"\badc_(\w+)\b", code, re.IGNORECASE):
-                    adc_setups[setup_job[1].casefold()] = event
             events.append(event)
         assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
                          aliases=structure.get("rf_phase_aliases", {}),
                          resolve_pulses=structure.get("execute_counted_loops", False))
+        attach_receiver_gates(events, structure)
         return self.annotate_ppg_gradient_variants(
             events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
         )
@@ -1397,7 +1385,7 @@ class InteractionMixin:
                     event_width = linear_width
             elif duration == 0 and (kind == "rf_control" or kind == "delay" and token and _PPG_TIME.fullmatch(token)):
                 event_width = 0.0
-            elif duration == 0 and (kind == "gradient" or parallel_controls or event.get("adc_setup") or event.get("adc_end")):
+            elif duration == 0 and (kind in {"gradient", "acquisition"} or parallel_controls):
                 event_width = 0.0
             elapsed = duration if duration and duration > 0 else event_width * _PPG_SECONDS_PER_UNIT
             control = event.get("gcon_control")
@@ -1462,9 +1450,9 @@ class InteractionMixin:
         gradient_ramp_ends = [0.0] * 3
         placeholder_pen = pg.mkPen(_PPG_PLACEHOLDER_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
         unresolved_height = 0.12
-        last_adc_gate_end = -np.inf
         event_times = set()
         applied_phases = {}
+        repeated_pulses = Counter((event["source"], event["line"]) for event in events if event["kind"] == "rf")
 
         def annotate_timing(name, value, description, color, left, right, event):
             caption = f"{name} · {value}"
@@ -1488,6 +1476,22 @@ class InteractionMixin:
                 event_times.update((physical_start, physical_end))
             if (gate := event.get("adc_gate")) is not None and gate > 0:
                 event_times.update((physical_start, physical_start + gate))
+                if "ADC" in lanes:
+                    caption = f"ADC · {self.format_ppg_duration(gate)}"
+                    if event.get("adc_nominal_duration"):
+                        caption += " (nominal)"
+                    self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption)
+            elif event.get("adc_start"):
+                event_times.add(physical_start)
+                if "ADC" in lanes:
+                    caption = "ADC timing unavailable"
+                    curve = plot.plot([left, left], [.06, .48], pen=placeholder_pen)
+                    curve.setToolTip(f"ADC placeholder: {caption}\n{text}")
+                    cursor_samples(curve, "ADC", [left, left], caption)
+            if (phase := event.get("adc_phase")) is not None and "ADC" in lanes:
+                symbol, degrees = phase
+                annotate_timing(f"Rx {event['adc_start']} phase", f"{degrees:g}°",
+                                f"Programmed receiver phase · {symbol}", _RF_PHASE_COLOR, left, right, event)
             gradient_timing = kind == "gradient" and duration is not None
             if right > left and (gradient_timing or kind in {"delay", "rf_control"} or (kind == "loop" and token)):
                 length = self.format_ppg_duration(duration)
@@ -1553,7 +1557,7 @@ class InteractionMixin:
                     if (entry := pulse.get("programmed_phase_entry")) is not None:
                         degrees, _, _ = entry
                         channel = pulse["rf_channel"]
-                        if degrees != applied_phases.get(channel):
+                        if degrees != applied_phases.get(channel) or repeated_pulses[pulse["source"], pulse["line"]] > 1:
                             annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°",
                                             f"Programmed RF phase · {pulse['rf_phase']}", _RF_PHASE_COLOR,
                                             pulse_left, pulse_right, pulse)
@@ -1575,12 +1579,6 @@ class InteractionMixin:
                     plot.addItem(item)
                     rf_label_end = label_right
             elif kind == "gradient":
-                gate = event.get("adc_gate")
-                if "ADC" in lanes and gate is not None and gate > 0:
-                    last_adc_gate_end = physical_start + gate
-                    self.render_ppg_adc_window(
-                        plot, left, float(display_time(last_adc_gate_end)), f"ADC · {self.format_ppg_duration(gate)}",
-                    )
                 waveform = event.get("compiled_gradient_samples")
                 if waveform is not None and duration is not None and duration > 0:
                     sample_count = waveform.shape[-1]
@@ -1767,38 +1765,6 @@ class InteractionMixin:
                     event_times.update((physical_start + (window_start - event["start"]),
                                         physical_start + (window_end - event["start"])))
                 gradient_states = self.render_ppg_epi_readout(plot, event, left, right, lanes=lanes)
-            elif kind == "acquisition" and "ADC" in lanes:
-                if event.get("paired_adc_gate") or event.get("adc_end"):
-                    continue
-                gate = event.get("adc_gate")
-                if gate is not None and gate > 0:
-                    last_adc_gate_end = physical_start + gate
-                    self.render_ppg_adc_window(
-                        plot, left, float(display_time(last_adc_gate_end)), f"ADC · {self.format_ppg_duration(gate)}",
-                    )
-                    continue
-                if physical_start < last_adc_gate_end and not re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
-                    continue
-                setup = bool(re.search(r"\badc_\w+", text, re.IGNORECASE) and not re.search(
-                    r"\bdwgen_\w+", text, re.IGNORECASE,
-                ))
-                if setup or duration is None or duration <= 0:
-                    caption = "ADC setup" if setup else "ADC unresolved"
-                    color = _PPG_PLACEHOLDER_COLOR
-                    tooltip = f"ADC placeholder: {caption}. Sampling window unresolved.\n{text}"
-                    curve = plot.plot([left, right], [0.28, 0.28], pen=placeholder_pen)
-                    cursor_samples(curve, "ADC", [left, right], caption)
-                    curve.setToolTip(tooltip)
-                    self.add_schematic_hover_region(plot, left, right, 0.06, 0.5, tooltip, channel="ADC")
-                else:
-                    name = "Navigator ADC" if re.search(r"\bdwgen_Navigator\b", text, re.IGNORECASE) else "ADC"
-                    self.render_ppg_adc_window(plot, left, right, f"{name} · {self.format_ppg_duration(duration)}")
-                    continue
-                if right - left > 8 * units_per_pixel:
-                    _, _, anchor = label_position(caption, center)
-                    item = pg.TextItem(caption, color=color, anchor=(anchor, 1.0))
-                    item.setPos(center, 0.38)
-                    plot.addItem(item)
 
             elif kind == "subroutine":
                 region = pg.LinearRegionItem((left, right), movable=False, brush=pg.mkBrush(100, 116, 139, 25), pen=pg.mkPen(100, 116, 139, 90))

@@ -3,6 +3,8 @@
 import math
 import re
 
+from .ppg_acquisition import ADC_SETUP_PHASE
+
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
 PHASE_LIST = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
@@ -142,6 +144,24 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
     saved_cursors = cursors.copy()
     legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
     by_record = {event["record_index"]: event for event in events}
+    if resolve_pulses:
+        for event in events:
+            if event["kind"] in {"acquisition", "gradient"} and (
+                receiver := ADC_SETUP_PHASE.search(event["text"].partition(";")[0])
+            ):
+                event["adc_phase_symbol"] = receiver[1].casefold()
+
+    def phase_entry(symbol, channel):
+        name = aliases.get(symbol, symbol)
+        if candidates := phases.get(name):
+            table = candidates.get(channel, candidates.get(0))
+            if table is None and len(candidates) == 1:
+                table = next(iter(candidates.values()))
+            if table is not None:
+                position = cursors[name] % len(table)
+                return table[position], position + 1, len(table)
+        return None
+
     markers = []
     packed_end = -1
     for index, record in enumerate(records):
@@ -154,16 +174,10 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             packed_end = event["end_record_index"]
         if resolve_pulses and event and event["kind"] == "rf":
             for pulse in event.get("rf_pulses", (event,)):
-                symbol = pulse.get("rf_phase")
-                name = aliases.get(symbol, symbol)
-                if name in phases:
-                    candidates = phases[name]
-                    table = candidates.get(pulse.get("rf_channel"), candidates.get(0))
-                    if table is None and len(candidates) == 1:
-                        table = next(iter(candidates.values()))
-                    if table is not None:
-                        position = cursors[name] % len(table)
-                        pulse["programmed_phase_entry"] = (table[position], position + 1, len(table))
+                if entry := phase_entry(pulse.get("rf_phase"), pulse["rf_channel"]):
+                    pulse["programmed_phase_entry"] = entry
+        if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0)):
+            event["adc_setup_phase"] = (symbol, entry[0])
         code = record["text"].partition(";")[0]
         changes = []
         for symbol, operation in phase_pointer_changes(code, legacy_registers):
@@ -181,6 +195,10 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
                 saved_cursors[name] = cursors[name]
             else:
                 cursors[name] = saved_cursors[name]
+            # The live diagram labels the phase where it is applied to an
+            # RF pulse or receiver gate. Pointer updates only affect state.
+            if resolve_pulses:
+                continue
             for channel, table in phases[name].items():
                 before, after = table[previous % len(table)], table[cursors[name] % len(table)]
                 if before != after:

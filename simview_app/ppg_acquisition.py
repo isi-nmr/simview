@@ -11,6 +11,7 @@ ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
 ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
+ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -57,40 +58,48 @@ def receiver_jobs(encoded):
     return jobs
 
 
-class ProgramAcquisitionView:
+def attach_receiver_gates(events, structure):
     """Attach the selected receiver gate to each active acquisition instruction."""
+    jobs = structure.get("receiver_jobs", {})
+    parameters = structure.get("parameters", {})
+    nominal_ms = parameters.get("PVM_SpecAcquisitionTime", parameters.get("PVM_AcquisitionTime"))
+    nominal_duration = (nominal_ms * 1e-3 if isinstance(nominal_ms, (int, float))
+                        and math.isfinite(nominal_ms) and nominal_ms > 0 else None)
 
-    def build_full_ppg_schematic_events(self):
-        events = super().build_full_ppg_schematic_events()
-        jobs = self.pulseProgramStructure.get("receiver_jobs", {})
-        if not jobs:
-            return events
+    def job_key(token):
+        name = token.casefold()
+        return jobs[name].index if name in jobs else name
 
-        pending = {}
-        for event in events:
-            if event["kind"] not in ("acquisition", "gradient"):
-                continue
-            code = event["text"].partition(";")[0].strip()
-            acquisition = ACQUIRE.search(code)
-            gate = ADC_GATE.search(code)
-            start = gate or acquisition
-            if start and (job := jobs.get(start[1].casefold())) is not None:
-                duration = event.get("adc_gate") or job.duration
-                event["adc_gate"] = duration
-                event["adc_job"] = job
-                # The aq instruction blocks. A stand-alone dwgen only starts
-                # the receiver, so the surrounding instruction keeps its time.
-                if acquisition:
-                    event["duration"] = (max(event.get("duration") or 0., duration)
-                                         if event["kind"] == "gradient" else duration)
-                if (setup := pending.pop(job.index, None)) is not None:
-                    setup["paired_adc_gate"] = True
-            elif (setup_token := ADC_SETUP.search(code)) and (job := jobs.get(setup_token[1].casefold())) is not None:
-                pending[job.index] = event
-                event["adc_setup"] = True
-            if (end := ADC_END.search(code)) and (job := jobs.get(end[1].casefold())) is not None:
-                pending.pop(job.index, None)
-                event["adc_end"] = True
-            if (event.get("adc_setup") or event.get("adc_end")) and event.get("duration") is None and not event.get("duration_token"):
+    instructions = [(event, event["text"].partition(";")[0])
+                    for event in events if event["kind"] in ("acquisition", "gradient")]
+    gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code))}
+    pending = {}
+    for event, code in instructions:
+        acquisition = ACQUIRE.search(code)
+        gate = ADC_GATE.search(code)
+        start = gate or acquisition
+        if start:
+            token = start[1]
+            key = job_key(token)
+            job = jobs.get(token.casefold())
+            duration = event.get("adc_gate") or (job.duration if job else None)
+            if duration is None and key == "job0" and nominal_duration is not None:
+                duration = nominal_duration
+                event["adc_nominal_duration"] = True
+            # When the program gates this job explicitly, bare aq can
+            # wait through an unacquired echo or alongside a running gate.
+            if gate or key not in gated_jobs:
+                event.update(adc_start=token, adc_gate=duration)
+                if (setup := pending.pop(key, None)) is not None:
+                    event["adc_phase"] = setup.get("adc_setup_phase")
+            if acquisition and duration is not None:
+                event["duration"] = (max(event.get("duration") or 0., duration)
+                                     if event["kind"] == "gradient" else duration)
+            elif acquisition and event.get("duration") is None:
                 event["duration"] = 0.0
-        return events
+        elif (end := ADC_END.search(code)):
+            pending.pop(job_key(end[1]), None)
+            event.setdefault("duration", 0.0)
+        elif (setup_token := ADC_SETUP.search(code)):
+            pending[job_key(setup_token[1])] = event
+            event.setdefault("duration", 0.0)

@@ -432,10 +432,13 @@ def test_full_ppg_shows_frequency_offsets_and_the_loop_range(
     plot.close()
 
 
-def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp):
+@pytest.mark.parametrize("advance_inside_echo", [False, True])
+def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp, advance_inside_echo):
     gui = GUIapp()
     gui.expand_ppg_loops = False
-    program = "echo, (p0 ph1):f1\n90u\nipp1\nlo to echo times 2\nph1 = 0 1 2\n"
+    advance = "ipp1\n" if advance_inside_echo else ""
+    program = (f"echo, (p0 ph1):f1\n90u\n{advance}lo to echo times 2\n"
+               "ipp1\nipp3\nph1 = 0 1 2\nph3 = 2 0\n")
     gui.pulseProgramStructure = evaluate_program(program_records(program, Path("phase.ppg")),
                                                   {"P": "( 1 )\n10"}, "phase.ppg")
     gui.pulseProgramStructure["execute_counted_loops"] = True
@@ -444,11 +447,10 @@ def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp):
     plot = pg.PlotWidget()
     try:
         gui.render_full_ppg_schematic(plot, delay_scale="proportional")
-        phase = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Phase ph1 ·")]
-        assert [curve.toolTip().splitlines()[0] for curve in phase] == ["Phase ph1 · 0° → 90°", "Phase ph1 · 90° → 180°"]
-        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in phase] == pytest.approx((100e-6, 200e-6))
+        assert not any(curve.toolTip().startswith(("Phase ph1 ·", "Phase ph3 ·")) for curve in plot.listDataItems())
         applied = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Tx f1 phase ·")]
-        assert [curve.toolTip().splitlines()[0] for curve in applied] == ["Tx f1 phase · 0°", "Tx f1 phase · 90°"]
+        second_phase = 90 if advance_inside_echo else 0
+        assert [curve.toolTip().splitlines()[0] for curve in applied] == ["Tx f1 phase · 0°", f"Tx f1 phase · {second_phase}°"]
         assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in applied] == pytest.approx((0., 100e-6))
     finally:
         plot.close()
@@ -1008,6 +1010,37 @@ def test_blocking_acquisition_uses_receiver_job_time(qapp, instruction):
         assert plot.cursor_time_from_x(trailing.getData()[0][[0, -1]]) == pytest.approx((120e-6, 170e-6))
     finally:
         plot.close()
+
+
+@pytest.mark.parametrize("timing_available", [True, False])
+def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(qapp, timing_available):
+    gui = GUIapp()
+    gui.expand_ppg_loops = False
+    text = ("echo, (p0 ph1):f1\nADC_INIT_(job0, ph0, ph1)\n"
+            "AQ_(job0) ADC_START_(job0)\n10u ADC_END_(job0)\n"
+            "lo to echo times 2\nipp0\nph0 = 0 2\nph1 = 1\n")
+    raw = {"P": "( 1 )\n20"}
+    if timing_available:
+        raw["PVM_AcquisitionTime"] = ".1"
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("echo.ppg")), raw, "echo.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    loop = next(event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    gui.ppg_expanded_loops = {loop["selection_key"]: None}
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        curves = plot.listDataItems()
+        prefix = "ADC · 100 µs" if timing_available else "ADC placeholder: ADC timing unavailable"
+        receiver = [curve for curve in curves if curve.toolTip().startswith(prefix)]
+        phases = [curve for curve in curves if curve.toolTip().startswith("Rx job0 phase · 0°")]
+        assert len(receiver) == len(phases) == 2
+        starts = [.00002, .00015 if timing_available else .00005]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in receiver] == pytest.approx(starts)
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in phases] == pytest.approx(starts)
+        assert not any(curve.toolTip().startswith("Phase ph0 ·") for curve in curves)
+    finally:
+        plot.close()
+        gui.close()
 
 
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
