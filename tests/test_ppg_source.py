@@ -61,6 +61,29 @@ def test_rare_echo_iteration_uses_acquisition_phase_table(tmp_path):
         assert view.resolve_ppg_gradient_component(event["gradient_components"][1], 1,
                                                    list_indices=event["gradient_list_indices"]) == expected
 
+    view.ppg_expanded_loops = {key: None}
+    events = view.build_full_ppg_schematic_events()
+    phase_levels = [view.resolve_ppg_gradient_component(event["gradient_components"][1], 1,
+                                                       list_indices=event["gradient_list_indices"])
+                    for event in events if event["kind"] == "gradient"]
+    assert phase_levels == [0., -10., 15.]
+
+
+def test_selective_expansion_counts_the_delay_on_each_loop_close(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = "echo, 100u\n50u lo to echo times 3\n"
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "timed.ppg"), {}, "timed.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = False
+    loop = next(event for event in view.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    view.ppg_expanded_loops = {loop["selection_key"]: None}
+    events = view.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events] == pytest.approx([100e-6, 50e-6] * 3)
+    assert events[-1]["kind"] == "loop" and events[-1]["unfolded"]
+
 
 def test_precompiled_diffusion_source_uses_available_method_parameters(tmp_path):
     (tmp_path / "pulseprogram.precomp").write_text(

@@ -194,6 +194,52 @@ def test_live_ppg_opens_with_counted_loop_brackets(qapp, isolated_settings):
         gui.close()
 
 
+def test_ppg_loop_label_menu_expands_one_loop_and_warns_at_preview_limit(qapp, isolated_settings):
+    gui = GUIapp()
+    gui.expand_ppg_loops = False
+    records = program_records(
+        "start, 100u\nloop Slices\n{\n200u\n}\nlo to start times Repetitions\n",
+        Path("selected-loops.ppg"),
+    )
+    gui.pulseProgramStructure = evaluate_program(records, {"Slices": "2", "Repetitions": "1000001"}, "selected-loops.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    gui.show_sequence_schematic()
+    dialog = gui._sequenceSchematicDialog
+    plot = dialog.findChild(pg.PlotWidget)
+
+    def select_action(text, action):
+        proxy, label = next((item, label) for item in plot.items() if isinstance(item, QtWidgets.QGraphicsProxyWidget)
+                            for label in item.widget().findChildren(QtWidgets.QLabel) if label.text() == text)
+        center = label.mapTo(proxy.widget(), label.rect().center())
+        position = plot.mapFromScene(proxy.mapToScene(QtCore.QPointF(center)))
+        viewport = plot.viewport()
+        context = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position))
+        QtWidgets.QApplication.sendEvent(viewport, context)
+        menu = label.findChild(QtWidgets.QMenu)
+        next(item for item in menu.actions() if item.text() == action).trigger()
+        menu.close()
+        qapp.processEvents()
+
+    try:
+        qapp.processEvents()
+        initial = plot.viewRange()[0]
+        intermediate_updates = []
+        plot.getViewBox().sigXRangeChanged.connect(lambda *_: intermediate_updates.append(dialog.updatesEnabled()))
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(300e-6)
+        select_action("Slices 1/2", "Expand this loop")
+        assert plot.viewRange()[0] == pytest.approx(initial)
+        assert intermediate_updates and not any(intermediate_updates)
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(500e-6)
+        select_action("Repetitions 1/1000001", "Expand this loop")
+        assert "preview limit" in dialog.ppg_execution_notice.text()
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(500e-6)
+        select_action("Slices ×2", "Collapse this loop")
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(300e-6)
+    finally:
+        dialog.close()
+        gui.close()
+
+
 def test_live_ppg_loop_arrows_follow_nested_program_lists(qapp, isolated_settings):
     gui = GUIapp()
     gui.expand_ppg_loops = False
@@ -893,6 +939,31 @@ def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
     channel, readings, _ = waveform_values_at(plot, (start + end) / 2, .28)
     assert channel == "ADC" and readings == {"ADC": "Acquiring"}
     plot.close()
+
+
+def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    text = (
+        "20u\nADC_INIT_(job0, ph1, TxPhaseList)\n"
+        "150u ADC_START_(job0) grad_shape{0,0,Shape()}\n"
+        "10u ADC_END_(job0)\n"
+    )
+    gui.pulseProgramStructure = evaluate_program(
+        program_records(text, Path("gradMap.ppg")),
+        {"ACQ_jobs": "( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)"},
+        "gradMap.ppg",
+    )
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        receiver, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert receiver.toolTip() == "ADC · 100 µs"
+        assert plot.cursor_time_from_x(receiver.getData()[0]) == pytest.approx((20e-6, 120e-6))
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(180e-6)
+        assert not any(curve.toolTip().startswith("ADC placeholder") for curve in plot.listDataItems())
+    finally:
+        plot.close()
 
 
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:

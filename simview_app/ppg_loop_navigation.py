@@ -1,10 +1,11 @@
-"""Resolve the programmed list pointers for one displayed iteration per loop."""
+"""Display selected loop iterations and resolve their programmed list pointers."""
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import re
 
-from .ppg_loops import INDEX_ASSIGNMENT, resolve_loop_count
+from .ppg_execution import MAX_INSTRUCTIONS
+from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count
 from .ppg_phases import phase_pointer_changes
 
 
@@ -13,6 +14,7 @@ class Loop:
     end: int
     count: int
     iteration: int
+    key: tuple | None = None
     body: list = field(default_factory=list)
     step: dict = field(default_factory=dict)
     completed: dict = field(default_factory=dict)
@@ -65,7 +67,7 @@ def pointer_updates(code, names, registers, structure, aliases):
     return updates
 
 
-def select_loop_records(records, loops, structure, aliases, selections):
+def select_loop_records(records, loops, structure, aliases, selections, expanded_loops):
     codes = [record["text"].partition(";")[0] for record in records]
     starts = defaultdict(list)
     occurrences = Counter()
@@ -83,7 +85,7 @@ def select_loop_records(records, loops, structure, aliases, selections):
         occurrences[identity] += 1
         starts[start].append((end, loop, key))
     if not starts:
-        return records
+        return records, loops, ()
 
     root = Loop(len(records), 1, 0)
     active = [root]
@@ -96,7 +98,7 @@ def select_loop_records(records, loops, structure, aliases, selections):
                 continue
             count = loop["count"]
             iteration = min(selections.get(key, 0), count - 1)
-            node = Loop(end, count, iteration)
+            node = Loop(end, count, iteration, key)
             active[-1].body.append(node)
             active.append(node)
             if count > 1:
@@ -129,20 +131,59 @@ def select_loop_records(records, loops, structure, aliases, selections):
     def apply(state, updates):
         return {**state, **{slot: state.get(source, 0) + offset for slot, (source, offset) in updates.items()}}
 
-    result = list(records)
+    expanded = dict.fromkeys(expanded_loops)
+    rejected = []
+
+    def displayed_size(node):
+        # Count the closing instruction conservatively in every copy.
+        size = sum(displayed_size(item) if isinstance(item, Loop) else 1 for item in node.body)
+        return size * (node.count if node.key in expanded else 1)
+
+    while expanded and displayed_size(root) > MAX_INSTRUCTIONS:
+        key, _ = expanded.popitem()
+        rejected.append(key)
+
+    result = []
+    displayed_loops = {}
+    locations = {}
+
+    def append_record(index, state, *, text=None):
+        positions = {name: state.get((name, "current"), 0) for name in names}
+        result.append({**records[index], "original_record_index": index, "loop_list_indices": positions,
+                       "gradient_list_indices": {name: positions[name.casefold()] for name in gradient_names}})
+        if text is not None:
+            result[-1]["text"] = text
+
+    def record_loop(index, start=None, *, unfolded=False):
+        loop = loops[index]
+        displayed_loops[locations[index]] = {
+            **loop, "source_record_index": locations[loop["source_record_index"]],
+            "start_record_index": start if start is not None else locations.get(loop["start_record_index"]),
+            "unfolded": unfolded,
+        }
 
     def display(node, entry):
-        state = apply(entry, repeat(node.step, node.iteration))
-        for item in node.body:
-            if isinstance(item, Loop):
-                display(item, state)
-                state = apply(state, item.completed)
-            else:
-                positions = {name: state.get((name, "current"), 0) for name in names}
-                result[item] = {**records[item], "loop_list_indices": positions,
-                                "gradient_list_indices": {name: positions[name.casefold()] for name in gradient_names}}
+        unfolded = node.key in expanded
+        state = entry if unfolded else apply(entry, repeat(node.step, node.iteration))
+        start = len(result)
+        copies = node.count if unfolded else 1
+        for iteration in range(copies):
+            for item in node.body:
+                if isinstance(item, Loop):
+                    display(item, state)
+                    state = apply(state, item.completed)
+                    continue
+                if item == node.end and iteration + 1 < copies:
+                    match = COUNTED.fullmatch(codes[item].strip())
+                    if match and match[1]:
+                        append_record(item, state, text=match[1])
+                else:
+                    locations[item] = len(result)
+                    append_record(item, state)
+                    if item in loops:
+                        record_loop(item, start if item == node.end else None, unfolded=unfolded and item == node.end)
                 state = apply(state, changes[item])
 
     summarize(root)
     display(root, {})
-    return result
+    return result, displayed_loops, rejected

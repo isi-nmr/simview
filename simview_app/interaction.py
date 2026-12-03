@@ -17,6 +17,7 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
+from .ppg_execution import MAX_INSTRUCTIONS
 from .ppg_loop_navigation import select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
@@ -62,6 +63,19 @@ _SCHEMATIC_TICKS = [
     *((position, "RF phase 0°" if label == "RF phase" else label) for label, position in _SCHEMATIC_LANES.items()),
     (_RF_PHASE_LANE + _RF_PHASE_HEIGHT / 2, "180°"), (_RF_PHASE_LANE + _RF_PHASE_HEIGHT, "360°"),
 ]
+
+
+class SchematicPlotWidget(pg.PlotWidget):
+    def contextMenuEvent(self, event):
+        scene_position = self.mapToScene(event.pos())
+        for item in self.items(event.pos()):
+            if (control := getattr(item, "loop_label_menu", None)) is not None:
+                label, open_menu = control
+                if label.geometry().contains(item.mapFromScene(scene_position).toPoint()):
+                    open_menu(event.globalPos())
+                    event.accept()
+                    return
+        super().contextMenuEvent(event)
 
 
 class SchematicViewBox(pg.ViewBox):
@@ -305,7 +319,7 @@ class InteractionMixin:
         channel_layout.addStretch()
         layout.addWidget(channel_controls)
         view_box = SchematicViewBox()
-        schematic = pg.PlotWidget(viewBox=view_box)
+        schematic = SchematicPlotWidget(viewBox=view_box)
         schematic.cursor_readout = SchematicCursor(schematic, self.format_ppg_duration)
         schematic.showGrid(x=True, y=False, alpha=0.15)
         schematic.setLabel("bottom", "Time", units="s")
@@ -351,10 +365,6 @@ class InteractionMixin:
             legend_entries[name] = entry
         legend_layout.addStretch()
         layout.addWidget(legend)
-        delay_key = QtWidgets.QLabel()
-        delay_key.setWordWrap(True)
-        delay_key.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(delay_key)
         details = QtWidgets.QLabel()
         details.setWordWrap(True)
         layout.addWidget(details)
@@ -370,6 +380,13 @@ class InteractionMixin:
         swatches = legend_swatches(dialog)
 
         def render(combo_index: int, *, keep_view: bool = False) -> None:
+            dialog.setUpdatesEnabled(False)
+            try:
+                render_section(combo_index, keep_view=keep_view)
+            finally:
+                dialog.setUpdatesEnabled(True)
+
+        def render_section(combo_index: int, *, keep_view: bool) -> None:
             selection = section_combo.itemData(combo_index)
             full_ppg = selection == "structure"
             shown = {name for name, box in channel_boxes.items() if box.isChecked()} if full_ppg else _PPG_CHANNELS
@@ -391,17 +408,14 @@ class InteractionMixin:
                 + "   Drag: pan   Double-click: reset"
             )
             if full_ppg:
-                lengths = self.render_full_ppg_schematic(
+                self.render_full_ppg_schematic(
                     schematic, delay_scale=delay_scale.currentData(),
                     shown_channels=shown,
                     combine_gradients=combine_box.isChecked(),
                     autoscale_gradients=autoscale_box.isChecked(),
                     step_loop=step_loop,
+                    toggle_loop=toggle_loop,
                 )
-                delay_key.setText("    ".join(
-                    f"{token} = {self.format_ppg_duration(duration)}" for token, duration in lengths.items()
-                ))
-                delay_key.setVisible(bool(lengths))
                 if live:
                     dialog.ppg_execution_notice.setText(self.execution_status)
                 details.setText(
@@ -412,7 +426,6 @@ class InteractionMixin:
                 )
                 details.setVisible(not live)
             else:
-                delay_key.hide()
                 details.show()
                 cycle = outline[int(selection[1])]
                 self.render_sequence_schematic(schematic, cycle)
@@ -431,20 +444,34 @@ class InteractionMixin:
 
         def step_loop(event, direction):
             selections = self.__dict__.setdefault("ppg_loop_iterations", {})
-            selections[event["selection_key"]] = (event["iteration"] + direction) % event["count"]
-            QTimer.singleShot(0, lambda: dialog.refresh_schematic() if self._sequenceSchematicDialog is dialog else None)
+            key = event["selection_key"]
+            selections[key] = (selections.get(key, event["iteration"]) + direction) % event["count"]
+            refresh_timer.start()
+
+        def toggle_loop(event):
+            expanded = self.__dict__.setdefault("ppg_expanded_loops", {})
+            key = event["selection_key"]
+            if event["unfolded"]:
+                expanded.pop(key, None)
+            else:
+                expanded[key] = None
+            refresh_timer.start()
 
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
         if live:
             def set_loop_expansion(expanded):
                 self.expand_ppg_loops = expanded
+                self.__dict__.pop("ppg_expanded_loops", None)
                 render(section_combo.currentIndex())
 
             expand_loops.toggled.connect(set_loop_expansion)
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
             box.toggled.connect(lambda: render(section_combo.currentIndex(), keep_view=True))
         dialog.refresh_schematic = lambda: render(section_combo.currentIndex(), keep_view=True)
+        refresh_timer = QTimer(dialog)
+        refresh_timer.setSingleShot(True)
+        refresh_timer.timeout.connect(dialog.refresh_schematic)
         section_combo.setCurrentIndex(initial_index)
         render(initial_index)
         close_buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
@@ -485,9 +512,17 @@ class InteractionMixin:
                     delay_aliases[name.casefold()] = expression.strip()
         loops = collect_ppg_loops(active_records, structure, loop_aliases)
         if structure.get("execute_counted_loops") and not getattr(self, "expand_ppg_loops", True):
-            active_records = select_loop_records(
+            expanded = getattr(self, "ppg_expanded_loops", {})
+            active_records, loops, rejected = select_loop_records(
                 active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
+                expanded,
             )
+            for key in rejected:
+                expanded.pop(key, None)
+            if rejected:
+                self.execution_status = (
+                    f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
+                )
         frequency_offsets = ppg_frequency_offsets(
             active_records, loops, structure.get("frequency_lists_hz", {}), structure, loop_aliases,
         )
@@ -546,10 +581,10 @@ class InteractionMixin:
             index for index, code in enumerate(codes) if index not in omitted_records
             and not re.match(r"define\b", code, re.IGNORECASE) and _PPG_GRADIENT_POINT.search(code)
         ]
-        point_indices = (
-            {record_index: point for point, record_index in enumerate(point_records)}
-            if point_targets and len(point_records) == len(point_targets) else {}
-        )
+        original_points = {index: active_records[index].get("original_record_index", index) for index in point_records}
+        point_order = {index: point for point, index in enumerate(dict.fromkeys(original_points.values()))}
+        point_indices = ({index: point_order[original] for index, original in original_points.items()}
+                         if len(point_order) == len(point_targets) else {})
         waveforms = structure.get("sampled_gradient_points", {})
         gcon_blocks = {}
         for control, code in enumerate(codes):
@@ -1232,14 +1267,12 @@ class InteractionMixin:
         layout()
 
     @staticmethod
-    def add_loop_iteration_control(plot, x, y, name, event, step_loop):
+    def add_loop_iteration_control(plot, x, y, name, event, step_loop, toggle_loop):
         controls = QtWidgets.QWidget()
         layout = QtWidgets.QHBoxLayout(controls)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
-        for direction, arrow, action in (
-            (-1, Qt.ArrowType.LeftArrow, "Previous"), (1, Qt.ArrowType.RightArrow, "Next"),
-        ):
+        def add_arrow(direction, arrow, action):
             button = QtWidgets.QToolButton(controls)
             button.setArrowType(arrow)
             button.setAccessibleName(f"{action} {name} iteration")
@@ -1247,11 +1280,30 @@ class InteractionMixin:
             button.setAutoRaise(True)
             button.clicked.connect(lambda _, way=direction: step_loop(event, way))
             layout.addWidget(button)
-            if direction < 0:
-                layout.addWidget(QtWidgets.QLabel(f"{name} {event['iteration'] + 1}/{event['count']}", controls))
+        unfolded = event["unfolded"]
+        if not unfolded:
+            add_arrow(-1, Qt.ArrowType.LeftArrow, "Previous")
+        count = event["count"]
+        label = QtWidgets.QLabel(f"{name} ×{count}" if unfolded else f"{name} {event['iteration'] + 1}/{count}", controls)
+        layout.addWidget(label)
+        if not unfolded:
+            add_arrow(1, Qt.ArrowType.RightArrow, "Next")
         controls.adjustSize()
         proxy = QtWidgets.QGraphicsProxyWidget()
         proxy.setWidget(controls)
+        if toggle_loop is not None:
+            action = "Collapse this loop" if unfolded else "Expand this loop"
+            label.setToolTip(f"Right-click to {action.lower()}")
+            label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+            def open_menu(global_position):
+                menu = QtWidgets.QMenu(label)
+                menu.addAction(action, lambda: toggle_loop(event))
+                menu.aboutToHide.connect(menu.deleteLater)
+                menu.popup(global_position)
+
+            label.customContextMenuRequested.connect(lambda position: open_menu(label.mapToGlobal(position)))
+            proxy.loop_label_menu = label, open_menu
         proxy.setZValue(100)
         plot.scene().addItem(proxy)
         if not hasattr(plot, "_ppg_loop_layout"):
@@ -1274,7 +1326,7 @@ class InteractionMixin:
     def render_full_ppg_schematic(
         self, plot: pg.PlotWidget, *, delay_scale: str = "compressed",
         shown_channels: Collection[str] | None = None, combine_gradients: bool = False,
-        autoscale_gradients: bool = False, step_loop=None,
+        autoscale_gradients: bool = False, step_loop=None, toggle_loop=None,
     ) -> dict[str, float | None]:
         self.clear_schematic(plot)
         events = self.build_full_ppg_schematic_events()
@@ -1338,7 +1390,7 @@ class InteractionMixin:
                     event_width = linear_width
             elif duration == 0 and (kind == "rf_control" or kind == "delay" and token and _PPG_TIME.fullmatch(token)):
                 event_width = 0.0
-            elif duration == 0 and (kind == "gradient" or parallel_controls):
+            elif duration == 0 and (kind == "gradient" or parallel_controls or event.get("adc_setup") or event.get("adc_end")):
                 event_width = 0.0
             elapsed = duration if duration and duration > 0 else event_width * _PPG_SECONDS_PER_UNIT
             control = event.get("gcon_control")
@@ -1688,7 +1740,7 @@ class InteractionMixin:
                                         physical_start + (window_end - event["start"])))
                 gradient_states = self.render_ppg_epi_readout(plot, event, left, right, lanes=lanes)
             elif kind == "acquisition" and "ADC" in lanes:
-                if event.get("paired_adc_gate"):
+                if event.get("paired_adc_gate") or event.get("adc_end"):
                     continue
                 gate = event.get("adc_gate")
                 if gate is not None and gate > 0:
@@ -1769,7 +1821,7 @@ class InteractionMixin:
                 }.get(event["target"], event["target"] if event["count_token"].isdecimal() else event["count_token"])
                 count = event["count"]
                 if step_loop is not None and "selection_key" in event:
-                    self.add_loop_iteration_control(plot, (target_x + right) * 0.5, y, loop_name, event, step_loop)
+                    self.add_loop_iteration_control(plot, (target_x + right) * 0.5, y, loop_name, event, step_loop, toggle_loop)
                     continue
                 item = pg.TextItem(
                     f"{loop_name} ×{count}" if count is not None else f"{loop_name} (runtime)",

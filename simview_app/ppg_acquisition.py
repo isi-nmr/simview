@@ -7,10 +7,10 @@ import re
 from .ppg_jcamp import ARRAY_HEADER
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
-ADC_SETUP = re.compile(r"\badc_(\w+)\b", re.I)
-ADC_GATE = re.compile(r"\bdwgen_(\w+)\b", re.I)
+ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
+ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"^(?:\w+\s*,\s*)?aq_(\w+)\b", re.I)
-ADC_END = re.compile(r"\beoscnpzbwrif_(\w+)\b", re.I)
+ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -87,6 +87,10 @@ class ProgramAcquisitionView:
                     setup["paired_adc_gate"] = True
             elif (setup_token := ADC_SETUP.search(code)) and (job := jobs.get(setup_token[1].casefold())) is not None:
                 pending[job.index] = event
+                event["adc_setup"] = True
             if (end := ADC_END.search(code)) and (job := jobs.get(end[1].casefold())) is not None:
                 pending.pop(job.index, None)
+                event["adc_end"] = True
+            if (event.get("adc_setup") or event.get("adc_end")) and event.get("duration") is None and not event.get("duration_token"):
+                event["duration"] = 0.0
         return events
