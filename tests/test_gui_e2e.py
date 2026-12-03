@@ -11,6 +11,7 @@ from PyQt6.QtCore import QSettings
 from simView import GUIapp
 from simview_app.interaction import SchematicViewBox
 from simview_app.ppg_source import evaluate_program, program_records
+from simview_app.schematic_cursor import cursor_samples, waveform_values_at
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -64,16 +65,38 @@ def test_full_ppg_hover_reads_engineering_values(qapp, isolated_settings):
         qapp.processEvents()
         x = float(plot.cursor_x_from_time(0.0012))
         position = plot.getViewBox().mapViewToScene(QtCore.QPointF(x, 4.2))
-        plot.cursor_readout.show_at((position,))
-        tooltip = QtWidgets.QToolTip.text()
-        assert all(text in tooltip for text in ("1.2 ms", "Gz", "20%", "RF amplitude", "100%", "RF phase", "90°"))
+        cursor = plot.cursor_readout
+        cursor.show_at((position,))
+        tooltip = cursor.tooltip.text()
+        assert all(text in tooltip for text in ("1.2 ms", "RF phase", "90°"))
+        assert "Gz" not in tooltip and "RF amplitude" not in tooltip
+        assert cursor.tooltip.isVisible() and cursor.line.isVisible()
+        assert cursor.line.value() == pytest.approx(x)
+        assert "#f8fafc" in cursor.tooltip.styleSheet()
         gui.themeMode = "dark"
         gui.apply_theme_settings()
         assert plot.backgroundBrush().color().name() == "#151b23"
+        position = plot.getViewBox().mapViewToScene(QtCore.QPointF(x, 1.07))
+        cursor.show_at((position,))
+        assert "20%" in cursor.tooltip.text() and "RF phase" not in cursor.tooltip.text()
+        assert "#232d3a" in cursor.tooltip.styleSheet()
+        assert cursor.line.scene() is plot.scene()
+        qapp.sendEvent(plot.viewport(), QtCore.QEvent(QtCore.QEvent.Type.Leave))
+        assert not cursor.tooltip.isVisible() and not cursor.line.isVisible()
     finally:
-        QtWidgets.QToolTip.hideText()
         dialog.close()
         gui.close()
+
+
+def test_schematic_hover_picks_the_closest_combined_gradient(qapp):
+    plot = pg.PlotWidget()
+    plot.cursor_lanes = {"Gx": 1.0, "Gy": 1.0}
+    for channel, height, amplitude in (("Gx", 1.2, 20.0), ("Gy", .8, -20.0)):
+        trace = plot.plot([0, 1], [height, height])
+        cursor_samples(trace, channel, [0, 1], [amplitude, amplitude], "%")
+    assert waveform_values_at(plot, .5, 1.18)[:2] == ("Gx", {"Gx": "20%"})
+    assert waveform_values_at(plot, .5, .82)[:2] == ("Gy", {"Gy": "-20%"})
+    plot.close()
 
 
 @pytest.mark.parametrize("view", ["full_ppg", "executed"])

@@ -196,5 +196,5 @@ class ProgramPhaseView:
     def render_schematic_rf_phase(self, plot, x, phase, amplitude, tooltip, pen, **lane):
         super().render_schematic_rf_phase(plot, x, phase, amplitude, self.phase_tooltip(tooltip), pen, **lane)
 
-    def add_schematic_hover_region(self, plot, left, right, bottom, top, tooltip):
-        super().add_schematic_hover_region(plot, left, right, bottom, top, self.phase_tooltip(tooltip))
+    def add_schematic_hover_region(self, plot, left, right, bottom, top, tooltip, **options):
+        super().add_schematic_hover_region(plot, left, right, bottom, top, self.phase_tooltip(tooltip), **options)

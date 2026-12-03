@@ -52,13 +52,13 @@ _RF_COLOR = "#7b2cbf"
 _RF_PHASE_COLOR = "#0f766e"
 _ADC_COLOR = "#1d4ed8"
 _PPG_FREQUENCY_COLOR = "#0e7490"
-_SCHEMATIC_LANES = {"RF": _RF_LANE, "RF phase 0°": _RF_PHASE_LANE, "Gx": 3.0, "Gy": 2.0, "Gz": 1.0, "ADC": 0.0}
+_SCHEMATIC_LANES = {"RF": _RF_LANE, "RF phase": _RF_PHASE_LANE, "Gx": 3.0, "Gy": 2.0, "Gz": 1.0, "ADC": 0.0}
 _PPG_CHANNELS = ("RF", "RF phase", "Gx", "Gy", "Gz", "ADC")
 _PPG_GRADIENTS = ("Gx", "Gy", "Gz")
 _PPG_GRADIENT_COLORS = ("#15803d", "#dc2626", "#2563eb")
 _PPG_GRADIENT_LANE_HEIGHT = 0.42
 _SCHEMATIC_TICKS = [
-    *((position, label) for label, position in _SCHEMATIC_LANES.items()),
+    *((position, "RF phase 0°" if label == "RF phase" else label) for label, position in _SCHEMATIC_LANES.items()),
     (_RF_PHASE_LANE + _RF_PHASE_HEIGHT / 2, "180°"), (_RF_PHASE_LANE + _RF_PHASE_HEIGHT, "360°"),
 ]
 
@@ -1117,6 +1117,9 @@ class InteractionMixin:
             view.sigResized.disconnect(layout)
             del plot._ppg_timing_layout
             plot.setMinimumHeight(0)
+        if (cursor := getattr(plot, "cursor_readout", None)) is not None:
+            cursor.hide()
+        plot.cursor_time_from_x = None
         plot.clear()
 
     @staticmethod
@@ -1216,6 +1219,7 @@ class InteractionMixin:
             _PPG_CHANNELS if shown_channels is None else shown_channels, combine_gradients,
         )
         self.configure_schematic_lanes(plot, ticks)
+        plot.cursor_lanes = lanes
         highest_lane = max(lanes.values(), default=0.0)
         plot.getPlotItem().getAxis("bottom").setTicks([])
         plot.setLabel("bottom", f"Pulse-program order · {delay_scale} idle delays")
@@ -1325,11 +1329,13 @@ class InteractionMixin:
                 tooltip = f"PPG {timing_name}: {token}\nDuration: {length}\nSource: {event['source']}:{event['line']}\n{text}"
                 timing_curve = plot.plot([left, left, right, right], [-0.35, -0.48, -0.48, -0.35], pen=pg.mkPen(color))
                 timing_curve.setToolTip(tooltip)
-                self.add_schematic_hover_region(plot, left, right, -0.82, -0.25, tooltip)
+                timing_curve.cursor_channel = "Timing"
+                self.add_schematic_hover_region(plot, left, right, -0.82, -0.25, tooltip, channel="Timing")
                 named_duration = token and not _PPG_TIME.fullmatch(token)
                 caption = f"{token} · {length}" if named_duration else length
                 item = pg.TextItem(caption, color=color, anchor=(0.0, 0.0))
                 item.setToolTip(tooltip)
+                item.cursor_channel = "Timing"
                 plot.addItem(item, ignoreBounds=True)
                 timing_labels.append((left, right, item))
             for role, channel, symbol, lower, upper in event.get("frequency_offsets", ()):
@@ -1338,9 +1344,10 @@ class InteractionMixin:
                 color = _PPG_FREQUENCY_COLOR
                 marker = plot.plot([left, left], [-0.12, -0.29], pen=pg.mkPen(color, width=2))
                 marker.setToolTip(tooltip)
-                cursor_samples(marker, f"{role} {channel}", [left, right], self.format_ppg_frequency(lower, upper))
+                cursor_samples(marker, f"{role} {channel}", [left, right], self.format_ppg_frequency(lower, upper), channel="Timing")
                 item = pg.TextItem(caption, color=color, anchor=(0, 0))
                 item.setToolTip(tooltip)
+                item.cursor_channel = "Timing"
                 plot.addItem(item, ignoreBounds=True)
                 timing_labels.append((left, max(right, left + total_width * 1e-6), item))
             if kind not in {"gradient", "epi_readout"}:
@@ -1598,7 +1605,7 @@ class InteractionMixin:
                     curve = plot.plot([left, right], [0.28, 0.28], pen=placeholder_pen)
                     cursor_samples(curve, "ADC", [left, right], caption)
                     curve.setToolTip(tooltip)
-                    self.add_schematic_hover_region(plot, left, right, 0.06, 0.5, tooltip)
+                    self.add_schematic_hover_region(plot, left, right, 0.06, 0.5, tooltip, channel="ADC")
                 else:
                     name = "Navigator ADC" if re.search(r"\bdwgen_Navigator\b", text, re.IGNORECASE) else "ADC"
                     caption, color = f"{name} · {self.format_ppg_duration(duration)}", _ADC_COLOR
@@ -1782,10 +1789,10 @@ class InteractionMixin:
             samples = ("Unresolved" if placeholder else amplitude if origin == "Recorded RF envelope"
                        else amplitude * 100)
             cursor_samples(envelope, "RF amplitude", x, samples,
-                           "" if origin == "Recorded RF envelope" else "%")
+                           "" if origin == "Recorded RF envelope" else "%", channel="RF")
             rf_tooltip = self.ppg_rf_tooltip(event, caption, origin)
             envelope.setToolTip(rf_tooltip)
-            self.add_schematic_hover_region(plot, left, right, rf_lane - 0.08, rf_lane + 0.82, rf_tooltip)
+            self.add_schematic_hover_region(plot, left, right, rf_lane - 0.08, rf_lane + 0.82, rf_tooltip, channel="RF")
         if phase_lane is None:
             return color
 
@@ -1829,7 +1836,7 @@ class InteractionMixin:
             )
             self.add_schematic_hover_region(
                 plot, left, right, phase_lane - 0.08, phase_lane + _RF_PHASE_HEIGHT,
-                f"RF phase · {caption}\n{phase_description}",
+                f"RF phase · {caption}\n{phase_description}", channel="RF phase",
             )
         return color
 
@@ -1980,6 +1987,7 @@ class InteractionMixin:
 
     def add_schematic_hover_region(
         self, plot: pg.PlotWidget, left: float, right: float, bottom: float, top: float, tooltip: str,
+        *, channel: str | None = None,
     ) -> None:
         """Add a transparent, easy-to-hit tooltip target over a schematic item."""
         width = max(right - left, 0.08)
@@ -1989,6 +1997,7 @@ class InteractionMixin:
         hitbox.setAcceptHoverEvents(True)
         hitbox.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         hitbox.setToolTip(tooltip)
+        hitbox.cursor_channel = channel
         hitbox.setZValue(50)
         plot.addItem(hitbox)
 
@@ -2297,6 +2306,7 @@ class InteractionMixin:
         plot.cursor_time_is_estimated = False
         mapped_start, mapped_end = float(map_time(start)), float(map_time(end))
         self.configure_schematic_lanes(plot)
+        plot.cursor_lanes = _SCHEMATIC_LANES
         bottom_axis = plot.getPlotItem().getAxis("bottom")
         bottom_axis.setTicks([[
             (mapped_start, self.format_time(start)),
@@ -2320,7 +2330,7 @@ class InteractionMixin:
             peak = max(float(np.max(np.abs(amplitude))), 1e-12)
             x = map_time(time)
             trace = plot.plot(x, _RF_LANE + 0.72 * amplitude / peak, pen=pg.mkPen(_RF_COLOR, width=1.5), stepMode="right")
-            cursor_samples(trace, f"RF amplitude · NCO {nco}", x, amplitude)
+            cursor_samples(trace, f"RF amplitude · NCO {nco}", x, amplitude, channel="RF")
             phase = recorded_rf_phase(signals, time)
             if phase is not None:
                 self.render_schematic_rf_phase(

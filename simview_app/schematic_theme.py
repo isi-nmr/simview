@@ -16,6 +16,8 @@ def theme_plot(plot, dark):
         axis = plot.getPlotItem().getAxis(location)
         axis.setPen("#8f9dad" if dark else "#565e68")
         axis.setTextPen("#e8edf2" if dark else "#222932")
+    if (cursor := getattr(plot, "cursor_readout", None)) is not None:
+        cursor.set_theme(dark)
     if not dark:
         return
     for item in plot.getPlotItem().items:
