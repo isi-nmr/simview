@@ -54,6 +54,35 @@ def test_schematic_rebuild_disposes_traces_in_place(qapp):
     plot.close()
 
 
+def test_schematic_timeline_slider_tracks_zoom_and_pan(qapp, isolated_settings):
+    gui = GUIapp()
+    gui.pulseProgramStructure = evaluate_program(program_records("d1\nd2\n", Path("timing.ppg")),
+                                                {"d1": ".001", "d2": ".004"}, "timing.ppg")
+    gui.show_sequence_schematic()
+    dialog = gui._sequenceSchematicDialog
+    try:
+        plot = dialog.findChild(pg.PlotWidget)
+        slider = dialog.findChild(QtWidgets.QSlider, "schematicTimeline")
+        status = dialog.findChild(QtWidgets.QLabel, "schematicTimeRange")
+        view = plot.getViewBox()
+        left, right = view.fit_range[0]
+        assert not slider.isEnabled()
+        assert "5 ms" in status.text()
+        plot.setXRange(left, left + (right - left) / 4, padding=0)
+        assert slider.isEnabled() and slider.value() == 0
+        vertical = view.viewRange()[1]
+        slider.setValue(slider.maximum())
+        assert view.viewRange()[0] == pytest.approx((right - (right - left) / 4, right))
+        assert view.viewRange()[1] == vertical
+        plot.setXRange(left + (right - left) / 4, left + (right - left) / 2, padding=0)
+        assert slider.value() == pytest.approx(slider.maximum() / 3, abs=1)
+        plot.setXRange(left, right, padding=0)
+        assert not slider.isEnabled()
+    finally:
+        dialog.close()
+        gui.close()
+
+
 @pytest.fixture(scope="session")
 def qapp() -> QtWidgets.QApplication:
     app = QtWidgets.QApplication.instance()

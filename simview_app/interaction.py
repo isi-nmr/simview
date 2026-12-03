@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PyQt6 import QtGui, QtWidgets, sip
-from PyQt6.QtCore import QPointF, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QSignalBlocker, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QListWidgetItem
 from PyQt6.QtWidgets import QApplication
@@ -392,6 +392,47 @@ class InteractionMixin:
         schematic_scroll.setWidget(schematic)
         view_box.resetPerformed.connect(lambda: schematic_scroll.verticalScrollBar().setValue(0))
         layout.addWidget(schematic_scroll, stretch=1)
+        timeline = QtWidgets.QHBoxLayout()
+        timeline_slider = QtWidgets.QSlider(Qt.Orientation.Horizontal)
+        timeline_slider.setObjectName("schematicTimeline")
+        timeline_slider.setAccessibleName("Schematic timeline position")
+        timeline_slider.setRange(0, 10_000)
+        timeline.addWidget(timeline_slider, stretch=1)
+        time_range = QtWidgets.QLabel()
+        time_range.setObjectName("schematicTimeRange")
+        timeline.addWidget(time_range)
+        layout.addLayout(timeline)
+
+        def timeline_bounds():
+            left, right = map(float, view_box.viewRange()[0])
+            start, end = map(float, view_box.fit_range[0])
+            return left, right, start, end, max(0., end - start - (right - left))
+
+        def update_timeline(*_args):
+            to_time = getattr(schematic, "cursor_time_from_x", None)
+            if view_box.fit_range is None or to_time is None:
+                timeline_slider.setEnabled(False)
+                return
+            left, right, start, end, travel = timeline_bounds()
+            timeline_slider.setEnabled(travel > (end - start) * 1e-9)
+            with QSignalBlocker(timeline_slider):
+                position = np.clip((left - start) / travel, 0., 1.) if travel else 0.
+                timeline_slider.setValue(round(position * timeline_slider.maximum()))
+                width = np.clip((right - left) / (end - start), 0., 1.)
+                timeline_slider.setPageStep(max(1, round(width * timeline_slider.maximum())))
+            start_time, end_time, total = to_time(np.clip([left, right, end], start, end))
+            formatted = [self.format_ppg_duration(value) for value in (start_time, end_time, total)]
+            time_range.setText(f"{formatted[0]} – {formatted[1]} / {formatted[2]}")
+
+        def move_timeline(value):
+            if view_box.fit_range is not None:
+                left, right, start, _, travel = timeline_bounds()
+                position = start + travel * value / timeline_slider.maximum()
+                view_box.setXRange(position, position + right - left, padding=0)
+
+        view_box.sigXRangeChanged.connect(update_timeline)
+        view_box.schematicRendered.connect(update_timeline)
+        timeline_slider.valueChanged.connect(move_timeline)
         legend = QtWidgets.QWidget()
         legend.setObjectName("schematicLegend")
         legend_layout = QtWidgets.QHBoxLayout(legend)
