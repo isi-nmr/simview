@@ -148,6 +148,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         parameters["de"] = pre_scan_delay_us * 1e-6
     delays, delay_lists, frequencies = {}, {}, {}
     gradient_vectors = set()
+    gradient_scalars = set()
     delay_updates = set()
     for record in records:
         code = record["text"].partition(";")[0].strip()
@@ -176,6 +177,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             if constants := GRADIENT_CONSTANTS.fullmatch(code):
                 try:
                     parameters[constants[1]] = numeric_values(constants[2].replace(",", " "), float, 1_000_000)
+                    if "grad_scalar" in code.casefold():
+                        gradient_scalars.add(constants[1])
                 except ValueError:
                     pass
             continue
@@ -195,11 +198,14 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
         elif "grad_" in kind and isinstance(value, (list, float, int)):
             parameters[name] = value
+            if "grad_scalar" in kind:
+                gradient_scalars.add(name)
             if "grad_vector" in kind and isinstance(value, list) and value and len(value) % 3 == 0:
                 gradient_vectors.add(name)
     structure = dict(source=source, records=records, parameters=parameters, compiled_delays=delays,
                      compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
                      frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,
+                     gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
                      rf_phase_lists=phase_tables(records, parameters))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),

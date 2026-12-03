@@ -2,6 +2,8 @@ import pytest
 
 from simview_app.interaction import InteractionMixin
 from simview_app.ppg_execution import ProgramExecutionView
+from simview_app.ppg_gradients import ProgramGradientView
+from simview_app.ppg_source import evaluate_program, program_records
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
@@ -46,3 +48,30 @@ def test_idle_live_dti_snapshot_runs_acquisition_path(tmp_path):
     events = view.build_full_ppg_schematic_events()
     assert [event["duration"] for event in events if event["duration"]] == [0.001, 0.001]
     assert view.execution_status.startswith("Preview runs")
+
+
+def test_executed_gradient_lists_advance_independently(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "define list<grad_vector> DwSPD1 = {$Directions}\n"
+        "define list<grad_scalar> Scale = {$Scales}\n"
+        "define list<grad_shape> Shape = {1, 0.5}\n"
+        "0u DwSPD1.dec\n"
+        "direction, 100u grad_ramp<magnet_coord>{100*DwSPD1[]}\n"
+        "50u grad_shape{0, Scale*Shape(), 0}\n"
+        "0u DwSPD1.inc Scale.inc\nlo to direction times 3\n"
+    )
+    raw = {"Directions": "( 3, 3 )\n0 0 0 0.1 0.2 0.3 0.4 0.5 0.6", "Scales": "( 2 )\n7 11"}
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "DtiEpi.ppg"), raw, "DtiEpi.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    events = view.build_full_ppg_schematic_events()
+    ramps = [event for event in events if event.get("gradient_command") == "grad_ramp"]
+    actual = [[view.resolve_ppg_gradient_component("100*DwSPD1[]", axis,
+                list_indices=ramp["gradient_list_indices"]) for axis in range(3)] for ramp in ramps]
+    assert actual == [[40., 50., 60.], [0., 0., 0.], [10., 20., 30.]]
+    shapes = [event["compiled_gradient_samples"][1].tolist() for event in events
+              if event.get("gradient_command") == "grad_shape"]
+    assert shapes == [[7., 3.5], [11., 5.5], [7., 3.5]]

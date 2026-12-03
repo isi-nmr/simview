@@ -6,6 +6,8 @@ from fractions import Fraction
 import operator
 import re
 
+from .ppg_gradients import with_gradient_list_indices
+
 
 COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?lo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
@@ -252,7 +254,9 @@ class ProgramExecutionView:
                 self.execution_status = "Preview runs the counted loops with the current method values."
             else:
                 self.execution_status = "Preview uses the current method values."
-            return expanded
+            structure = self.pulseProgramStructure
+            lists = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
+            return with_gradient_list_indices(expanded, structure["parameters"], lists)
         except ValueError as error:
             self.execution_status = f"Schematic preview. {error}."
             return (super().select_active_ppg_records(records, parameters, compiled_lines)

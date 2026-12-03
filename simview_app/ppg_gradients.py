@@ -9,9 +9,39 @@ import numpy as np
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
 
 
-def gradient_samples(text, parameters, *, iteration=0, indexed_lists=()):
+def with_gradient_list_indices(records, parameters, names):
+    """Track list pointers on the executed records before any display grouping."""
+    operations = [[match.groups() for match in LIST_OPERATION.finditer(record["text"].partition(";")[0])]
+                  for record in records]
+    listed = set(names) | {name for row in operations for name, _ in row}
+    positions = {name: 0 for name in listed if isinstance(parameters.get(name), list)}
+    if not positions:
+        return records
+    saved = positions.copy()
+    result = []
+    for record, changes in zip(records, operations, strict=True):
+        result.append({**record, "gradient_list_indices": positions})
+        for name, command in changes:
+            if name not in positions:
+                continue
+            command = command.casefold()
+            if command == "store":
+                saved[name] = positions[name]
+                continue
+            positions = positions.copy()
+            if command == "restore":
+                positions[name] = saved[name]
+            elif command == "res":
+                positions[name] = 0
+            else:
+                positions[name] += 1 if command == "inc" else -1
+    return result
+
+
+def gradient_samples(text, parameters, *, iteration=0, indexed_lists=(), list_indices=None):
     """Evaluate scalar terms and sampled shape calls for the three displayed axes."""
     match = SHAPED_GRADIENT.search(text.partition(";")[0])
     if not match:
@@ -22,6 +52,7 @@ def gradient_samples(text, parameters, *, iteration=0, indexed_lists=()):
         components = components[:3]
     if len(components) != 3:
         return None
+    list_indices = list_indices or {}
 
     def evaluate(node):
         if isinstance(node, ast.Constant) and type(node.value) in (float, int):
@@ -32,6 +63,8 @@ def gradient_samples(text, parameters, *, iteration=0, indexed_lists=()):
             if isinstance(value, (int, float)):
                 return float(value)
             if isinstance(value, list) and value:
+                if name in list_indices:
+                    return float(value[list_indices[name] % len(value)])
                 index = iteration if name in indexed_lists or name.startswith("ACQ_spatial_phase_") else 0
                 return float(value[index])
             if name.startswith("ACQ_spatial_phase_"):
@@ -89,7 +122,8 @@ class ProgramGradientView:
             indices = event.get("phase_encode_indices", [0])
             waveforms = [
                 gradient_samples(event["text"], parameters, iteration=index,
-                                 indexed_lists=event.get("indexed_gradient_lists", ()))
+                                 indexed_lists=event.get("indexed_gradient_lists", ()),
+                                 list_indices=event.get("gradient_list_indices"))
                 for index in indices
             ]
             if all(waveform is not None for waveform in waveforms):
@@ -124,15 +158,16 @@ class ProgramGradientView:
         block = records[start_index:end_index + 1]
         parameters = self.pulseProgramStructure["parameters"]
         codes = [record["text"].partition(";")[0] for record in block]
-        shaped = [code for code in codes if SHAPED_GRADIENT.search(code)]
-        symbols = set(re.findall(r"\b\w+\b", "\n".join(shaped)))
+        shaped = [(record, code) for record, code in zip(block, codes, strict=True) if SHAPED_GRADIENT.search(code)]
+        symbols = set(re.findall(r"\b\w+\b", "\n".join(code for _, code in shaped)))
         advanced = set(re.findall(r"\b(\w+)\s*\.(?:inc|dec)\b", "\n".join(codes), re.I))
         # SimView's combined readout repeats one sample block. Use individual
         # events when the program advances a varying waveform factor.
         if any(isinstance(values := parameters.get(name), list) and len(set(values)) > 1
                for name in advanced & symbols):
             return result
-        waveforms = [gradient_samples(code, parameters) for code in shaped]
+        waveforms = [gradient_samples(code, parameters, list_indices=record.get("gradient_list_indices"))
+                     for record, code in shaped]
         if not waveforms or any(waveform is None for waveform in waveforms):
             return result
         structure = {**self.pulseProgramStructure, "gradient_vectors": waveforms}

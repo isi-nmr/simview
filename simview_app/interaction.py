@@ -658,6 +658,8 @@ class InteractionMixin:
                     gradient_options=tuple(option.strip() for option in options.split(",")) if options else (),
                     gradient_components=tuple(component.strip() for component in body.split(",")) if body else (),
                 )
+                if "gradient_list_indices" in record:
+                    event["gradient_list_indices"] = record["gradient_list_indices"]
                 if options and event["gradient_command"] in {"grad_ramp", "grad_off"}:
                     qualifiers = ("magnet_coord", "rps_coord", "xyzb0", "shims")
                     ramp_token = next(
@@ -1429,13 +1431,14 @@ class InteractionMixin:
                 compiled_target = event.get("compiled_ramped_target")
                 phase_indices = event.get("phase_encode_indices", [0])
                 indexed_lists = event.get("indexed_gradient_lists", ())
+                list_indices = event.get("gradient_list_indices")
                 if gradient_off:
                     compiled_target = None
                 elif compiled_target is not None and not shaped:
                     source_components = components * 3 if len(components) == 1 else components
                     if len(source_components) == 3 and all(
                         self.resolve_ppg_gradient_component(
-                            component, axis, phase_index, indexed_lists=indexed_lists,
+                            component, axis, phase_index, indexed_lists=indexed_lists, list_indices=list_indices,
                         ) is not None
                         for axis, component in enumerate(source_components)
                         for phase_index in phase_indices
@@ -1490,7 +1493,7 @@ class InteractionMixin:
                         for phase_index in phase_indices:
                             resolved = self.resolve_ppg_gradient_component(
                                 component, axis_index, phase_index,
-                                indexed_lists=indexed_lists,
+                                indexed_lists=indexed_lists, list_indices=list_indices,
                             )
                             targets.append(
                                 float(np.clip(resolved / 100.0, -1.0, 1.0))
@@ -2063,11 +2066,13 @@ class InteractionMixin:
     def resolve_ppg_gradient_component(
         self, expression: str, axis_index: int = 0, phase_encode_index: int = 0, *,
         indexed_lists: Collection[str] = (),
+        list_indices: dict[str, int] | None = None,
     ) -> float | None:
         """Resolve simple PPG gradient arithmetic from method/acqp parameters."""
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
         vector_lists = structure.get("gradient_vector_lists", ())
+        list_indices = list_indices or {}
         cleaned = expression.replace("[]", "").strip()
         try:
             tree = ast.parse(cleaned, mode="eval")
@@ -2080,9 +2085,12 @@ class InteractionMixin:
             if isinstance(node, ast.Name):
                 value = parameters.get(node.id)
                 if isinstance(value, (int, float)): return float(value)
-                if isinstance(value, list):
+                if isinstance(value, list) and value:
                     if node.id in vector_lists:
-                        value_index = 3 * phase_encode_index + axis_index
+                        row = list_indices[node.id] % (len(value) // 3) if node.id in list_indices else phase_encode_index
+                        value_index = 3 * row + axis_index
+                    elif node.id in list_indices:
+                        value_index = list_indices[node.id] % len(value)
                     elif node.id in indexed_lists or node.id.startswith("ACQ_spatial_phase_"):
                         value_index = phase_encode_index
                     elif node.id.startswith("PVM_EncGenValues"):
