@@ -240,6 +240,9 @@ class ProgramExecutionView:
         if live and parameters.get("ACQ_scan_type") == "No_Experiment":
             # An idle editor has an assembled scan but no active acquisition.
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}
+        if live and not getattr(self, "expand_ppg_loops", True):
+            self.execution_status = "Loop brackets show repetition counts. Timing shows the displayed instructions."
+            return super().select_active_ppg_records(records, parameters, compiled_lines)
         planned = fold_counter_blocks(records) if live else records
         selected = super().select_active_ppg_records(planned, parameters, compiled_lines)
         if not live:

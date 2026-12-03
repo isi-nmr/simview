@@ -164,6 +164,35 @@ def test_full_ppg_draws_nested_loop_counts_above_waveforms(qapp: QtWidgets.QAppl
     assert labels["Repetitions ×3"] - labels["slices ×1"] >= 0.55
 
 
+def test_live_ppg_opens_with_counted_loop_brackets(qapp, isolated_settings):
+    gui = GUIapp()
+    gui.expand_ppg_loops = False
+    records = program_records("start, 10u\nloop Slices\n{\n20u\n}\nlo to start times Repetitions\n",
+                              Path("demo.ppg"))
+    gui.pulseProgramStructure = evaluate_program(records, {"Slices": "2", "Repetitions": "3"}, "demo.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    gui.show_sequence_schematic()
+    dialog = gui._sequenceSchematicDialog
+    try:
+        expand = next(box for box in dialog.findChildren(QtWidgets.QCheckBox) if box.text() == "Expand loops")
+        plot = dialog.findChild(pg.PlotWidget)
+        assert not expand.isChecked()
+        assert {"Slices ×2", "Repetitions ×3"} <= {
+            item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem)
+        }
+        assert [event["kind"] for event in gui.build_full_ppg_schematic_events()] == ["delay", "delay", "loop", "loop"]
+
+        expand.click()
+        events = gui.build_full_ppg_schematic_events()
+        assert [round(event["duration"] * 1e6) for event in events] == [10, 20, 20] * 3
+        assert gui.execution_status.startswith("Preview runs the counted loops")
+        expand.click()
+        assert sum(event["kind"] == "loop" for event in gui.build_full_ppg_schematic_events()) == 2
+    finally:
+        dialog.close()
+        gui.close()
+
+
 def test_full_ppg_uses_caption_for_expanded_epi_loop(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.pulseProgramStructure = {

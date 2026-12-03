@@ -246,6 +246,7 @@ class InteractionMixin:
 
         outline = self.build_sequence_outline()
         structure = getattr(self, "pulseProgramStructure", {})
+        live = structure.get("execute_counted_loops", False)
         if not outline and not structure:
             QtWidgets.QMessageBox.information(self, "Pulse Sequence", "No timed PPG data is loaded.")
             return
@@ -269,14 +270,23 @@ class InteractionMixin:
         delay_scale.addItem("Proportional", "proportional")
         delay_scale.addItem("Compressed", "compressed")
         delay_scale.addItem("Uniform", "uniform")
-        delay_scale.setCurrentIndex(1)
+        delay_scale.setCurrentIndex(0 if live else 1)
         delay_scale_label.setBuddy(delay_scale)
         controls.addWidget(delay_scale_label)
         controls.addWidget(delay_scale)
+        expand_loops = QtWidgets.QCheckBox("Expand loops")
+        if live:
+            expand_loops.setChecked(getattr(self, "expand_ppg_loops", True))
+            controls.addWidget(expand_loops)
         controls.addStretch(1)
         navigation = QtWidgets.QLabel()
         controls.addWidget(navigation)
         layout.addLayout(controls)
+        if live:
+            dialog.ppg_execution_notice = QtWidgets.QLabel()
+            dialog.ppg_execution_notice.setTextFormat(Qt.TextFormat.PlainText)
+            dialog.ppg_execution_notice.setWordWrap(True)
+            layout.addWidget(dialog.ppg_execution_notice)
         channel_controls = QtWidgets.QWidget()
         channel_layout = QtWidgets.QHBoxLayout(channel_controls)
         channel_layout.setContentsMargins(0, 0, 0, 0)
@@ -371,6 +381,9 @@ class InteractionMixin:
             delay_scale_label.setVisible(full_ppg)
             delay_scale.setVisible(full_ppg)
             channel_controls.setVisible(full_ppg)
+            if live:
+                expand_loops.setVisible(full_ppg)
+                dialog.ppg_execution_notice.setVisible(full_ppg)
             navigation.setText(
                 ("Wheel: horizontal   Shift+wheel: vertical" if full_ppg else "Wheel: zoom")
                 + "   Drag: pan   Double-click: reset"
@@ -386,14 +399,18 @@ class InteractionMixin:
                     f"{token} = {self.format_ppg_duration(duration)}" for token, duration in lengths.items()
                 ))
                 delay_key.setVisible(bool(lengths))
+                if live:
+                    dialog.ppg_execution_notice.setText(self.execution_status)
                 details.setText(
                     "Brackets show the precompiled loop structure and counts. EPI acquisition trains show "
                     "their repeated gradient and ADC waveforms. "
                     "RF phase uses the first programmed phase-cycle entry when available. "
                     "Scroll down for more timing and frequency labels."
                 )
+                details.setVisible(not live)
             else:
                 delay_key.hide()
+                details.show()
                 cycle = outline[int(selection[1])]
                 self.render_sequence_schematic(schematic, cycle)
                 details.setText(
@@ -410,6 +427,12 @@ class InteractionMixin:
 
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
+        if live:
+            def set_loop_expansion(expanded):
+                self.expand_ppg_loops = expanded
+                render(section_combo.currentIndex())
+
+            expand_loops.toggled.connect(set_loop_expansion)
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
             box.toggled.connect(lambda: render(section_combo.currentIndex(), keep_view=True))
         dialog.refresh_schematic = lambda: render(section_combo.currentIndex(), keep_view=True)
