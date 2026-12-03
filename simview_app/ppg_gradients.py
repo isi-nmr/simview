@@ -1,0 +1,149 @@
+"""Resolve programmed PPG gradients from method and acquisition parameters."""
+
+import ast
+import operator
+import re
+
+import numpy as np
+
+SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
+BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
+BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+
+def gradient_samples(text, parameters, *, iteration=0, indexed_lists=()):
+    """Evaluate scalar terms and sampled shape calls for the three displayed axes."""
+    match = SHAPED_GRADIENT.search(text.partition(";")[0])
+    if not match:
+        return None
+    qualifiers = {option.strip().casefold() for option in (match[1] or "").split(",")}
+    components = match[2].split(",")
+    if len(components) == 4 and "xyzb0" in qualifiers:
+        components = components[:3]
+    if len(components) != 3:
+        return None
+
+    def evaluate(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (float, int):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            name = node.id
+            value = parameters.get(name)
+            if isinstance(value, (int, float)):
+                return float(value)
+            if isinstance(value, list) and value:
+                index = iteration if name in indexed_lists or name.startswith("ACQ_spatial_phase_") else 0
+                return float(value[index])
+            if name.startswith("ACQ_spatial_phase_"):
+                return 0.0
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args and not node.keywords:
+            samples = parameters.get(node.func.id)
+            if isinstance(samples, list) and samples:
+                return np.asarray(samples, dtype=float)
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            values = parameters.get(node.value.id)
+            index = evaluate(node.slice)
+            if isinstance(values, list) and isinstance(index, float) and index.is_integer() and index >= 0:
+                return float(values[int(index)])
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, (ast.UAdd, ast.USub)):
+                value = evaluate(node.operand)
+                return -value if isinstance(node.op, ast.USub) else value
+        if isinstance(node, ast.BinOp) and (apply := BINARY_OPERATORS.get(type(node.op))) is not None:
+            left = evaluate(node.left)
+            if isinstance(node.op, ast.Mult) and not np.any(left):
+                return left
+            return apply(left, evaluate(node.right))
+        raise ValueError("Unresolved gradient expression")
+
+    try:
+        with np.errstate(divide="raise", invalid="raise", over="raise"):
+            values = [np.atleast_1d(evaluate(ast.parse(part.strip(), mode="eval").body)) for part in components]
+            samples = np.stack(np.broadcast_arrays(*values))
+    except (FloatingPointError, IndexError, SyntaxError, ValueError, ZeroDivisionError):
+        return None
+    return samples if np.isfinite(samples).all() else None
+
+
+class ProgramGradientView:
+    """Supply source-derived gradient samples to SimView's existing PPG renderer."""
+
+    def ppg_gradient_tooltip(self, event, axis_index, component, targets, **options):
+        text = super().ppg_gradient_tooltip(event, axis_index, component, targets, **options)
+        if self.pulseProgramStructure.get("source_program") and event["gradient_command"] in ("grad_ramp", "grad_off"):
+            source = (event.get("gradient_ramp_token") or self.pulseProgramStructure.get("gradient_ramp_time_source")
+                      or "instruction duration")
+            return f"{text}\nRamp model: linear interpolation · {source}"
+        return text
+
+    def build_full_ppg_schematic_events(self):
+        events = super().build_full_ppg_schematic_events()
+        if not self.pulseProgramStructure.get("source_program"):
+            return events
+        parameters = self.pulseProgramStructure["parameters"]
+        for event in events:
+            if event.get("gradient_command") in ("grad_ramp", "grad_off", "groff") and BARE_TRANSITION.match(event["text"]):
+                event.update(duration=0.0, duration_token=None)
+            if event.get("gradient_command") != "grad_shape" or "compiled_gradient_samples" in event:
+                continue
+            indices = event.get("phase_encode_indices", [0])
+            waveforms = [
+                gradient_samples(event["text"], parameters, iteration=index,
+                                 indexed_lists=event.get("indexed_gradient_lists", ()))
+                for index in indices
+            ]
+            if all(waveform is not None for waveform in waveforms):
+                if len(waveforms) > 1:
+                    try:
+                        waveform = np.stack(np.broadcast_arrays(*waveforms), axis=1)
+                    except ValueError:
+                        continue
+                else:
+                    waveform = waveforms[0]
+                event["compiled_gradient_samples"] = waveform
+                event["programmed_gradient"] = True
+        return events
+
+    def render_recorded_ppg_gradient(self, plot, event, left, right, profile, previous, colors, lanes,
+                                     *, origin="recorded", sample_positions=None):
+        if event.get("programmed_gradient"):
+            origin = "programmed"
+        return super().render_recorded_ppg_gradient(
+            plot, event, left, right, profile, previous, colors, lanes,
+            origin=origin, sample_positions=sample_positions,
+        )
+
+    def build_ppg_epi_readout(self, records, start_index, job, delay_aliases, loop_aliases):
+        result = super().build_ppg_epi_readout(records, start_index, job, delay_aliases, loop_aliases)
+        if result is None or result[1] is not None or not self.pulseProgramStructure.get("source_program"):
+            return result
+        from simview_app.ppg_loops import resolve_loop_count
+        from utils.simUtilsBrkr import build_compiled_epi_waveform
+
+        end_index, _ = result
+        block = records[start_index:end_index + 1]
+        parameters = self.pulseProgramStructure["parameters"]
+        codes = [record["text"].partition(";")[0] for record in block]
+        shaped = [code for code in codes if SHAPED_GRADIENT.search(code)]
+        symbols = set(re.findall(r"\b\w+\b", "\n".join(shaped)))
+        advanced = set(re.findall(r"\b(\w+)\s*\.(?:inc|dec)\b", "\n".join(codes), re.I))
+        # SimView's combined readout repeats one sample block. Use individual
+        # events when the program advances a varying waveform factor.
+        if any(isinstance(values := parameters.get(name), list) and len(set(values)) > 1
+               for name in advanced & symbols):
+            return result
+        waveforms = [gradient_samples(code, parameters) for code in shaped]
+        if not waveforms or any(waveform is None for waveform in waveforms):
+            return result
+        structure = {**self.pulseProgramStructure, "gradient_vectors": waveforms}
+        waveform = build_compiled_epi_waveform(structure, block)
+        if waveform is None:
+            return result
+        loop = next((match[1] for item in block
+                     if (match := re.fullmatch(r"loop\s+(\w+)", item["text"].partition(";")[0].strip(), re.I))), None)
+        record = records[start_index]
+        return end_index, {
+            **waveform, "kind": "epi_readout", "source": record["source"], "line": record["line"],
+            "text": record["text"], "start": 0.0,
+            "count": resolve_loop_count(loop, structure, loop_aliases) if loop else None,
+        }

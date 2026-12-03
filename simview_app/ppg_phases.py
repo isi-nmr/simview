@@ -1,0 +1,200 @@
+"""Read transmit phase programs and follow their pointers in an executed PPG."""
+
+import math
+import re
+
+PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
+PHASE_LIST = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
+NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+PHASE_TOKEN = re.compile(rf"{NUMBER}|[{{}}*^]")
+MAX_PHASE_ENTRIES = 1_000_000
+POINTER_OPERATION = re.compile(
+    r"\b(?:(?P<legacy>[idr])pp(?P<register>\d+|all)\b"
+    r"|(?P<name>\w+)\s*\.\s*(?P<operation>inc|dec|res|store|restore)\b"
+    r"|(?P<caret>ph\d+)\s*\^)", re.I,
+)
+
+
+def phase_program_degrees(text):
+    """Expand TopSpin integer and floating point phase tables in degrees."""
+    header = re.match(r"\(\s*(\d+|float\s*,\s*" + NUMBER + r")\s*\)\s*", text, re.I)
+    divisor = 4
+    if header:
+        mode = header[1]
+        divisor = 360 if "," in mode else int(mode)
+        text = text[header.end():]
+    if not 1 <= divisor <= 65536:
+        raise ValueError("Invalid phase divisor")
+    tokens = PHASE_TOKEN.findall(text)
+    if "".join(tokens) != re.sub(r"\s+", "", text):
+        raise ValueError("Unsupported phase program expression")
+
+    position = 0
+
+    def append(target, values, copies=1, shift=0.0):
+        if copies < 0 or len(target) + len(values) * copies > MAX_PHASE_ENTRIES:
+            raise ValueError("Invalid phase table repetition")
+        target.extend([(value + shift) % divisor for value in values] * copies)
+
+    def parse_group(nested=False):
+        nonlocal position
+        result = []
+        while position < len(tokens):
+            token = tokens[position]
+            position += 1
+            if token == "}" and nested:
+                return result
+            if token == "{":
+                group = parse_group(nested=True)
+                if not group:
+                    raise ValueError("Empty phase group")
+                append(result, group)
+                while position < len(tokens) and tokens[position] in ("*", "^"):
+                    operation = tokens[position]
+                    position += 1
+                    if position == len(tokens):
+                        raise ValueError("Expected phase group multiplier")
+                    amount = int(tokens[position])
+                    position += 1
+                    if operation == "*":
+                        append(result, group, copies=amount - 1)
+                    else:
+                        append(result, group, shift=amount % divisor)
+            else:
+                value = float(token)
+                if not math.isfinite(value):
+                    raise ValueError("Nonfinite phase value")
+                append(result, [value])
+        if nested:
+            raise ValueError("Unclosed phase group")
+        return result
+
+    return [phase * (360.0 / divisor) for phase in parse_group()]
+
+
+def phase_tables(records, parameters):
+    """Read legacy phase registers and phase lists bound to method arrays."""
+    tables = {}
+    pending = None
+    continuation = re.compile(r"[\s\d.+\-eE{}*^]+")
+
+    def save(name, lines):
+        try:
+            if phases := phase_program_degrees(" ".join(lines)):
+                tables[(name.casefold(), 0)] = phases
+        except (ValueError, RecursionError):
+            pass
+
+    for record in records:
+        code = record["text"].partition(";")[0].strip()
+        if not code:
+            continue
+        if pending:
+            if continuation.fullmatch(code):
+                pending[1].append(code)
+                continue
+            save(*pending)
+            pending = None
+        if definition := PHASE_PROGRAM.fullmatch(code):
+            pending = definition[1], [definition[2]]
+        elif definition := PHASE_LIST.fullmatch(code):
+            body = definition[2].strip()
+            reference = re.fullmatch(r"\$(\w+)(?:\[(\d+)\])?", body)
+            if reference:
+                values = parameters.get(reference[1])
+                if isinstance(values, list) and reference[2] is not None:
+                    index = int(reference[2])
+                    values = values[index:index + 1]
+            else:
+                try:
+                    values = [float(value) for value in body.replace(",", " ").split()]
+                except ValueError:
+                    continue
+            if isinstance(values, list) and values and all(math.isfinite(value) for value in values):
+                tables[(definition[1].casefold(), 0)] = [value % 360.0 for value in values]
+    if pending:
+        save(*pending)
+    return tables
+
+
+def assign_rf_phases(events, records, tables):
+    """Attach the selected phase table entry before applying the line's advances."""
+    cursors = dict.fromkeys((name for name, _ in tables), 0)
+    if not cursors:
+        return
+    saved_cursors = cursors.copy()
+    legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
+    pulses = {event["record_index"]: event.get("rf_pulses", (event,))
+              for event in events if event["kind"] == "rf"}
+    for index, record in enumerate(records):
+        for pulse in pulses.get(index, ()):
+            name = pulse.get("rf_phase")
+            phase_table = tables.get((name, 0))
+            if phase_table:
+                position = cursors[name] % len(phase_table)
+                pulse["programmed_phase_entry"] = (phase_table[position], position + 1, len(phase_table))
+        code = record["text"].partition(";")[0].casefold()
+        for token in POINTER_OPERATION.finditer(code):
+            operation = token["operation"]
+            names = (token["name"],)
+            if token["legacy"]:
+                operation = {"i": "inc", "d": "dec", "r": "res"}[token["legacy"]]
+                names = legacy_registers if token["register"] == "all" else (f"ph{token['register']}",)
+            elif token["caret"]:
+                operation, names = "inc", (token["caret"],)
+            for name in names:
+                if name not in cursors:
+                    continue
+                if operation == "inc":
+                    cursors[name] += 1
+                elif operation == "dec":
+                    cursors[name] -= 1
+                elif operation == "res":
+                    cursors[name] = 0
+                elif operation == "store":
+                    saved_cursors[name] = cursors[name]
+                else:
+                    cursors[name] = saved_cursors[name]
+
+
+class ProgramPhaseView:
+    """Provide per-pulse phase offsets to SimView's existing waveform renderer."""
+
+    def select_active_ppg_records(self, records, parameters, compiled_lines=()):
+        selected = super().select_active_ppg_records(records, parameters, compiled_lines)
+        self.phase_records = selected
+        return selected
+
+    def build_full_ppg_schematic_events(self):
+        events = super().build_full_ppg_schematic_events()
+        if self.pulseProgramStructure.get("execute_counted_loops"):
+            assign_rf_phases(events, self.phase_records, self.pulseProgramStructure.get("rf_phase_lists", {}))
+        return events
+
+    def render_ppg_rf_pulse(self, plot, event, left, right, caption, recorded, placeholder_pen, **lanes):
+        entry = event.get("programmed_phase_entry")
+        if entry is None:
+            return super().render_ppg_rf_pulse(plot, event, left, right, caption, recorded, placeholder_pen, **lanes)
+        degrees, position, size = entry
+        structure = self.pulseProgramStructure
+        tables = structure["rf_phase_lists"]
+        structure["rf_phase_lists"] = {(event["rf_phase"], 0): [degrees]}
+        self.phase_entry_description = f"phase-cycle entry {position} of {size}"
+        try:
+            return super().render_ppg_rf_pulse(plot, event, left, right, caption, recorded, placeholder_pen, **lanes)
+        finally:
+            structure["rf_phase_lists"] = tables
+            self.phase_entry_description = None
+
+    def phase_tooltip(self, tooltip):
+        description = getattr(self, "phase_entry_description", None)
+        if description and tooltip.startswith("RF phase ·"):
+            return tooltip.replace("first phase-cycle entry", description).replace(
+                "First phase-cycle entry only.", f"{description.capitalize()} only.")
+        return tooltip
+
+    def render_schematic_rf_phase(self, plot, x, phase, amplitude, tooltip, pen, **lane):
+        super().render_schematic_rf_phase(plot, x, phase, amplitude, self.phase_tooltip(tooltip), pen, **lane)
+
+    def add_schematic_hover_region(self, plot, left, right, bottom, top, tooltip):
+        super().add_schematic_hover_region(plot, left, right, bottom, top, self.phase_tooltip(tooltip))

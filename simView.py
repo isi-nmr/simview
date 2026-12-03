@@ -13,12 +13,20 @@ from simview_app.constants import PROTON_GAMMA_MHZ_PER_T
 from simview_app.data_loading import DataLoadingMixin
 from simview_app.exporting import ExportMixin
 from simview_app.interaction import InteractionMixin
+from simview_app.ppg_acquisition import ProgramAcquisitionView
+from simview_app.ppg_execution import ProgramExecutionView
+from simview_app.ppg_gradients import ProgramGradientView
+from simview_app.ppg_phases import ProgramPhaseView
 
 if TYPE_CHECKING:
     from widgets.mulitPlotCursor import CursorPlot
 
 
 class GUIapp(
+    ProgramPhaseView,
+    ProgramExecutionView,
+    ProgramAcquisitionView,
+    ProgramGradientView,
     InteractionMixin,
     CalculationMixin,
     ExportMixin,

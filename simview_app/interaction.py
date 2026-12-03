@@ -688,7 +688,9 @@ class InteractionMixin:
                 elif setup_job := re.search(r"\badc_(\w+)\b", code, re.IGNORECASE):
                     adc_setups[setup_job[1].casefold()] = event
             events.append(event)
-        return self.annotate_ppg_gradient_variants(events, active_records, structure.get("parameters", {}))
+        return self.annotate_ppg_gradient_variants(
+            events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
+        )
 
     @staticmethod
     def select_fixed_ppg_gradient_polarity(event: dict) -> None:
@@ -794,7 +796,9 @@ class InteractionMixin:
         return sorted(list(dict.fromkeys(candidates))[:_PPG_MAX_GRADIENT_VARIANTS])
 
     @classmethod
-    def annotate_ppg_gradient_variants(cls, events: list[dict], records: list[dict], parameters: dict) -> list[dict]:
+    def annotate_ppg_gradient_variants(
+        cls, events: list[dict], records: list[dict], parameters: dict, vector_lists: Collection[str] = (),
+    ) -> list[dict]:
         """Select iterations for gradient lists advanced by a compiled loop."""
         for loop in reversed(events):
             count = loop.get("count")
@@ -820,8 +824,10 @@ class InteractionMixin:
             }
             if not lists:
                 continue
-            sample_count = min(count, *(len(values) for values in lists.values()))
-            indices = cls.representative_gradient_indices(lists.values(), sample_count)
+            components = [axis for name, values in lists.items()
+                          for axis in ([values[i::3] for i in range(3)] if name in vector_lists else [values])]
+            sample_count = min(count, *(len(axis) for axis in components))
+            indices = cls.representative_gradient_indices(components, sample_count)
             for event, symbols in gradients:
                 indexed_lists = symbols & lists.keys()
                 if indexed_lists:
@@ -958,15 +964,48 @@ class InteractionMixin:
             else:
                 statements.append(record)
         compiled_branches = self.compiled_ppg_branches(statements, compiled_lines)
+        codes = [record["text"].partition(";")[0].strip() for record in statements]
+        meaningful = [index for index, code in enumerate(codes) if code]
+        blocks = {}
+        openings = []
+        for index in meaningful:
+            if codes[index] == "{":
+                openings.append(index)
+            elif codes[index] == "}" and openings:
+                blocks[openings.pop()] = index
+        timing_names = {match[1].casefold() for code in codes
+                        if (match := re.match(r"define\s+(?:delay|pulse)\s+(\w+)", code, re.IGNORECASE))}
+
+        def scheduling_instruction(code, local_counters):
+            if not code or re.match(r"(?:[{}]|(?:define|if|else|subroutine)\b)", code, re.IGNORECASE):
+                return False
+            assignment = re.match(r'"\s*(\w+)\s*=', code)
+            return not assignment or assignment[1].casefold() not in timing_names | local_counters
+
+        def branch_has_instructions(index):
+            position = bisect_left(meaningful, index + 1)
+            if position >= len(meaningful) or (start := meaningful[position]) not in blocks:
+                return True
+            stop = blocks[start]
+            alternate = bisect_left(meaningful, stop + 1)
+            if (alternate + 1 < len(meaningful) and codes[meaningful[alternate]].casefold() == "else"
+                    and meaningful[alternate + 1] in blocks):
+                stop = blocks[meaningful[alternate + 1]]
+            body = codes[start + 1:stop]
+            local_counters = {match[1].casefold() for code in body
+                              if (match := re.match(r"define\s+loopcounter\s+(\w+)", code, re.IGNORECASE))}
+            return any(scheduling_instruction(code, local_counters) for code in body)
+
         runtime_parameters = dict(parameters)
-        for record in statements:
-            text = str(record.get("text", "")).partition(";")[0].strip()
+        for index, (record, text) in enumerate(zip(statements, codes, strict=True)):
             if_match = re.match(r"if\s*\((.*)\)\s*$", text, re.IGNORECASE)
             if if_match:
                 expression = if_match[1]
                 evaluated = compiled_branches.get(re.sub(r"\s+", "", expression))
                 if evaluated is None:
                     evaluated = self.evaluate_ppg_condition(expression, runtime_parameters)
+                if evaluated is None and active_stack[-1]["active"] and branch_has_instructions(index):
+                    self.note_unresolved_ppg_condition(expression)
                 # Unknown runtime conditions use the primary branch only;
                 # importantly, they never include both if and else bodies.
                 pending_condition = True if evaluated is None else evaluated
@@ -1008,6 +1047,9 @@ class InteractionMixin:
                         runtime_parameters.pop(name, None)
                 selected.append(record)
         return selected
+
+    def note_unresolved_ppg_condition(self, expression: str) -> None:
+        """Hook for source execution to report unresolved executable branches."""
 
     @staticmethod
     def format_ppg_duration(duration: float | None) -> str:
@@ -1996,7 +2038,9 @@ class InteractionMixin:
         indexed_lists: Collection[str] = (),
     ) -> float | None:
         """Resolve simple PPG gradient arithmetic from method/acqp parameters."""
-        parameters = getattr(self, "pulseProgramStructure", {}).get("parameters", {})
+        structure = getattr(self, "pulseProgramStructure", {})
+        parameters = structure.get("parameters", {})
+        vector_lists = structure.get("gradient_vector_lists", ())
         cleaned = expression.replace("[]", "").strip()
         try:
             tree = ast.parse(cleaned, mode="eval")
@@ -2010,7 +2054,9 @@ class InteractionMixin:
                 value = parameters.get(node.id)
                 if isinstance(value, (int, float)): return float(value)
                 if isinstance(value, list):
-                    if node.id in indexed_lists or node.id.startswith("ACQ_spatial_phase_"):
+                    if node.id in vector_lists:
+                        value_index = 3 * phase_encode_index + axis_index
+                    elif node.id in indexed_lists or node.id.startswith("ACQ_spatial_phase_"):
                         value_index = phase_encode_index
                     elif node.id.startswith("PVM_EncGenValues"):
                         value_index = 0

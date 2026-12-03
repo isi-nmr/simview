@@ -76,45 +76,41 @@ def read_pulse_program_structure(
     include_recorded_gradients: bool = True,
 ) -> dict[str, object]:
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
+    from simview_app.ppg_jcamp import read_parameters
+    from simview_app.ppg_source import add_saved_program_waveforms, evaluate_program, program_records
+
     local_path = Path(sim_path)
     output_path = local_path / "_FCube1.output"
+    local_precomp = local_path / "pulseprogram.precomp"
     try:
         text = output_path.read_text(errors="replace")
     except OSError:
-        return {}
+        if not local_precomp.is_file():
+            return {}
+        records = program_records(local_precomp.read_text(errors="replace"), local_precomp)
+        raw = {}
+        for folder in dict.fromkeys((local_path.parent, local_path)):
+            for name in ("method", "acqp"):
+                path = folder / name
+                if path.is_file():
+                    raw.update(read_parameters(path))
+        structure = evaluate_program(records, raw, Path(pulse_program or local_precomp.name).name)
+        add_saved_program_waveforms(structure, raw, (local_path / "lists/wave",))
+        return structure
     main_source = Path(pulse_program or "").name
     precomp_match = re.search(r"^pulse program:\s*(.+?)\s*$", text, re.MULTILINE)
     precomp_path = Path(precomp_match.group(1)) if precomp_match else None
-    local_precomp = local_path / "pulseprogram.precomp"
     if local_precomp.is_file():
         precomp_path = local_precomp
     records: list[dict[str, object]] = []
     if precomp_path is not None:
         try:
-            precomp_lines = precomp_path.read_text(errors="replace").splitlines()
+            precomp = precomp_path.read_text(errors="replace")
         except OSError:
-            precomp_lines = []
-        current_source = main_source
-        current_source_path = str(precomp_path)
-        current_line = 1
-        directive_pattern = re.compile(r'^\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
-        for internal_line, raw_line in enumerate(precomp_lines, start=1):
-            directive = directive_pattern.match(raw_line)
-            if directive:
-                current_line = int(directive.group(1))
-                current_source_path = directive.group(2)
-                current_source = Path(current_source_path).name
-                if not main_source or current_source.endswith(".ppg"):
-                    main_source = current_source
-                continue
-            records.append({
-                "source": current_source,
-                "source_path": current_source_path,
-                "line": current_line,
-                "internal_line": internal_line,
-                "text": raw_line.strip(),
-            })
-            current_line += 1
+            precomp = ""
+        records = program_records(precomp, precomp_path, include_blank=True, initial_source=main_source)
+        main_source = next((record["source"] for record in reversed(records) if record["source"].endswith(".ppg")),
+                           main_source or next((record["source"] for record in records if record["source"]), ""))
 
     # Older output formats may not retain or expose pulseprogram.precomp.
     record_pattern = re.compile(r'^\s*(\d+)\s+"\'([^\']+)\': line (\d+)--->([^\r\n]*)$', re.MULTILINE)

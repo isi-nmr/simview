@@ -1,0 +1,280 @@
+"""Evaluate ParaVision PPG source with a method parameter snapshot."""
+
+import math
+from pathlib import Path
+import re
+
+from .ppg_acquisition import receiver_jobs
+from .ppg_jcamp import ARRAY_HEADER, numeric_values, parameter_text
+from .ppg_phases import phase_tables
+
+LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
+SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
+CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
+LIST_REFERENCE = re.compile(
+    r"define\s+(delay|pulse|list\s*<\s*(?:delay|frequency|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
+    r"\{\s*\$(\w+)(?:\[(\d+)\])?\s*\}", re.I,
+)
+SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
+SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
+GRADIENT_CONSTANTS = re.compile(r"define\s+list\s*<\s*grad_(?:scalar|shape)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
+DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
+DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
+
+
+def program_records(text, path, *, include_blank=False, initial_source=None):
+    line = 1
+    source = path.name if initial_source is None else initial_source
+    records = []
+    for internal_line, raw in enumerate(text.splitlines(), start=1):
+        if marker := LINE_MARKER.fullmatch(raw):
+            line, path = int(marker[1]), Path(marker[2])
+            source = path.name
+            continue
+        if include_blank or raw.strip():
+            records.append(dict(source=source, source_path=str(path), line=line,
+                                internal_line=internal_line, text=raw.strip()))
+        line += 1
+    return records
+
+
+def call_arguments(text):
+    # The program can pass expressions such as AQ_(job0) or indexed registers.
+    arguments, start, depth = [], 0, 0
+    for index, character in enumerate(text):
+        if character in "([":
+            depth += 1
+        elif character in ")]":
+            depth -= 1
+        elif character == "," and depth == 0:
+            arguments.append(text[start:index].strip())
+            start = index + 1
+    if text.strip():
+        arguments.append(text[start:].strip())
+    return arguments
+
+
+def expand_subroutines(records):
+    """Expand called PPG bodies in program order for SimView's timing evaluator."""
+    routines, program = {}, []
+    active = None
+    depth, opened = 0, False
+    for record in records:
+        code = record["text"].partition(";")[0].strip()
+        if active is None:
+            declaration = SUBROUTINE.fullmatch(code)
+            if not declaration:
+                program.append(record)
+                continue
+            name, arguments, brace = declaration.groups()
+            formals = [argument.split()[-1] for argument in call_arguments(arguments or "")]
+            body = []
+            active = name.casefold()
+            routines[active] = formals, body
+            depth, opened = (1, True) if brace else (0, False)
+            continue
+        if not opened and not code:
+            continue
+        if not opened:
+            if code != "{":
+                raise ValueError(f"Expected a body for PPG subroutine {active}")
+            depth, opened = 1, True
+            continue
+        depth += code.count("{") - code.count("}")
+        if depth == 0:
+            active = None
+        else:
+            body.append(record)
+    if active is not None:
+        raise ValueError(f"Unclosed PPG subroutine {active}")
+
+    def expand(sequence, substitutions, stack):
+        for record in sequence:
+            text = record["text"]
+            if substitutions:
+                text = re.sub(r"\b[A-Za-z_]\w*\b", lambda m: substitutions.get(m[0], m[0]), text)
+                record = {**record, "text": text}
+            code = text.partition(";")[0].strip()
+            call = CALL.fullmatch(code)
+            if not call:
+                yield record
+                continue
+            name, arguments = call.groups()
+            key = name.casefold()
+            if key not in routines or key in stack:
+                raise ValueError(f"Cannot expand PPG subroutine {name} at {record['source']}:{record['line']}")
+            formals, body = routines[key]
+            arguments = call_arguments(arguments)
+            if len(formals) != len(arguments):
+                raise ValueError(f"Unexpected arguments for PPG subroutine {name}")
+            yield {**record, "text": f"; exec_begin {name}"}
+            yield from expand(body, dict(zip(formals, arguments)), (*stack, key))
+            yield {**record, "text": f"; exec_end {name}"}
+
+    return list(expand(program, {}, ()))
+
+
+def parameter_values(raw):
+    values = {}
+    for name, value in raw.items():
+        try:
+            if value.startswith("(") and "\n" in value:
+                values[name] = numeric_values(value, float, 1_000_000)
+            else:
+                values[name] = float(parameter_text(value))
+        except ValueError:
+            values[name] = parameter_text(value)
+    return values
+
+
+def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None):
+    import numpy as np
+
+    parameters = parameter_values(raw)
+    parameters.setdefault("ACQ_scan_type", "Scan_Experiment")
+    dimension = re.fullmatch(r"([123])D", str(parameters.get("PVM_SpatDimEnum", "")), re.I)
+    if dimension:
+        parameters.setdefault("PVM_SpatDim", int(dimension[1]))
+    for register, prefix, factor in (
+        ("D", "d", 1.0), ("P", "p", 1e-6), ("L", "l", 1.0),
+        ("ACQ_gradient_amplitude", "g", 1.0),
+    ):
+        values = parameters.get(register)
+        if isinstance(values, list):
+            parameters.update({f"{prefix}{i}": value * factor for i, value in enumerate(values)})
+    if isinstance(parameters.get("DE"), (int, float)):
+        parameters["de"] = parameters["DE"] * 1e-6
+    elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
+        parameters["de"] = pre_scan_delay_us * 1e-6
+    delays, delay_lists, frequencies = {}, {}, {}
+    gradient_vectors = set()
+    delay_updates = set()
+    for record in records:
+        code = record["text"].partition(";")[0].strip()
+        reference = LIST_REFERENCE.fullmatch(code)
+        if not reference:
+            scale = DELAY_SCALE.fullmatch(code)
+            if update := scale or DELAY_COMPENSATION.fullmatch(code):
+                name = update[1].casefold()
+                location = record["source_path"], record["line"], code
+                if name in delays and location not in delay_updates:
+                    if scale:
+                        factor = float(update[3])
+                        if update[2] == "*":
+                            delays[name] *= factor
+                        elif factor:
+                            delays[name] /= factor
+                    elif "de" in parameters:
+                        delays[name] = max(0.0, delays[name] - parameters["de"])
+                    else:
+                        del delays[name]
+                    if name in delays:
+                        parameters[update[1]] = delays[name]
+                    else:
+                        parameters.pop(update[1], None)
+                    delay_updates.add(location)
+            if constants := GRADIENT_CONSTANTS.fullmatch(code):
+                try:
+                    parameters[constants[1]] = numeric_values(constants[2].replace(",", " "), float, 1_000_000)
+                except ValueError:
+                    pass
+            continue
+        kind, name, parameter, index = reference.groups()
+        value = parameters.get(parameter)
+        if index is not None:
+            index = int(index)
+            value = value[index] if isinstance(value, list) and index < len(value) else None
+        kind = kind.casefold()
+        if kind in ("delay", "pulse") and isinstance(value, (int, float)):
+            seconds = value * (1e-6 if kind == "pulse" else 1)
+            delays[name.casefold()] = seconds
+            parameters[name] = seconds
+        elif "delay" in kind and isinstance(value, list) and value:
+            delay_lists[name.casefold()] = value
+        elif "frequency" in kind and isinstance(value, list):
+            frequencies[name.casefold()] = np.asarray(value, dtype=float)
+        elif "grad_" in kind and isinstance(value, (list, float, int)):
+            parameters[name] = value
+            if "grad_vector" in kind and isinstance(value, list) and value and len(value) % 3 == 0:
+                gradient_vectors.add(name)
+    structure = dict(source=source, records=records, parameters=parameters, compiled_delays=delays,
+                     compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
+                     frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,
+                     receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
+                     rf_phase_lists=phase_tables(records, parameters))
+    for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
+                               (gradient_ramp_us, 1e-6, "scanner RAMPTM")):
+        if isinstance(time, (int, float)) and math.isfinite(time) and time > 0:
+            structure["gradient_ramp_durations"] = [time * unit] * 3
+            structure["gradient_ramp_time_source"] = origin
+            break
+    # Source programs specify the target and timing. Use linear interpolation
+    # for those transitions while retaining explicit gradient shape samples.
+    structure["gradient_ramps"] = [[0.0, 1.0]] * 3
+    return structure
+
+
+def add_program_waveforms(structure, tables, waveforms):
+    """Bind the simulated RF events to the shape rows selected by the method."""
+    import numpy as np
+
+    registers = {f"sp{index}": (row, 1) for index, row in enumerate(tables.get("ACQ_RfShapes", ()))}
+    for record in structure["records"]:
+        if match := SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip()):
+            if rows := tables.get(match[2]):
+                registers[match[1].casefold()] = rows[0], len(rows)
+    samples = {}
+    for name, points in waveforms.items():
+        array = np.asarray(points, dtype=float)
+        if array.ndim == 2 and array.shape[1] == 2 and array.shape[0] and np.isfinite(array).all():
+            samples[name] = array[:, 0] / 100, np.mod(array[:, 1], 360)
+    shapes = {}
+    for register, (row, count) in registers.items():
+        name = row["waveform"]
+        if name in samples:
+            amplitude, phase = samples[name]
+            shapes[register, 0] = [{
+                "amplitude": amplitude, "phase": phase, "duration": 0.0, "source_waveform": name,
+                "offset_hz": row.get("offset_hz"), "power_watts": row.get("power_watts"),
+                "schedule_size": count,
+            }]
+    structure["rf_shapes"] = shapes
+
+
+def add_saved_program_waveforms(structure, raw, libraries):
+    """Recover RF samples available alongside the saved sequence parameters."""
+    import numpy as np
+
+    tables, waveforms = {}, {}
+    table_names = {"ACQ_RfShapes"}
+    for record in structure["records"]:
+        if match := SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip()):
+            table_names.add(match[2])
+    for name in sorted(table_names):
+        value = raw.get(name, "")
+        rows = SAVED_SHAPE_ROW.findall(value)
+        if not (header := ARRAY_HEADER.match(value)) or header[1].strip() != str(len(rows)):
+            continue
+        try:
+            tables[name] = [{"waveform": filename, "power_watts": float(power), "offset_hz": float(offset)}
+                            for filename, power, offset in rows]
+        except ValueError:
+            continue
+    names = {row["waveform"] for table in tables.values() for row in table if row["waveform"]}
+    for name in names:
+        try:
+            if name.startswith("$") and name[1:] in raw:
+                samples = np.asarray(numeric_values(raw[name[1:]], float, 1_000_000)).reshape(-1, 2)
+            elif name == Path(name).name and (path := next((directory / name for directory in libraries
+                                                            if (directory / name).is_file()), None)):
+                text = path.read_text(errors="replace")
+                entries = re.search(r"^##XYPOINTS[^\n]*\n(.*?)(?=^##|\Z)", text, re.M | re.S)
+                if entries is None:
+                    continue
+                samples = np.loadtxt(entries[1].splitlines(), delimiter=",", comments="$$", ndmin=2)
+            else:
+                continue
+        except (OSError, ValueError):
+            continue
+        waveforms[name] = samples
+    add_program_waveforms(structure, tables, waveforms)

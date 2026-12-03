@@ -1,0 +1,48 @@
+import pytest
+
+from simview_app.interaction import InteractionMixin
+from simview_app.ppg_execution import ProgramExecutionView
+from utils.simUtilsBrkr import read_pulse_program_structure
+
+
+def test_precompiled_diffusion_source_uses_available_method_parameters(tmp_path):
+    (tmp_path / "pulseprogram.precomp").write_text(
+        '# 10 "DwiHead.mod"\n'
+        'define delay DwD2 = {$PVM_DwD2}\n'
+        'define list<grad_vector> DwSPD1 = {$PVM_DwSpDir}\n'
+        'define list<delay> EpiVd = {$PVM_EpiVdList}\n'
+        '# 11 "DtiEpi.ppg"\n'
+        'direction, DwD2 grad_ramp<magnet_coord>{100*DwSPD1[]}\n'
+        'EpiVd EpiVd.inc\n0u DwSPD1.inc\nlo to direction times 2\n'
+    )
+    (tmp_path / "method").write_text(
+        "##$PVM_DwD2=0.005\n##$PVM_DwSpDir=( 2, 3 )\n0.1 0.2 0.3 -0.5 0.06 -0.25\n"
+        "##$PVM_EpiVdList=( 2 )\n0.001 0.002\n"
+    )
+    view = InteractionMixin()
+    view.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "DtiEpi.ppg")
+    gradient, delay, _, _ = view.build_full_ppg_schematic_events()
+    assert gradient["duration"] == pytest.approx(0.005)
+    assert gradient["phase_encode_indices"] == [0, 1]
+    assert delay["duration"] == pytest.approx(0.001)
+    assert [view.resolve_ppg_gradient_component("100*DwSPD1[]", axis, 1)
+            for axis in range(3)] == pytest.approx([-50., 6., -25.])
+
+
+def test_idle_live_dti_snapshot_runs_acquisition_path(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "pulseprogram.precomp").write_text(
+        'if (UnusedModule == On)\n{\ndefine delay OptionalDelay = {$ModuleDelay}\n}\n'
+        'start, 1m\nmbBlip19, 0u\n0u mbBlipFactor.inc\nlo to mbBlip19 times PVM_MbEpiSegShift\n'
+        'lo to start times Repetitions\nif (ACQ_scan_type != Scan_Experiment)\n{\ngoto start\n}\n'
+    )
+    (tmp_path / "acqp").write_text("##$ACQ_scan_type=No_Experiment\n")
+    (tmp_path / "method").write_text("##$PVM_MbEncNBands=1\n##$Repetitions=2\n")
+    view = Preview()
+    view.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "DtiEpi.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    events = view.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events if event["duration"]] == [0.001, 0.001]
+    assert view.execution_status.startswith("Preview runs")
