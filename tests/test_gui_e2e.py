@@ -1340,6 +1340,30 @@ def test_ppg_rf_shape_offset_is_drawn_once_when_reusing_events(qapp: QtWidgets.Q
     plot.close()
 
 
+def test_full_ppg_reports_separate_amplitudes_and_phases_for_parallel_transmit(qapp: QtWidgets.QApplication) -> None:
+    from simview_app.schematic_cursor import waveform_values_at
+
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.pulseProgramStructure = {
+        "records": [{"source": "demo.ppg", "line": 1, "text": "(p0:sp12 ph1):f1"}],
+        "parameters": {"p0": .002},
+        "rf_shapes": {("sp12", 0): [{
+            "duration": .002, "amplitude": np.array([.50, 1.0]), "phase": np.array([10., 20.]),
+            "transmit_weights": [[1, 100., 0.], [3, 60., 80.]],
+        }]},
+        "rf_phase_lists": {("ph1", 0): np.array([90.])},
+    }
+    plot = pg.PlotWidget()
+    gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+    _, amplitude, _ = waveform_values_at(plot, .0005, plot.cursor_lanes["RF"] + .4)
+    _, phase, _ = waveform_values_at(plot, .0005, plot.cursor_lanes["RF phase"] + .4)
+    assert amplitude == {"SGU 1 amplitude": "50%", "SGU 3 amplitude": "30%"}
+    assert phase == {"SGU 1 phase": "100°", "SGU 3 phase": "180°"}
+    plot.close()
+
+
 def test_full_ppg_matches_recorded_rf_by_compiler_line_without_registry(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.rfPulseCalibrations = []

@@ -2161,8 +2161,10 @@ class InteractionMixin:
         nco = event.get("rf_channel")
         phase = None
         compiled = event["compiled_rf"]
+        weights = None
         if compiled is not None:
             nco, shape = compiled
+            weights = shape.get("transmit_weights")
             amplitude = shape["amplitude"]
             if shape["phase"] is not None:
                 phase = np.r_[shape["phase"], shape["phase"][-1]]
@@ -2193,18 +2195,26 @@ class InteractionMixin:
         placeholder = origin.startswith("Placeholder")
         color = _PPG_PLACEHOLDER_COLOR if placeholder else _RF_COLOR
         x = left + fraction * (right - left)
+        transmitters = ((None, 100., 0.),) if weights is None else weights or ((None, 0., 0.),)
+        transmitter_colors = {
+            unit: color if index == 0 else pg.intColor(index, hues=max(6, len(transmitters)), sat=200)
+            for index, (unit, _, _) in enumerate(transmitters)
+        }
         if rf_lane is not None:
-            envelope = plot.plot(
-                x, rf_lane + 0.68 * amplitude,
-                pen=placeholder_pen if placeholder else pg.mkPen(color, width=1.6),
-                stepMode=None if placeholder else "right",
-            )
-            samples = ("Unresolved" if placeholder else amplitude if origin == "Recorded RF envelope"
-                       else amplitude * 100)
-            cursor_samples(envelope, "RF amplitude", x, samples,
-                           "" if origin == "Recorded RF envelope" else "%", channel="RF")
             rf_tooltip = self.ppg_rf_tooltip(event, caption, origin)
-            envelope.setToolTip(rf_tooltip)
+            for unit, scaling, _ in transmitters:
+                magnitude = amplitude if scaling == 100. else amplitude * (scaling / 100.)
+                envelope = plot.plot(
+                    x, rf_lane + 0.68 * magnitude,
+                    pen=placeholder_pen if placeholder else pg.mkPen(transmitter_colors[unit], width=1.6),
+                    stepMode=None if placeholder else "right",
+                )
+                samples = ("Unresolved" if placeholder else magnitude if origin == "Recorded RF envelope"
+                           else magnitude * 100)
+                label = "RF amplitude" if unit is None else f"SGU {unit} amplitude"
+                cursor_samples(envelope, label, x, samples,
+                               "" if origin == "Recorded RF envelope" else "%", channel="RF")
+                envelope.setToolTip(rf_tooltip)
             self.add_schematic_hover_region(plot, left, right, rf_lane - 0.08, rf_lane + 0.82, rf_tooltip, channel="RF")
         if phase_lane is None:
             return color
@@ -2241,26 +2251,33 @@ class InteractionMixin:
                 phase_placeholder = True
                 phase_description = f"First phase-cycle entry only. Shape phase unavailable.\n{phase_name} · {offset:g}°"
 
-        if phase is not None:
-            self.render_schematic_rf_phase(
-                plot, phase_x, phase, phase_amplitude, f"RF phase · {caption}\n{phase_description}",
-                placeholder_pen if phase_placeholder else pg.mkPen(_RF_PHASE_COLOR, width=1.5),
-                lane=phase_lane,
-            )
+        if phase is not None and (weights is None or weights or use_recorded_phase):
+            if weights and not use_recorded_phase:
+                phase_description += "\nIncludes programmed synthesizer phase offsets."
+            tooltip = f"RF phase · {caption}\n{phase_description}"
+            phase_transmitters = ((None, 100., 0.),) if use_recorded_phase else transmitters
+            for unit, _, degrees in phase_transmitters:
+                label = "RF phase" if unit is None else f"SGU {unit} phase"
+                phase_color = _RF_PHASE_COLOR if unit is None else transmitter_colors[unit]
+                self.render_schematic_rf_phase(
+                    plot, phase_x, phase if degrees == 0. else np.mod(phase + degrees, 360.), phase_amplitude,
+                    tooltip, placeholder_pen if phase_placeholder else pg.mkPen(phase_color, width=1.5),
+                    lane=phase_lane, sample_name=label,
+                )
             self.add_schematic_hover_region(
                 plot, left, right, phase_lane - 0.08, phase_lane + _RF_PHASE_HEIGHT,
-                f"RF phase · {caption}\n{phase_description}", channel="RF phase",
+                tooltip, channel="RF phase",
             )
         return color
 
     @staticmethod
     def render_schematic_rf_phase(
         plot: pg.PlotWidget, x: np.ndarray, phase: np.ndarray, amplitude: np.ndarray, tooltip: str, pen: QtGui.QPen,
-        *, lane: float = _RF_PHASE_LANE,
+        *, lane: float = _RF_PHASE_LANE, sample_name: str = "RF phase",
     ) -> None:
         y = np.where(np.abs(amplitude) > 1e-12, lane + _RF_PHASE_HEIGHT * phase / 360.0, np.nan)
         trace = plot.plot(x, y, pen=pen, stepMode="right", connect="finite")
-        cursor_samples(trace, "RF phase", x, np.where(np.abs(amplitude) > 1e-12, phase, np.nan), "°")
+        cursor_samples(trace, sample_name, x, np.where(np.abs(amplitude) > 1e-12, phase, np.nan), "°", channel="RF phase")
         trace.setToolTip(tooltip)
 
     def render_recorded_ppg_gradient(

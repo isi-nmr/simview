@@ -17,6 +17,7 @@ LIST_REFERENCE = re.compile(
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
+SAVED_PARALLEL_WEIGHTS = re.compile(r"\s*[^,()]+,\s*1\s*,([^,]+),([^,]+)\)\s*")
 NUMERIC_LIST_CONSTANTS = re.compile(
     r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape|loopcounter)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
 )
@@ -282,6 +283,7 @@ def add_program_waveforms(structure, tables, waveforms, *, regenerated=()):
         return {
             "amplitude": amplitude, "phase": phase, "duration": 0.0, "source_waveform": name,
             "offset_hz": row.get("offset_hz"), "power_watts": row.get("power_watts"),
+            "transmit_weights": row.get("transmit_weights"),
             "schedule_size": count, "regenerated": name in regenerated, **position,
         }
 
@@ -310,14 +312,28 @@ def add_saved_program_waveforms(structure, raw, libraries, regenerated_waveforms
             table_names.add(match[2])
     for name in sorted(table_names):
         value = raw.get(name, "")
-        rows = SAVED_SHAPE_ROW.findall(value)
+        rows = list(SAVED_SHAPE_ROW.finditer(value))
         if not (header := ARRAY_HEADER.match(value)) or header[1].strip() != str(len(rows)):
             continue
         try:
-            tables[name] = [{"waveform": filename, "power_watts": float(power), "offset_hz": float(offset)}
-                            for filename, power, offset in rows]
+            table = [{"waveform": row[1], "power_watts": float(row[2]), "offset_hz": float(row[3])}
+                     for row in rows]
         except ValueError:
             continue
+        tables[name] = table
+        for index, row in enumerate(rows):
+            end = rows[index + 1].start() if index + 1 < len(rows) else len(value)
+            if not (weights := SAVED_PARALLEL_WEIGHTS.fullmatch(value[row.end():end])):
+                continue
+            try:
+                amplitude, phase = (numeric_values(field, float, 24) for field in weights.groups())
+            except ValueError:
+                continue
+            if len(amplitude) == len(phase) == 24:
+                table[index]["transmit_weights"] = [
+                    (sgu, scaling, degrees) for sgu, (scaling, degrees) in enumerate(zip(amplitude, phase), 1)
+                    if scaling > 0 and math.isfinite(scaling) and math.isfinite(degrees)
+                ]
     names = {row["waveform"] for table in tables.values() for row in table if row["waveform"]}
     for name in names:
         try:
