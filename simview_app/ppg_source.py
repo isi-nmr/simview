@@ -265,7 +265,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     return structure
 
 
-def add_program_waveforms(structure, tables, waveforms):
+def add_program_waveforms(structure, tables, waveforms, *, regenerated=()):
     """Bind the simulated RF events to the shape rows selected by the method."""
     import numpy as np
 
@@ -287,12 +287,12 @@ def add_program_waveforms(structure, tables, waveforms):
             shapes[register, 0] = [{
                 "amplitude": amplitude, "phase": phase, "duration": 0.0, "source_waveform": name,
                 "offset_hz": row.get("offset_hz"), "power_watts": row.get("power_watts"),
-                "schedule_size": count,
+                "schedule_size": count, "regenerated": name in regenerated,
             }]
     structure["rf_shapes"] = shapes
 
 
-def add_saved_program_waveforms(structure, raw, libraries):
+def add_saved_program_waveforms(structure, raw, libraries, regenerated_waveforms=None):
     """Recover RF samples available alongside the saved sequence parameters."""
     import numpy as np
 
@@ -328,4 +328,8 @@ def add_saved_program_waveforms(structure, raw, libraries):
         except (OSError, ValueError):
             continue
         waveforms[name] = samples
-    add_program_waveforms(structure, tables, waveforms)
+    # Match the saved shape table by name. Its recorded power and offset stay in use.
+    regenerated_waveforms = regenerated_waveforms or {}
+    regenerated = names.intersection(regenerated_waveforms).difference(waveforms)
+    waveforms.update((name, regenerated_waveforms[name]) for name in regenerated)
+    add_program_waveforms(structure, tables, waveforms, regenerated=regenerated)

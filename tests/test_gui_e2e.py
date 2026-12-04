@@ -1275,7 +1275,8 @@ def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> N
     assert resolved.opts["pen"].style() == QtCore.Qt.PenStyle.SolidLine
 
 
-def test_full_ppg_uses_compiled_rf_envelope_and_phase_cycle(qapp: QtWidgets.QApplication) -> None:
+@pytest.mark.parametrize("regenerated", [False, True])
+def test_full_ppg_uses_compiled_rf_envelope_and_phase_cycle(qapp: QtWidgets.QApplication, regenerated: bool) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []
     gui.rfPulseCalibrations = []
@@ -1284,13 +1285,15 @@ def test_full_ppg_uses_compiled_rf_envelope_and_phase_cycle(qapp: QtWidgets.QApp
         "parameters": {"p0": 0.002},
         "rf_shapes": {("sp12", 1): [{
             "duration": 0.002, "amplitude": np.array([0.25, 1.0]), "phase": np.array([180., 270.]),
+            "regenerated": regenerated,
         }]},
         "rf_phase_lists": {("ph1", 1): np.array([90., 180.])},
     }
     plot = pg.PlotWidget()
     gui.render_full_ppg_schematic(plot)
 
-    envelope = next(curve for curve in plot.listDataItems() if "Compiled RF envelope" in curve.toolTip())
+    provenance = "Regenerated" if regenerated else "Compiled"
+    envelope = next(curve for curve in plot.listDataItems() if f"{provenance} RF envelope" in curve.toolTip())
     phase = next(curve for curve in plot.listDataItems() if curve.toolTip().startswith("RF phase"))
     assert envelope.opts["pen"].style() == QtCore.Qt.PenStyle.SolidLine
     assert envelope.opts["stepMode"] == phase.opts["stepMode"] == "right"

@@ -2151,7 +2151,8 @@ class InteractionMixin:
                 phase = np.r_[shape["phase"], shape["phase"][-1]]
             fraction = np.linspace(0, 1, amplitude.size + 1)
             amplitude = np.r_[amplitude, amplitude[-1]]
-            origin = f"Compiled RF envelope · {event['rf_shape']} · NCO {nco}"
+            provenance = "Regenerated" if shape.get("regenerated") else "Compiled"
+            origin = f"{provenance} RF envelope · {event['rf_shape']} · NCO {nco}"
             if shape.get("schedule_size", 0) > 1:
                 origin += f"\nFirst of {shape['schedule_size']} compiled RF shapes"
                 if "power_range_watts" in shape:
