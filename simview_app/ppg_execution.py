@@ -9,73 +9,83 @@ from .ppg_loops import ALIAS, COUNTED, collect_ppg_loops, integer_value
 
 COUNTER_TEST = r'if\s+"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)"'
 COUNTER_JUMP = re.compile(COUNTER_TEST + r"\s+goto\s+(\w+)", re.I)
-COUNTER_BLOCK = re.compile(COUNTER_TEST + r"\s*(\{)?", re.I)
+COUNTER_BLOCK = re.compile(COUNTER_TEST, re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+)\s*=\s*(.+)"')
-BRANCH_BODY_END = re.compile(r'(?:[{}"]|\w+\s*,|(?:if|else|loop|lo|goto|exit|define)\b)', re.I)
 COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
                "==": operator.eq, "!=": operator.ne}
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 MAX_INSTRUCTIONS = 4000
+POINTER_ONLY = re.compile(r"(?:\w+\s*,\s*)?(?:0u\s*)?(?:\w+\.(?:inc|dec|res|store|restore)\s*)*", re.I)
 
 
 def fold_counter_blocks(records):
-    """Translate simple guarded blocks into conditional jumps."""
-    codes = [record["text"].partition(";")[0].strip() for record in records]
+    """Translate runtime if/else blocks into conditional jumps."""
+    normalized = []
+    for record in records:
+        code = record["text"].partition(";")[0].strip()
+        combined = re.fullmatch(r"(\})\s*(else)\s*(\{)?", code, re.I)
+        opening = re.fullmatch(r'(if\s*(?:\(.*\)|"[^"]+")|else|loop\s+\w+)\s*(\{)', code, re.I)
+        if match := combined or opening:
+            normalized.extend({**record, "text": part} for part in match.groups() if part)
+        else:
+            normalized.append(record)
+    codes = [record["text"].partition(";")[0].strip() for record in normalized]
     statements = [index for index, code in enumerate(codes) if code]
+    positions = {index: position for position, index in enumerate(statements)}
+    blocks = {}
+    braces = []
+    for index in statements:
+        if codes[index] == "{":
+            braces.append(index)
+        elif codes[index] == "}" and braces:
+            blocks[braces.pop()] = index
+
     changes = {}
     for position, index in enumerate(statements):
         guard = COUNTER_BLOCK.fullmatch(codes[index])
         if not guard:
             continue
         following = position + 1
-        if guard[4] is None:
-            if following >= len(statements) or codes[statements[following]] != "{":
-                continue
-            following += 1
-        opening = index if guard[4] is not None else statements[following - 1]
-        while following < len(statements) and not BRANCH_BODY_END.match(codes[statements[following]]):
-            following += 1
-        if following >= len(statements):
+        opening = statements[following] if following < len(statements) else None
+        if opening not in blocks:
             continue
-        end = statements[following]
-        target = re.fullmatch(r"goto\s+(\w+)", codes[end], re.I)
-        closing_position = following + bool(target)
-        if closing_position >= len(statements):
-            continue
-        closing = statements[closing_position]
-        if codes[closing] != "}" or (closing_position + 1 < len(statements)
-                                    and re.match(r"else\b", codes[statements[closing_position + 1]], re.I)):
-            continue
-        name, comparison, value, _ = guard.groups()
-        comparison = "".join(comparison.split())
-        body = records[opening + 1:end]
-        if target:
-            branch = {**records[index], "text": f'if "{name} {comparison} {value}" goto {target[1]}',
-                      "jump_prefix": body}
-            changes[index] = closing, [branch]
+        closing = blocks[opening]
+        following = positions[closing] + 1
+        alternate = statements[following] if following < len(statements) else None
+        alternate_open = (statements[following + 1] if alternate is not None and codes[alternate].lower() == "else"
+                          and following + 1 < len(statements) else None)
+        alternative = blocks.get(alternate_open)
+        name, comparison, value = guard.groups()
+        inverse = INVERSE_COMPARISON["".join(comparison.split())]
+        past_then = f"__simview_after_guard_{index}"
+        branch = {**normalized[index], "text": f'if "{name} {inverse} {value}" goto {past_then}'}
+        changes[index] = opening, [branch]
+        label = {**normalized[closing], "text": f"{past_then},"}
+        if alternative is None:
+            changes[closing] = closing, [label]
         else:
-            label = f"__mrlibs_after_guard_{index}"
-            branch = {**records[index], "text": f'if "{name} {INVERSE_COMPARISON[comparison]} {value}" goto {label}'}
-            changes[index] = closing, [branch, *body, {**records[closing], "text": f"{label},"}]
+            past_else = f"__simview_after_else_{index}"
+            changes[closing] = alternate_open, [{**normalized[closing], "text": f"goto {past_else}"}, label]
+            changes[alternative] = alternative, [{**normalized[alternative], "text": f"{past_else},"}]
     if not changes:
         return records
     result = []
     index = 0
-    while index < len(records):
+    while index < len(normalized):
         if index in changes:
             index, block = changes[index]
             result.extend(block)
         else:
-            result.append(records[index])
+            result.append(normalized[index])
         index += 1
     return result
 
 
-def execute_records(records, structure):
+def execute_records(records, structure, *, observe=None, instruction_limit=MAX_INSTRUCTIONS):
     """Return the preview trace and whether it reached the instruction limit."""
     codes = [record["text"].partition(";")[0].strip() for record in records]
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
-    parameters = structure["parameters"]
+    parameters = {**structure["parameters"], **structure.get("loop_values", {})}
     loops = collect_ppg_loops(records, structure, aliases)
     first_labels = {}
     for index, code in enumerate(codes):
@@ -83,6 +93,7 @@ def execute_records(records, structure):
             first_labels.setdefault(label[1], index)
     labels = {}
     branches = {}
+    pointer_loop_starts = {}
     block_starts = {}
     jumps = {}
     structured = {loop["source_record_index"] for index, loop in loops.items()
@@ -103,12 +114,20 @@ def execute_records(records, structure):
                 # The single-band method leaves this zero-time blip-list shift unset.
                 continue
             branches[index] = start, expression, delay
+            if not delay and all(POINTER_ONLY.fullmatch(item) for item in codes[start:index]):
+                pointer_loop_starts[start] = index, expression
         elif match := COUNTER_JUMP.fullmatch(code):
             counter, comparison, value, target = match.groups()
             destination = labels.get(target, first_labels.get(target))
             if destination is None:
                 raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
             jumps[index] = counter, COMPARISONS["".join(comparison.split())], value, destination
+        elif match := re.fullmatch(r"goto\s+(\w+)", code, re.I):
+            target = match[1]
+            destination = labels.get(target, first_labels.get(target))
+            if destination is None:
+                raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
+            jumps[index] = None, None, None, destination
         elif index in loops:
             loop = loops[index]
             start = loop["start_record_index"]
@@ -128,12 +147,14 @@ def execute_records(records, structure):
 
     if not branches and not jumps:
         return records, False
-    tracked = set(aliases) | {name for left, _, right, _ in jumps.values() for name in (left, right)}
+    tracked = set(aliases) | {name for left, _, right, _ in jumps.values() for name in (left, right) if name}
     assignments = {index: match.groups() for index, code in enumerate(codes)
                    if (match := ASSIGNMENT.fullmatch(code)) and
                    (match[1] in tracked or re.fullmatch(r"l\d+", match[1], re.I))}
     expanded = []
     remaining = {}
+    totals = {}
+    pending_totals = {}
     runtime = {}
 
     def value(expression, record):
@@ -142,17 +163,34 @@ def execute_records(records, structure):
             raise ValueError(f"Unresolved counter {expression} at {record['source']}:{record['line']}")
         return number
 
+    def counted_state(end):
+        if end in totals:
+            count = totals[end]
+            return count - 1 - remaining[end], count
+        if end not in pending_totals:
+            expression = loops[end]["count_token"]
+            resolved = integer_value(expression, parameters, aliases, runtime)
+            pending_totals[end] = resolved if resolved is not None else loops[end]["count"]
+        return 0, pending_totals[end]
+
     index = 0
-    for _ in range(MAX_INSTRUCTIONS):
+    for _ in range(instruction_limit):
         if index == len(records):
             return expanded, False
         record = records[index]
+        if index in pointer_loop_starts:
+            end, expression = pointer_loop_starts[index]
+            if end not in remaining and integer_value(expression, parameters, aliases, runtime) == 0:
+                index = end + 1
+                continue
         if index in block_starts:
             start, end, expression = block_starts[index]
             count = value(expression, record)
             if count < 0:
                 raise ValueError(f"Negative loop count {expression} at {record['source']}:{record['line']}")
-            remaining[end] = count - 1
+            if count:
+                totals[end] = count
+                remaining[end] = count - 1
             index = start if count else end + 1
             continue
         if index in assignments:
@@ -160,32 +198,46 @@ def execute_records(records, structure):
             runtime[name] = value(expression, record)
         elif index in jumps:
             counter, compare, right, destination = jumps[index]
-            if compare(value(counter, record), value(right, record)):
-                expanded.extend(record.get("jump_prefix", ()))
-                if len(expanded) >= MAX_INSTRUCTIONS:
-                    break
+            if compare is None or compare(value(counter, record), value(right, record)):
+                for end in tuple(remaining):
+                    start = branches[end][0]
+                    if not start <= destination <= end:
+                        del remaining[end], totals[end]
+                for end in tuple(pending_totals):
+                    start = loops[end]["start_record_index"]
+                    if not start <= destination <= end:
+                        del pending_totals[end]
                 index = destination
                 continue
         elif index in branches:
             start, expression, delay = branches[index]
-            if delay:
-                expanded.append({**record, "text": delay})
             if index not in remaining:
                 count = value(expression, record) if expression is not None else 0
                 if count <= 0:
                     raise ValueError(f"Unresolved loop entry at {record['source']}:{record['line']}")
+                totals[index] = count
                 remaining[index] = count - 1
+                pending_totals.pop(index, None)
+            if observe:
+                if not observe(index, counted_state, delay):
+                    return expanded, True
+            elif delay:
+                expanded.append({**record, "text": delay})
             if remaining[index]:
                 remaining[index] -= 1
                 index = start
                 continue
-            del remaining[index]
+            del remaining[index], totals[index]
         else:
-            expanded.append(record)
+            if observe:
+                if not observe(index, counted_state):
+                    return expanded, True
+            else:
+                expanded.append(record)
             if codes[index].casefold() == "exit":
                 return expanded, False
         index += 1
-    if not expanded:
+    if not observe and not expanded:
         raise ValueError(f"No timed records reached in {MAX_INSTRUCTIONS:,} instructions")
     return expanded, index != len(records)
 
@@ -199,12 +251,13 @@ class ProgramExecutionView:
         if live and parameters.get("ACQ_scan_type") == "No_Experiment":
             # An idle editor has an assembled scan but no active acquisition.
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}
-        if live and not getattr(self, "expand_ppg_loops", True):
-            self.execution_status = "Time measurements cover displayed iterations. Right-click a loop label to expand it."
-            return super().select_active_ppg_records(records, parameters, compiled_lines)
+        collapsed = live and not getattr(self, "expand_ppg_loops", True)
         planned = fold_counter_blocks(records) if live else records
         selected = super().select_active_ppg_records(planned, parameters, compiled_lines)
         if not live:
+            return selected
+        if collapsed:
+            self.execution_status = "Time measurements cover displayed iterations. Right-click a loop label to expand it."
             return selected
         try:
             if self.unresolved_condition is not None:

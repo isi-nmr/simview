@@ -706,16 +706,26 @@ class InteractionMixin:
         loops = collect_ppg_loops(active_records, structure, loop_aliases)
         if structure.get("execute_counted_loops") and not getattr(self, "expand_ppg_loops", True):
             expanded = getattr(self, "ppg_expanded_loops", {})
-            active_records, loops, rejected = select_loop_records(
-                active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
-                expanded,
-            )
-            for key in rejected:
-                expanded.pop(key, None)
-            if rejected:
-                self.execution_status = (
-                    f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
+            try:
+                active_records, loops, rejected, truncated = select_loop_records(
+                    active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
+                    expanded, follow_jumps=getattr(self, "unresolved_condition", None) is None,
                 )
+            except ValueError as error:
+                self.execution_status = f"Schematic preview. {error}."
+                active_records, loops, _, _ = select_loop_records(
+                    active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
+                    {}, follow_jumps=False,
+                )
+            else:
+                for key in rejected:
+                    expanded.pop(key, None)
+                if truncated:
+                    self.execution_status = "Showing the start of the sequence. Conditional preview reached its execution limit."
+                elif rejected:
+                    self.execution_status = (
+                        f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
+                    )
         frequency_offsets = ppg_frequency_offsets(
             active_records, loops, structure.get("frequency_lists_hz", {}), structure, loop_aliases,
         )

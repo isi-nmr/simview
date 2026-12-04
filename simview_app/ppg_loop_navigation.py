@@ -4,9 +4,11 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import re
 
-from .ppg_execution import MAX_INSTRUCTIONS
+from .ppg_execution import COUNTER_JUMP, MAX_INSTRUCTIONS, execute_records
 from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count
 from .ppg_phases import phase_pointer_changes
+
+MAX_CONDITIONAL_STEPS = 250_000
 
 
 @dataclass
@@ -67,8 +69,7 @@ def pointer_updates(code, names, registers, structure, aliases):
     return updates
 
 
-def select_loop_records(records, loops, structure, aliases, selections, expanded_loops):
-    codes = [record["text"].partition(";")[0] for record in records]
+def navigable_loops(records, loops, structure):
     starts = defaultdict(list)
     occurrences = Counter()
     for end, loop in sorted(loops.items(), reverse=True):
@@ -76,7 +77,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         if start is None or not isinstance(count, int) or count < 1:
             continue
         # A conditional backward jump need not run the same body each time.
-        if loop["source_record_index"] == end and not re.search(r"\blo\s+to\b", codes[end], re.I):
+        if loop["source_record_index"] == end and not re.search(r"\blo\s+to\b", records[end]["text"], re.I):
             continue
         opener = records[loop["source_record_index"]]
         identity = (structure.get("source"), opener.get("source_path", opener.get("source")), opener["line"],
@@ -84,8 +85,14 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         key = (*identity, occurrences[identity])
         occurrences[identity] += 1
         starts[start].append((end, loop, key))
+    return starts
+
+
+def select_loop_records(records, loops, structure, aliases, selections, expanded_loops, *, follow_jumps=True):
+    codes = [record["text"].partition(";")[0] for record in records]
+    starts = navigable_loops(records, loops, structure)
     if not starts:
-        return records, loops, ()
+        return records, loops, (), False
 
     root = Loop(len(records), 1, 0)
     active = [root]
@@ -155,6 +162,22 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         if text is not None:
             result[-1]["text"] = text
 
+    labels = {match[1]: index for index, code in enumerate(codes)
+              if (match := re.match(r"\s*(\w+)\s*,", code))}
+    if follow_jumps and any((jump := COUNTER_JUMP.fullmatch(code.strip())) and labels.get(jump[4], -1) > index
+                            for index, code in enumerate(codes)):
+        expanded = dict.fromkeys(expanded_loops)
+        rejected = []
+        while True:
+            truncated = select_executed_loop_records(records, structure, starts, selections, expanded,
+                changes, append_record, result, displayed_loops)
+            if not truncated or not expanded:
+                return result, displayed_loops, rejected, truncated
+            key, _ = expanded.popitem()
+            rejected.append(key)
+            result.clear()
+            displayed_loops.clear()
+
     def record_loop(index, start=None, *, unfolded=False):
         loop = loops[index]
         displayed_loops[locations[index]] = {
@@ -187,4 +210,58 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
 
     summarize(root)
     display(root, {})
-    return result, displayed_loops, rejected
+    return result, displayed_loops, rejected, False
+
+
+def select_executed_loop_records(records, structure, starts, selections, expanded, changes, append_record,
+                                 output, displayed_loops):
+    # A conditional can skip timed records and list operations, so observe the
+    # actual execution path while retaining only the requested iterations.
+    enclosing = [[] for _ in records]
+    by_end = {}
+    for start, loops in starts.items():
+        for end, loop, key in loops:
+            by_end[end] = loop, key
+            entry = end, selections.get(key, 0), key in expanded
+            for index in range(start, end + 1):
+                enclosing[index].append(entry)
+
+    state = {}
+    openings = {}
+
+    def observe(index, counted_state, delay=None):
+        if len(output) >= MAX_INSTRUCTIONS:
+            return False
+        visible = True
+        for end, selected, unfolded in enclosing[index]:
+            if not unfolded:
+                iteration, count = counted_state(end)
+                if count is not None and iteration != min(selected, count - 1):
+                    visible = False
+                    break
+        if visible:
+            for end, _, _ in enclosing[index]:
+                openings.setdefault(end, len(output))
+            if index in by_end:
+                loop, key = by_end[index]
+                iteration, count = counted_state(index)
+                unfolded = key in expanded
+                if not unfolded or iteration + 1 == count:
+                    position = len(output)
+                    append_record(index, state, text=records[loop["source_record_index"]]["text"])
+                    displayed_loops[position] = {
+                        **loop, "source_record_index": position, "start_record_index": openings.pop(index),
+                        "count": count, "iteration": iteration, "unfolded": unfolded,
+                    }
+                    if count > 1:
+                        displayed_loops[position]["selection_key"] = key
+                elif delay:
+                    append_record(index, state, text=delay)
+            else:
+                append_record(index, state, text=delay)
+        if changes[index]:
+            state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})
+        return True
+
+    _, truncated = execute_records(records, structure, observe=observe, instruction_limit=MAX_CONDITIONAL_STEPS)
+    return truncated

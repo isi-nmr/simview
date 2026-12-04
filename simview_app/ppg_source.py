@@ -17,7 +17,9 @@ LIST_REFERENCE = re.compile(
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
-GRADIENT_CONSTANTS = re.compile(r"define\s+list\s*<\s*grad_(?:scalar|shape)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
+GRADIENT_CONSTANTS = re.compile(
+    r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
+)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
@@ -191,10 +193,11 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                         parameters.pop(update[1], None)
                     delay_updates.add(location)
             if constants := GRADIENT_CONSTANTS.fullmatch(code):
+                kind, name, values = constants.groups()
                 try:
-                    parameters[constants[1]] = numeric_values(constants[2].replace(",", " "), float, 1_000_000)
-                    if "grad_scalar" in code.casefold():
-                        gradient_scalars.add(constants[1])
+                    parameters[name] = numeric_values(values.replace(",", " "), float, 1_000_000)
+                    if kind.casefold() != "grad_shape":
+                        gradient_scalars.add(name)
                 except ValueError:
                     pass
             continue

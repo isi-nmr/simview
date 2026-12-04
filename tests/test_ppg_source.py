@@ -7,6 +7,59 @@ from simview_app.ppg_source import evaluate_program, program_records
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
+def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        'define loopcounter NProjPerInv = {$ProjectionsPerInversion}\n'
+        'define list<gradient> IrGradient = {0, 1}\n'
+        '"l5 = 0"\n"l20 = 2"\n'
+        'rewind,\n0u IrGradient.dec\nlo to rewind times 0\n'
+        'projection, 1u\nif "l5 > 0" goto skipFair\n'
+        'if "l20 == 1" {\n5000m\n0u IrGradient.inc\n"l20 = l20-1"\n'
+        '} else {\nif "l20 > 1"\n{\n"l20 = l20-1"\n}\n}\n'
+        '10u grad_ramp{IrGradient,0,0}\n'
+        '"l5 = NProjPerInv"\nskipFair, 20u\n"l5 = l5 - 1"\n'
+        'lo to projection times 5\n'
+    )
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "radial_CS.ppg"),
+                                                  {"ProjectionsPerInversion": "2"}, "radial_CS.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = False
+
+    def timed(events):
+        return [round(event["duration"] * 1e6) for event in events if event["duration"]]
+
+    def gradients(events):
+        return [view.resolve_ppg_gradient_component(event["gradient_components"][0],
+                list_indices=event["gradient_list_indices"]) for event in events if event["kind"] == "gradient"]
+
+    events = view.build_full_ppg_schematic_events()
+    key = next(event["selection_key"] for event in events if event.get("target") == "projection")
+    expected = [[1, 10, 20], [1, 20], [1, 5_000_000, 10, 20], [1, 20], [1, 10, 20]]
+    for iteration, durations in enumerate(expected):
+        view.ppg_loop_iterations = {key: iteration}
+        assert timed(view.build_full_ppg_schematic_events()) == durations
+
+    view.ppg_expanded_loops = {key: None}
+    events = view.build_full_ppg_schematic_events()
+    assert timed(events) == sum(expected, [])
+    assert gradients(events) == [0, 1, 1]
+
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_INSTRUCTIONS", 24)
+    events = view.build_full_ppg_schematic_events()
+    assert timed(events) == expected[-1]
+    assert key not in view.ppg_expanded_loops
+    assert "Expansion would exceed" in view.execution_status
+
+    view.expand_ppg_loops = True
+    events = view.build_full_ppg_schematic_events()
+    assert timed(events) == sum(expected, [])
+    assert gradients(events) == [0, 1, 1]
+
+
 def test_programmed_gradients_use_zero_factors_and_parameter_fields(tmp_path):
     viewer = InteractionMixin()
     text = (
