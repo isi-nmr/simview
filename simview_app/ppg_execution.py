@@ -4,14 +4,15 @@ import operator
 import re
 
 from .ppg_gradients import with_gradient_list_indices
-from .ppg_loops import ALIAS, COUNTED, INDEX_ASSIGNMENT, collect_ppg_loops, integer_value
+from .ppg_loops import (
+    ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, collect_ppg_loops, counter_references, integer_value,
+)
 from .ppg_phases import phase_pointer_changes
 
 
 COUNTER_TEST = r'if\s+"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)"'
 COUNTER_JUMP = re.compile(COUNTER_TEST + r"\s+goto\s+(\w+)", re.I)
 COUNTER_BLOCK = re.compile(COUNTER_TEST, re.I)
-ASSIGNMENT = re.compile(r'"\s*(\w+)\s*=\s*(.+)"')
 COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
                "==": operator.eq, "!=": operator.ne}
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
@@ -148,10 +149,19 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
 
     if not branches and not jumps:
         return records, False
-    tracked = set(aliases) | {name for left, _, right, _ in jumps.values() for name in (left, right) if name}
     assignments = {index: match.groups() for index, code in enumerate(codes)
-                   if (match := ASSIGNMENT.fullmatch(code)) and
-                   (match[1] in tracked or re.fullmatch(r"l\d+", match[1], re.I))}
+                   if (match := ASSIGNMENT.fullmatch(code))}
+    expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
+                   *(name for left, _, right, _ in jumps.values() for name in (left, right) if name)]
+    tracked = counter_references(expressions, aliases)
+    tracked.update(name for name, _ in assignments.values() if re.fullmatch(r"l\d+", name, re.I))
+    while True:
+        dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
+        additional = dependencies - tracked
+        if not additional:
+            break
+        tracked.update(additional)
+    assignments = {index: (name, expr) for index, (name, expr) in assignments.items() if name in tracked}
     expanded = []
     remaining = {}
     totals = {}
@@ -190,8 +200,12 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
         if end not in pending_totals:
             expression = loops[end]["count_token"]
             resolved = integer_value(expression, parameters, aliases, runtime)
-            pending_totals[end] = resolved if resolved is not None else loops[end]["count"]
-        return 0, pending_totals[end]
+            if resolved is None and not loops[end]["runtime_count"]:
+                fallback = loops[end]["count"]
+                resolved = fallback if isinstance(fallback, int) else None
+            if resolved is not None:
+                pending_totals[end] = resolved
+        return 0, pending_totals.get(end)
 
     index = 0
     for _ in range(instruction_limit):

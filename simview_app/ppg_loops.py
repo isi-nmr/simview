@@ -11,11 +11,27 @@ import numpy as np
 
 COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
+ASSIGNMENT = re.compile(r'"\s*(\w+)\s*=\s*(.+)"')
+IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
 )
+
+
+def counter_references(expressions, aliases):
+    """Find the named counters read by expressions and their aliases."""
+    names = set()
+    pending = list(expressions)
+    while pending:
+        for name in IDENTIFIER.findall(pending.pop()):
+            if name in names:
+                continue
+            names.add(name)
+            if name in aliases:
+                pending.append(aliases[name])
+    return names
 
 
 def integer_value(expression, parameters, aliases, runtime):
@@ -161,6 +177,8 @@ def ppg_frequency_offsets(
 
 def collect_ppg_loops(records: list[dict], structure: dict, aliases: dict[str, str]) -> dict[int, dict]:
     codes = [str(record["text"]).partition(";")[0].strip() for record in records]
+    assigned = ({match[1] for code in codes if (match := ASSIGNMENT.fullmatch(code))}
+                if structure.get("execute_counted_loops") else set())
     labels: dict[str, list[int]] = {}
     for index, code in enumerate(codes):
         label = re.match(r"(\w+)\s*,", code)
@@ -184,6 +202,7 @@ def collect_ppg_loops(records: list[dict], structure: dict, aliases: dict[str, s
                 loops[index] = {
                     "target": token, "count_token": token, "count": resolve_loop_count(token, structure, aliases),
                     "start_record_index": opening + 1, "source_record_index": opener_index,
+                    "runtime_count": bool(assigned and counter_references((token,), aliases) & assigned),
                 }
         else:
             counted = COUNTED.search(code)
@@ -205,6 +224,7 @@ def collect_ppg_loops(records: list[dict], structure: dict, aliases: dict[str, s
                 loops[index] = {
                     "target": target, "count_token": token, "count": count,
                     "start_record_index": start, "source_record_index": index,
+                    "runtime_count": bool(counted and assigned and counter_references((token,), aliases) & assigned),
                 }
         previous = index
     return loops

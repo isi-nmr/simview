@@ -84,12 +84,13 @@ def rf_shape_list_positions(records, structure, aliases):
             positions = {name: state.get((name, "current"), 0) for name in names}
 
 
-def navigable_loops(records, loops, structure):
+def navigable_loops(records, loops, structure, *, runtime_counts):
     starts = defaultdict(list)
     occurrences = Counter()
     for end, loop in sorted(loops.items(), reverse=True):
         start, count = loop["start_record_index"], loop["count"]
-        if start is None or not isinstance(count, int) or count < 1:
+        runtime = runtime_counts and loop["runtime_count"]
+        if start is None or (not runtime and (not isinstance(count, int) or count < 1)):
             continue
         # A conditional backward jump need not run the same body each time.
         if loop["source_record_index"] == end and not re.search(r"\blo\s+to\b", records[end]["text"], re.I):
@@ -105,27 +106,9 @@ def navigable_loops(records, loops, structure):
 
 def select_loop_records(records, loops, structure, aliases, selections, expanded_loops, *, follow_jumps=True):
     codes = [record["text"].partition(";")[0] for record in records]
-    starts = navigable_loops(records, loops, structure)
+    starts = navigable_loops(records, loops, structure, runtime_counts=follow_jumps)
     if not starts:
         return records, loops, (), False
-
-    root = Loop(len(records), 1, 0)
-    active = [root]
-    for index in range(len(records)):
-        while active[-1].end < index:
-            active.pop()
-        for end, loop, key in starts[index]:
-            if end > active[-1].end:
-                # Overlapping control flow has no single nested iteration to display.
-                continue
-            count = loop["count"]
-            iteration = min(selections.get(key, 0), count - 1)
-            node = Loop(end, count, iteration, key)
-            active[-1].body.append(node)
-            active.append(node)
-            if count > 1:
-                loop.update(selection_key=key, iteration=iteration)
-        active[-1].body.append(index)
 
     gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
     phases = {name for name, _ in structure.get("rf_phase_lists", {})}
@@ -156,15 +139,6 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     expanded = dict.fromkeys(expanded_loops)
     rejected = []
 
-    def displayed_size(node):
-        # Count the closing instruction conservatively in every copy.
-        size = sum(displayed_size(item) if isinstance(item, Loop) else 1 for item in node.body)
-        return size * (node.count if node.key in expanded else 1)
-
-    while expanded and displayed_size(root) > MAX_INSTRUCTIONS:
-        key, _ = expanded.popitem()
-        rejected.append(key)
-
     result = []
     displayed_loops = {}
     locations = {}
@@ -179,11 +153,10 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
 
     labels = {match[1]: index for index, code in enumerate(codes)
               if (match := re.match(r"\s*(\w+)\s*,", code))}
-    if follow_jumps and (structure.get("variable_loop_counts") or any(
+    dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
+    if follow_jumps and (dynamic_counts or any(
             (jump := COUNTER_JUMP.fullmatch(code.strip())) and labels.get(jump[4], -1) > index
             for index, code in enumerate(codes))):
-        expanded = dict.fromkeys(expanded_loops)
-        rejected = []
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded,
                 changes, append_record, result, displayed_loops)
@@ -193,6 +166,32 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
             rejected.append(key)
             result.clear()
             displayed_loops.clear()
+
+    root = Loop(len(records), 1, 0)
+    active = [root]
+    for index in range(len(records)):
+        while active[-1].end < index:
+            active.pop()
+        for end, loop, key in starts[index]:
+            if end > active[-1].end:
+                # Overlapping control flow has no single nested iteration to display.
+                continue
+            count = loop["count"]
+            iteration = min(selections.get(key, 0), count - 1)
+            node = Loop(end, count, iteration, key)
+            active[-1].body.append(node)
+            active.append(node)
+            if count > 1:
+                loop.update(selection_key=key, iteration=iteration)
+        active[-1].body.append(index)
+
+    def displayed_size(node):
+        size = sum(displayed_size(item) if isinstance(item, Loop) else 1 for item in node.body)
+        return size * (node.count if node.key in expanded else 1)
+
+    while expanded and displayed_size(root) > MAX_INSTRUCTIONS:
+        key, _ = expanded.popitem()
+        rejected.append(key)
 
     def record_loop(index, start=None, *, unfolded=False):
         loop = loops[index]

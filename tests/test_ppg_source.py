@@ -46,6 +46,37 @@ def test_rf_shape_list_follows_the_displayed_iteration(tmp_path):
     assert selected_rf() == [first, second, None, first]
 
 
+def test_assigned_echo_count_changes_between_outer_iterations(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ('define loopcounter echo_count\n'
+            '"initial = l3 + 1"\n"echo_count = initial"\n'
+            'image, 1u\necho, 2u\nlo to echo times echo_count\n'
+            '"echo_count = l4"\nlo to image times 2\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"L": "( 5 )\n0 0 0 3 2"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+
+    def loops(events):
+        return {event["target"]: event for event in events if event["kind"] == "loop"}
+
+    first = loops(viewer.build_full_ppg_schematic_events())
+    assert first["echo"]["count"] == 4
+    inner, outer = first["echo"]["selection_key"], first["image"]["selection_key"]
+    viewer.ppg_loop_iterations = {inner: 3, outer: 1}
+    second = loops(viewer.build_full_ppg_schematic_events())
+    assert second["echo"]["count"] == 2
+    assert second["echo"]["iteration"] == 1
+    assert second["echo"]["selection_key"] == inner
+    viewer.ppg_expanded_loops = {inner: None}
+    assert sum(event["text"] == "echo, 2u" for event in viewer.build_full_ppg_schematic_events()) == 2
+    viewer.expand_ppg_loops = True
+    assert sum(event["text"] == "echo, 2u" for event in viewer.build_full_ppg_schematic_events()) == 6
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
