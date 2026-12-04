@@ -835,6 +835,23 @@ def test_full_ppg_shows_compiled_preparation_despite_saved_method_flags(
     plot.close()
 
 
+def test_full_ppg_marks_ovs_inside_the_water_suppression_module(qapp: QtWidgets.QApplication) -> None:
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    program = [";EXEC_begin WsOvsMain", "100u", ";EXEC_begin OVS", "200u grad_ramp{0,0,10}",
+               ";EXEC_end OVS", "100u", ";EXEC_end WsOvsMain"]
+    gui.pulseProgramStructure = {
+        "records": [{"source": "WsOvs.mod", "line": i, "text": text} for i, text in enumerate(program, 1)],
+        "parameters": {},
+    }
+    plot = pg.PlotWidget()
+    gui.render_full_ppg_schematic(plot)
+    labels = {item.toPlainText() for item in plot.items() if isinstance(item, pg.TextItem)}
+    assert {"Water suppression", "Outer volume suppression (OVS)"} <= labels
+    plot.close()
+
+
 @pytest.mark.parametrize("command, expression", [("grad_shape", "30"), ("grad_ramp", "PVM_SelIrSpoilAmp")])
 def test_full_ppg_uses_compiled_ramped_points_for_unresolved_gradients(
     qapp: QtWidgets.QApplication, tmp_path: Path, command: str, expression: str,

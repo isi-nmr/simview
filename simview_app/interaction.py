@@ -45,16 +45,19 @@ _PPG_LOOP_ROW_STEP = 0.60
 _PPG_MAX_GRADIENT_VARIANTS = 9
 _PPG_SECONDS_PER_UNIT = 50e-6
 _PPG_PREPARATION_LABELS = {
-    "BlBlood": "Black blood",
-    "DriftComp": "Drift compensation",
-    "Evolution": "Evolution",
-    "FatSup": "Fat suppression",
-    "FlowSat": "Inflow saturation",
-    "FovSat": "FOV saturation",
-    "SatTrans": "Saturation transfer",
-    "SliceSelIr": "Selective inversion",
-    "Tagging": "Tagging",
-    "WsOvs": "Water suppression and OVS",
+    "blblood": "Black blood",
+    "driftcomp": "Drift compensation",
+    "evolution": "Evolution",
+    "fatsup": "Fat suppression",
+    "flowsat": "Inflow saturation",
+    "fovsat": "FOV saturation",
+    "ovs": "Outer volume suppression (OVS)",
+    "sattrans": "Saturation transfer",
+    "sliceselir": "Selective inversion",
+    "tagging": "Tagging",
+    "ws": "Water suppression",
+    "wsovs": "Water suppression and OVS",
+    "wsovsmain": "Water suppression",
 }
 _RF_LANE = 5.0
 _RF_PHASE_LANE = 4.0
@@ -2065,7 +2068,7 @@ class InteractionMixin:
         top = highest_lane + max(2.5, 1.3 + _PPG_LOOP_ROW_STEP * len(loop_row_ends))
         module_spans: list[tuple[str, float, float]] = []
         for event, left, right in positioned:
-            name = _PPG_PREPARATION_LABELS.get(event.get("module"))
+            name = _PPG_PREPARATION_LABELS.get((event.get("module") or "").casefold())
             if name is None or right <= left:
                 continue
             if module_spans and module_spans[-1][0] == name and module_spans[-1][2] == left:
