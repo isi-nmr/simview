@@ -1,7 +1,7 @@
 import pytest
 
 from simview_app.interaction import InteractionMixin
-from simview_app.ppg_execution import ProgramExecutionView
+from simview_app.ppg_execution import ProgramExecutionView, execute_records
 from simview_app.ppg_gradients import ProgramGradientView
 from simview_app.ppg_source import evaluate_program, program_records
 from utils.simUtilsBrkr import read_pulse_program_structure
@@ -106,6 +106,49 @@ def test_counted_loop_reads_the_live_average_list(tmp_path, averages):
     assert sum(event["text"] == "start, 10u" for event in viewer.build_full_ppg_schematic_events()) == averages
     viewer.expand_ppg_loops = True
     assert sum(event["text"] == "start, 10u" for event in viewer.build_full_ppg_schematic_events()) == averages
+
+
+def test_loop_counter_list_changes_with_outer_iteration(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("define list<loopcounter> avList = {$AverageList}\n"
+            "rep, 1u\nsample, 2u\nlo to sample times avList\n"
+            "0u avList.inc\nlo to rep times 3\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"AverageList": "( 2 )\n2 4"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    outer = next(event["selection_key"] for event in events if event.get("target") == "rep")
+    for iteration, expected in enumerate((2, 4, 2)):
+        viewer.ppg_loop_iterations = {outer: iteration}
+        events = viewer.build_full_ppg_schematic_events()
+        inner = next(event for event in events if event.get("target") == "sample")
+        assert inner["count"] == expected
+        viewer.ppg_expanded_loops = {inner["selection_key"]: None}
+        events = viewer.build_full_ppg_schematic_events()
+        assert sum(event["text"] == "sample, 2u" for event in events) == expected
+        viewer.ppg_expanded_loops = {}
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event["text"] == "sample, 2u" for event in events) == 8
+
+
+def test_loop_counter_list_store_restore_and_reset(tmp_path):
+    text = ('define list<loopcounter> counts = {2, 3, 4}\n'
+            '"counts.idx = 2"\n0u counts.store\n'
+            'first, 1u\nlo to first times counts\n0u counts.res\n'
+            'second, 2u\nlo to second times counts\n0u counts.restore\n'
+            'third, 3u\nlo to third times counts\n0u counts.inc\n'
+            'fourth, 4u\nlo to fourth times counts\n')
+    records = program_records(text, tmp_path / "demo.ppg")
+    structure = evaluate_program(records, {}, "demo.ppg")
+    expanded, truncated = execute_records(records, structure)
+    assert not truncated
+    assert [row["text"] for row in expanded if "," in row["text"] and not row["text"].startswith("define")] == (
+        ["first, 1u"] * 4 + ["second, 2u"] * 2 + ["third, 3u"] * 4 + ["fourth, 4u"] * 2)
 
 
 def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):

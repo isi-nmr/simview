@@ -4,7 +4,8 @@ import operator
 import re
 
 from .ppg_gradients import with_gradient_list_indices
-from .ppg_loops import ALIAS, COUNTED, collect_ppg_loops, integer_value
+from .ppg_loops import ALIAS, COUNTED, INDEX_ASSIGNMENT, collect_ppg_loops, integer_value
+from .ppg_phases import phase_pointer_changes
 
 
 COUNTER_TEST = r'if\s+"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)"'
@@ -156,12 +157,31 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
     totals = {}
     pending_totals = {}
     runtime = {}
+    counter_lists = structure["loop_counter_lists"] if structure.get("variable_loop_counts") else {}
+    counter_names = {name.casefold(): name for name in counter_lists}
+    counter_positions = dict.fromkeys(counter_names, 0)
+    saved_positions = counter_positions.copy()
+    pointer_changes = {}
+    pointer_assignments = {}
+    if counter_names:
+        for index, code in enumerate(codes):
+            changes = [(name, mode) for name, mode in phase_pointer_changes(code, ()) if name in counter_names]
+            if changes:
+                pointer_changes[index] = changes
+            if (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in counter_names:
+                pointer_assignments[index] = assignment.groups()
 
     def value(expression, record):
         number = integer_value(expression, parameters, aliases, runtime)
         if number is None:
             raise ValueError(f"Unresolved counter {expression} at {record['source']}:{record['line']}")
         return number
+
+    def set_counter_position(name, position):
+        counter_positions[name] = position
+        parameter = counter_names[name]
+        entries = counter_lists[parameter]
+        runtime[parameter] = entries[position % len(entries)]
 
     def counted_state(end):
         if end in totals:
@@ -236,6 +256,22 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
                 expanded.append(record)
             if codes[index].casefold() == "exit":
                 return expanded, False
+        for name, mode in pointer_changes.get(index, ()):
+            if mode == "store":
+                saved_positions[name] = counter_positions[name]
+            elif mode == "restore":
+                set_counter_position(name, saved_positions[name])
+            elif mode == "res":
+                set_counter_position(name, 0)
+            else:
+                set_counter_position(name, counter_positions[name] + (1 if mode == "inc" else -1))
+        if index in pointer_assignments:
+            name, source, sign, operand = pointer_assignments[index]
+            if source and source.casefold() not in counter_positions:
+                raise ValueError(f"Unresolved counter list pointer {source} at {record['source']}:{record['line']}")
+            offset = value(operand, record)
+            origin = counter_positions[source.casefold()] if source else 0
+            set_counter_position(name.casefold(), origin + (-offset if sign == "-" else offset))
         index += 1
     if not observe and not expanded:
         raise ValueError(f"No timed records reached in {MAX_INSTRUCTIONS:,} instructions")

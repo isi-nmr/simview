@@ -164,8 +164,9 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
 
     labels = {match[1]: index for index, code in enumerate(codes)
               if (match := re.match(r"\s*(\w+)\s*,", code))}
-    if follow_jumps and any((jump := COUNTER_JUMP.fullmatch(code.strip())) and labels.get(jump[4], -1) > index
-                            for index, code in enumerate(codes)):
+    if follow_jumps and (structure.get("variable_loop_counts") or any(
+            (jump := COUNTER_JUMP.fullmatch(code.strip())) and labels.get(jump[4], -1) > index
+            for index, code in enumerate(codes))):
         expanded = dict.fromkeys(expanded_loops)
         rejected = []
         while True:

@@ -17,8 +17,8 @@ LIST_REFERENCE = re.compile(
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
-GRADIENT_CONSTANTS = re.compile(
-    r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
+NUMERIC_LIST_CONSTANTS = re.compile(
+    r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape|loopcounter)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
 )
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
@@ -163,6 +163,14 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
         parameters["de"] = pre_scan_delay_us * 1e-6
     delays, delay_lists, frequencies = {}, {}, {}
+    counter_lists = {}
+
+    def bind_counter_list(name, values):
+        if not values or not all(math.isfinite(value) and value == int(value) for value in values):
+            return
+        parameters[name] = values[0]
+        counter_lists[name] = tuple(map(int, values))
+
     gradient_vectors = set()
     gradient_scalars = set()
     uses_polarity_list = False
@@ -192,12 +200,16 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                     else:
                         parameters.pop(update[1], None)
                     delay_updates.add(location)
-            if constants := GRADIENT_CONSTANTS.fullmatch(code):
+            if constants := NUMERIC_LIST_CONSTANTS.fullmatch(code):
                 kind, name, values = constants.groups()
                 try:
-                    parameters[name] = numeric_values(values.replace(",", " "), float, 1_000_000)
-                    if kind.casefold() != "grad_shape":
-                        gradient_scalars.add(name)
+                    entries = numeric_values(values.replace(",", " "), float, 1_000_000)
+                    if kind.casefold() == "loopcounter":
+                        bind_counter_list(name, entries)
+                    else:
+                        parameters[name] = entries
+                        if kind.casefold() != "grad_shape":
+                            gradient_scalars.add(name)
                 except ValueError:
                     pass
             continue
@@ -215,9 +227,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             delay_lists[name.casefold()] = value
         elif "frequency" in kind and isinstance(value, list):
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
-        elif "loopcounter" in kind and isinstance(value, list) and value and all(entry == value[0] for entry in value):
-            # A pointer change cannot affect a constant counter list, including a one-entry list.
-            parameters[name] = value[0]
+        elif "loopcounter" in kind and isinstance(value, (list, int, float)):
+            bind_counter_list(name, value if isinstance(value, list) else [value])
         elif "grad_" in kind and isinstance(value, (list, float, int)):
             parameters[name] = value
             if "grad_scalar" in kind:
@@ -236,6 +247,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
                      compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
+                     loop_counter_lists=counter_lists,
+                     variable_loop_counts=any(min(entries) != max(entries) for entries in counter_lists.values()),
                      frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
