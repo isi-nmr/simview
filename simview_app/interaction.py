@@ -1593,9 +1593,6 @@ class InteractionMixin:
                     shape = pulse["compiled_rf"][1]
                     if not pulse.get("duration"):
                         pulse["duration"] = shape["duration"]
-                    if offset := shape.get("offset_hz"):
-                        frequency = ("Shape", f"f{pulse['rf_channel']}", pulse["rf_shape"], offset, offset)
-                        event.setdefault("frequency_offsets", []).append(frequency)
                 if pulse is event and (pulse["compiled_rf"] is None or pulse["compiled_rf"][1]["phase"] is None):
                     recorded_candidates.append(pulse)
             if "rf_pulses" in event:
@@ -1810,6 +1807,10 @@ class InteractionMixin:
                         event_times.update(pulse_edges)
                         if pulse is not event:
                             pulse_left, pulse_right = map(float, display_time(pulse_edges))
+                    if (resolved := pulse["compiled_rf"]) is not None and (offset := resolved[1].get("offset_hz")):
+                        annotate_timing(f"Shape f{pulse['rf_channel']}", self.format_ppg_frequency(offset, offset),
+                                        f"RF shape frequency offset · {pulse['rf_shape']}", _PPG_FREQUENCY_COLOR,
+                                        pulse_left, pulse_right, pulse)
                     if (entry := pulse.get("programmed_phase_entry")) is not None:
                         degrees, _, _ = entry
                         channel = pulse["rf_channel"]

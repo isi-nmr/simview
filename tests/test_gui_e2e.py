@@ -1319,6 +1319,27 @@ def test_executed_ppg_displays_recorded_phase_during_rf(qapp: QtWidgets.QApplica
     )
 
 
+def test_ppg_rf_shape_offset_is_drawn_once_when_reusing_events(qapp: QtWidgets.QApplication) -> None:
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.pulseProgramStructure = {
+        "records": [{"source": "demo.ppg", "line": 1, "text": "(p0:sp12 ph1):f1"}],
+        "parameters": {"p0": .002},
+        "rf_shapes": {("sp12", 0): [{
+            "duration": .002, "amplitude": np.array([.25, 1.0]), "phase": np.array([0., 0.]), "offset_hz": 100.,
+        }]},
+    }
+    plot = pg.PlotWidget()
+    events = gui.build_full_ppg_schematic_events()
+    for scale in ("proportional", "compressed"):
+        gui.render_full_ppg_schematic(plot, delay_scale=scale, events=events)
+        markers = [curve for curve in plot.listDataItems()
+                   if curve.toolTip().startswith("Shape f1 · +100 Hz")]
+        assert len(markers) == 1
+    plot.close()
+
+
 def test_full_ppg_matches_recorded_rf_by_compiler_line_without_registry(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.rfPulseCalibrations = []
