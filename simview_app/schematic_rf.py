@@ -37,6 +37,9 @@ def compiled_rf_shape(event: dict, structure: dict) -> tuple[int, dict] | None:
     shape_name = event.get("rf_shape")
     channel = event.get("rf_channel")
     list_pointer = structure.get("rf_shape_list_instructions", {}).get(event.get("internal_line"))
+    if list_pointer is None and (schedule := structure.get("rf_shape_schedules", {}).get(shape_name)):
+        shape = schedule[event.get("rf_shape_index", 0) % len(schedule)]
+        return (0, shape) if shape is not None else None
     candidates = [
         (nco, variant)
         for (name, nco), variants in structure.get("rf_shapes", {}).items()

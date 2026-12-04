@@ -269,27 +269,34 @@ def add_program_waveforms(structure, tables, waveforms, *, regenerated=()):
     """Bind the simulated RF events to the shape rows selected by the method."""
     import numpy as np
 
-    registers = {f"sp{index}": (row, 1) for index, row in enumerate(tables.get("ACQ_RfShapes", ()))}
-    for record in structure["records"]:
-        if match := SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip()):
-            if rows := tables.get(match[2]):
-                registers[match[1].casefold()] = rows[0], len(rows)
     samples = {}
     for name, points in waveforms.items():
         array = np.asarray(points, dtype=float)
         if array.ndim == 2 and array.shape[1] == 2 and array.shape[0] and np.isfinite(array).all():
             samples[name] = array[:, 0] / 100, np.mod(array[:, 1], 360)
-    shapes = {}
-    for register, (row, count) in registers.items():
+    def envelope(row, count, **position):
         name = row["waveform"]
-        if name in samples:
-            amplitude, phase = samples[name]
-            shapes[register, 0] = [{
-                "amplitude": amplitude, "phase": phase, "duration": 0.0, "source_waveform": name,
-                "offset_hz": row.get("offset_hz"), "power_watts": row.get("power_watts"),
-                "schedule_size": count, "regenerated": name in regenerated,
-            }]
-    structure["rf_shapes"] = shapes
+        if name not in samples:
+            return None
+        amplitude, phase = samples[name]
+        return {
+            "amplitude": amplitude, "phase": phase, "duration": 0.0, "source_waveform": name,
+            "offset_hz": row.get("offset_hz"), "power_watts": row.get("power_watts"),
+            "schedule_size": count, "regenerated": name in regenerated, **position,
+        }
+
+    structure["rf_shapes"] = {
+        (f"sp{index}", 0): [shape] for index, row in enumerate(tables.get("ACQ_RfShapes", ()))
+        if (shape := envelope(row, 1)) is not None
+    }
+    schedules = {}
+    for record in structure["records"]:
+        if match := SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip()):
+            if rows := tables.get(match[2]):
+                schedules[match[1].casefold()] = [
+                    envelope(row, len(rows), shape_index=index) for index, row in enumerate(rows)
+                ]
+    structure["rf_shape_schedules"] = schedules
 
 
 def add_saved_program_waveforms(structure, raw, libraries, regenerated_waveforms=None):

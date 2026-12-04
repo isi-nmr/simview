@@ -24,7 +24,7 @@ from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, attach_receiver_gates
 from .ppg_execution import MAX_INSTRUCTIONS
 from .ppg_gradients import gradient_binary, indexed_parameter
-from .ppg_loop_navigation import select_loop_records
+from .ppg_loop_navigation import rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
@@ -806,7 +806,8 @@ class InteractionMixin:
                     break
                 gcon_blocks[index] = control
         epi_readout_end = -1
-        for record_index, record in enumerate(active_records):
+        rf_positions = rf_shape_list_positions(active_records, structure, loop_aliases)
+        for record_index, (record, shape_positions) in enumerate(zip(active_records, rf_positions, strict=True)):
             list_indices = record.get("loop_list_indices")
             if record_index <= epi_readout_end:
                 continue
@@ -882,10 +883,12 @@ class InteractionMixin:
                     if fields:
                         pulse_token, shape, shape_list, phase = fields.groups()
                         shape = shape or shape_list
+                        shape_name = shape.casefold() if shape else None
                         pulses.append({
                             **event, "duration_token": pulse_token,
                             "duration": self.resolve_ppg_duration(pulse_token, delay_aliases, list_indices=list_indices),
-                            "rf_shape": shape.casefold() if shape else None, "rf_channel": int(channel),
+                            "rf_shape": shape_name, "rf_channel": int(channel),
+                            "rf_shape_index": shape_positions.get(shape_name, 0),
                             "rf_phase": phase.casefold() if phase else None,
                         })
                 if pulses:
@@ -2154,7 +2157,10 @@ class InteractionMixin:
             provenance = "Regenerated" if shape.get("regenerated") else "Compiled"
             origin = f"{provenance} RF envelope · {event['rf_shape']} · NCO {nco}"
             if shape.get("schedule_size", 0) > 1:
-                origin += f"\nFirst of {shape['schedule_size']} compiled RF shapes"
+                if event["rf_shape"] in self.pulseProgramStructure.get("rf_shape_schedules", {}):
+                    origin += f"\nShape {shape['shape_index'] + 1} of {shape['schedule_size']}"
+                else:
+                    origin += f"\nFirst of {shape['schedule_size']} compiled RF shapes"
                 if "power_range_watts" in shape:
                     low, high = shape["power_range_watts"]
                     origin += f"\nSchedule power: {low:g} to {high:g} W"

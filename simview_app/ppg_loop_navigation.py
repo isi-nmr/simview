@@ -69,6 +69,21 @@ def pointer_updates(code, names, registers, structure, aliases):
     return updates
 
 
+def rf_shape_list_positions(records, structure, aliases):
+    """Yield the RF list state before each displayed instruction."""
+    names = structure.get("rf_shape_schedules", {})
+    if not names or (records and "loop_list_indices" in records[0]):
+        yield from (record.get("loop_list_indices", {}) for record in records)
+        return
+    state, positions = {}, {}
+    for record in records:
+        yield positions
+        updates = pointer_updates(record["text"].partition(";")[0], names, (), structure, aliases)
+        if updates:
+            state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in updates.items()})
+            positions = {name: state.get((name, "current"), 0) for name in names}
+
+
 def navigable_loops(records, loops, structure):
     starts = defaultdict(list)
     occurrences = Counter()
@@ -120,7 +135,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     gradient_names.update(name for name, values in structure["parameters"].items()
                           if isinstance(values, list) and name.casefold() in pointer_names)
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
-             | {name.casefold() for name in gradient_names})
+             | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradient_names})
     if "grad_matrix" in structure["parameters"]:
         names.add("grad_matrix")
     changes = [pointer_updates(code, names, registers, structure, aliases) for code in codes]

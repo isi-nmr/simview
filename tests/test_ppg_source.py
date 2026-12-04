@@ -3,8 +3,47 @@ import pytest
 from simview_app.interaction import InteractionMixin
 from simview_app.ppg_execution import ProgramExecutionView, execute_records
 from simview_app.ppg_gradients import ProgramGradientView
-from simview_app.ppg_source import evaluate_program, program_records
+from simview_app.ppg_source import add_program_waveforms, evaluate_program, program_records
+from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
+
+
+def test_rf_shape_list_follows_the_displayed_iteration(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ('define list <shape> preparation = {$PrepPulseList}\n'
+            '0u preparation.res\n'
+            'prep, (p0:preparation ph0):f1\n'
+            '5u preparation.inc\nlo to prep times 4\n')
+    viewer = Preview()
+    structure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {"P": "( 1 )\n100"}, "demo.ppg")
+    add_program_waveforms(structure, {"PrepPulseList": [
+        {"waveform": "first", "power_watts": 1}, {"waveform": "second", "power_watts": 2},
+        {"waveform": "missing", "power_watts": 3},
+    ]}, {"first": [[15, 0]], "second": [[35, 90]]})
+    viewer.pulseProgramStructure = structure
+    structure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+
+    def selected_rf():
+        return [compiled_rf_shape(event, structure)
+                for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
+
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    key = loop["selection_key"]
+    first, = selected_rf()
+    viewer.ppg_loop_iterations = {key: 1}
+    second, = selected_rf()
+    assert second[1]["power_watts"] == 2
+    assert second[1]["amplitude"].tolist() == [.35]
+    assert second[1]["phase"].tolist() == [90]
+    viewer.ppg_loop_iterations = {key: 2}
+    assert selected_rf() == [None]
+    viewer.ppg_expanded_loops = {key: None}
+    assert selected_rf() == [first, second, None, first]
+    viewer.expand_ppg_loops = True
+    assert selected_rf() == [first, second, None, first]
 
 
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
