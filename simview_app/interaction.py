@@ -1176,7 +1176,11 @@ class InteractionMixin:
         left = operand(left_name)
         if left is None or isinstance(left, list):
             return None
+        method_enums = getattr(self, "pulseProgramStructure", {}).get("enum_values", {})
+        left_enum = method_enums.get(left_name)
         if operator is None:
+            if left_enum is not None:
+                return left_enum != 0
             return str(left).strip("<> ").lower() not in {
                 "", "0", "0.0", "off", "no", "false", "none",
             }
@@ -1184,6 +1188,14 @@ class InteractionMixin:
         right = operand(right_token, literal=True)
         if right is None or isinstance(right, list):
             return None
+        right_enum = method_enums.get(right_token)
+        if left_enum is not None:
+            if right_enum is not None:
+                left, right = left_enum, right_enum
+            elif isinstance(right, (int, float)) or re.fullmatch(rf"[-+]?{_PPG_NUMBER}", right_token):
+                left = left_enum
+        elif right_enum is not None and isinstance(left, (int, float)):
+            right = right_enum
         enum_values = {
             "PVM_DiffPrepMode": {
                 "spinecho": 0.0,
@@ -1193,7 +1205,7 @@ class InteractionMixin:
             },
             "PVM_WsMode": {"no suppression": 0.0, "nosuppression": 0.0, "chess": 1.0, "vapor": 2.0},
         }
-        if left_name in enum_values and isinstance(left, str):
+        if left_enum is None and left_name in enum_values and isinstance(left, str):
             normalized_enum = re.sub(r"[_-]+", " ", left.strip("<> ").lower())
             left = enum_values[left_name].get(normalized_enum, enum_values[left_name].get(normalized_enum.replace(" ", ""), left))
         try:
