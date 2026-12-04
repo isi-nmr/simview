@@ -12,7 +12,7 @@ LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
 SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
-    r"define\s+(delay|pulse|list\s*<\s*(?:delay|frequency|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
+    r"define\s+(delay|pulse|list\s*<\s*(?:delay|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
     r"\{\s*\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
@@ -215,6 +215,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             delay_lists[name.casefold()] = value
         elif "frequency" in kind and isinstance(value, list):
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
+        elif "loopcounter" in kind and isinstance(value, list) and value and all(entry == value[0] for entry in value):
+            # A pointer change cannot affect a constant counter list, including a one-entry list.
+            parameters[name] = value[0]
         elif "grad_" in kind and isinstance(value, (list, float, int)):
             parameters[name] = value
             if "grad_scalar" in kind:

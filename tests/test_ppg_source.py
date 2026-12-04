@@ -87,6 +87,27 @@ def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     assert structure["receiver_jobs"]["job0"].duration == pytest.approx(100e-6)
 
 
+@pytest.mark.parametrize("averages", [2, 4])
+def test_counted_loop_reads_the_live_average_list(tmp_path, averages):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("define list<loopcounter> avList = {$AverageList}\n"
+            "start, 10u\nlo to start times avList\n0u avList.inc\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "PRESS.ppg"),
+                                                    {"AverageList": f"( 1 )\n{averages}"}, "PRESS.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    loop = next(event for event in events if event["kind"] == "loop")
+    assert loop["count"] == averages
+    viewer.ppg_expanded_loops = {loop["selection_key"]: None}
+    assert sum(event["text"] == "start, 10u" for event in viewer.build_full_ppg_schematic_events()) == averages
+    viewer.expand_ppg_loops = True
+    assert sum(event["text"] == "start, 10u" for event in viewer.build_full_ppg_schematic_events()) == averages
+
+
 def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
