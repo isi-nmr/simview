@@ -8,6 +8,24 @@ from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
+@pytest.mark.parametrize(("preparation", "expected"), [(0, "20u"), (2, "10u")])
+def test_ppg_resolves_indexed_register_conditions(tmp_path, preparation, expected):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("if(L[7] != L[6] && L[7])\n{\n10u\n}\nelse\n{\n20u\n}\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"L": f"( 8 )\n0 0 0 0 0 0 0 {preparation}"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    assert [event["text"] for event in viewer.build_full_ppg_schematic_events()] == [expected]
+    assert viewer.unresolved_condition is None
+    parameters = viewer.pulseProgramStructure["parameters"]
+    assert viewer.evaluate_ppg_condition("L[8] != 0", parameters) is None
+    assert viewer.evaluate_ppg_condition("L[7] == Missing[0]", parameters) is None
+
+
 def test_rf_shape_list_follows_the_displayed_iteration(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

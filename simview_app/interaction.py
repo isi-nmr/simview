@@ -34,6 +34,10 @@ from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, th
 
 
 _PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+_PPG_PREDICATE_PARAMETER = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*\[\s*(?:\d+|[A-Za-z_]\w*)\s*\])*"
+_PPG_PREDICATE = re.compile(
+    rf"({_PPG_PREDICATE_PARAMETER})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_PARAMETER}|[-+]?{_PPG_NUMBER}))?"
+)
 _PPG_TIME = re.compile(rf"{_PPG_NUMBER}[nums]?", re.IGNORECASE)
 _PPG_GRADIENT_POINT = re.compile(r"\bgrad_(?:ramp|shape|off)\b", re.IGNORECASE)
 _PPG_POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)
@@ -1151,25 +1155,34 @@ class InteractionMixin:
         if expression.startswith("!"):
             value = self.evaluate_ppg_condition(expression[1:], parameters)
             return None if value is None else not value
-        unary = re.fullmatch(r"([A-Za-z_]\w*)", expression)
-        if unary and unary.group(1) in parameters:
-            value = parameters[unary.group(1)]
-            enabled = str(value).strip("<> ").lower() not in {
-                "", "0", "0.0", "off", "no", "false", "none",
-            }
-            return enabled
-        match = re.fullmatch(
-            rf"([A-Za-z_]\w*)\s*(==|!=|[<>](?:\s*=)?)\s*([A-Za-z_]\w*|[-+]?{_PPG_NUMBER})",
-            expression,
-        )
+        match = _PPG_PREDICATE.fullmatch(expression)
         if not match:
             return None
         left_name, operator, right_token = match.groups()
-        operator = re.sub(r"\s+", "", operator)
-        if left_name not in parameters:
+
+        def operand(token, *, literal=False):
+            if "[" not in token:
+                return parameters.get(token, token if literal else None)
+            dimensions = getattr(self, "pulseProgramStructure", {}).get("parameter_dimensions", {})
+            try:
+                node = ast.parse(token, mode="eval").body
+                return indexed_parameter(node, parameters, dimensions, lambda index: (
+                    index.value if isinstance(index, ast.Constant) else parameters[ast.unparse(index)]
+                ))
+            except (IndexError, KeyError, SyntaxError, TypeError, ValueError):
+                return None
+
+        left = operand(left_name)
+        if left is None or isinstance(left, list):
             return None
-        left = parameters[left_name]
-        right = parameters.get(right_token, right_token)
+        if operator is None:
+            return str(left).strip("<> ").lower() not in {
+                "", "0", "0.0", "off", "no", "false", "none",
+            }
+        operator = re.sub(r"\s+", "", operator)
+        right = operand(right_token, literal=True)
+        if right is None or isinstance(right, list):
+            return None
         enum_values = {
             "PVM_DiffPrepMode": {
                 "spinecho": 0.0,
