@@ -1042,6 +1042,14 @@ def test_ppg_duration_resolves_d_array_and_defined_delay_math(app_logic: GUIapp)
     )
 
 
+def test_ppg_duration_indexes_declared_delay_lists(app_logic: GUIapp) -> None:
+    app_logic.pulseProgramStructure = {"compiled_delay_lists": {"delays": [10e-6, 20e-6]}}
+
+    assert app_logic.resolve_ppg_duration("Delays[0]", list_indices={"delays": 1}) == pytest.approx(10e-6)
+    assert app_logic.resolve_ppg_duration("Delays[1]") == pytest.approx(20e-6)
+    assert app_logic.resolve_ppg_duration("Delays[2]") is None
+
+
 def test_full_ppg_decodes_named_delays_and_scientific_time_literals(app_logic: GUIapp) -> None:
     lines = ["define delay gap = D3 - 4u", '"hold = gap + .5u"', "hold", "1e-3s", "d5", "ph1 = 1"]
     app_logic.pulseProgramStructure = {

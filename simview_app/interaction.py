@@ -2571,7 +2571,7 @@ class InteractionMixin:
                 if isinstance(value, (int, float)): return float(value)
                 raise ValueError
             if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-                values = parameters.get(node.value.id)
+                values = delay_lists.get(node.value.id.casefold(), parameters.get(node.value.id))
                 index = evaluate(node.slice)
                 if isinstance(values, list) and index.is_integer() and 0 <= index < len(values):
                     return float(values[int(index)])
