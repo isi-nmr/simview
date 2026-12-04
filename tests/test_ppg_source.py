@@ -3,9 +3,31 @@ import pytest
 from simview_app.interaction import InteractionMixin
 from simview_app.ppg_execution import ProgramExecutionView, execute_records
 from simview_app.ppg_gradients import ProgramGradientView
-from simview_app.ppg_source import add_program_waveforms, evaluate_program, program_records
+from simview_app.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
+
+
+@pytest.mark.parametrize(("enabled", "expected"), [("1", 1), ("On", 1), ("0", 0), ("Off", 0)])
+def test_ovs_module_accepts_numeric_and_named_switches(tmp_path, enabled, expected):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "subroutine Ovs() {\n"
+        "if (PVM_OvsOnOff == 1) {\n200u grad_ramp{0,0,10}\n}\n}\n"
+        "subroutine WsOvs() {\n"
+        "if (PVM_OvsOnOff == On) {\nsubr Ovs()\n}\n}\n"
+        "10u\nsubr WsOvs()\n"
+    )
+    records = expand_subroutines(program_records(text, tmp_path / "demo.ppg"))
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, {"PVM_OvsOnOff": enabled}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("module") == "Ovs" for event in events) == expected
 
 
 @pytest.mark.parametrize(("preparation", "expected"), [(0, "20u"), (2, "10u")])

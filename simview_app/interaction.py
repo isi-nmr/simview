@@ -38,6 +38,7 @@ _PPG_PREDICATE_PARAMETER = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*\[\s*(?:\d+|[A
 _PPG_PREDICATE = re.compile(
     rf"({_PPG_PREDICATE_PARAMETER})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_PARAMETER}|[-+]?{_PPG_NUMBER}))?"
 )
+_PPG_SWITCH_VALUES = {"off": 0, "no": 0, "false": 0, "on": 1, "yes": 1, "true": 1}
 _PPG_TIME = re.compile(rf"{_PPG_NUMBER}[nums]?", re.IGNORECASE)
 _PPG_GRADIENT_POINT = re.compile(r"\bgrad_(?:ramp|shape|off)\b", re.IGNORECASE)
 _PPG_POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)
@@ -1196,7 +1197,9 @@ class InteractionMixin:
             normalized_enum = re.sub(r"[_-]+", " ", left.strip("<> ").lower())
             left = enum_values[left_name].get(normalized_enum, enum_values[left_name].get(normalized_enum.replace(" ", ""), left))
         try:
-            left, right = float(left), float(right)
+            left, right = (
+                float(_PPG_SWITCH_VALUES.get(str(value).strip("<> ").casefold(), value)) for value in (left, right)
+            )
         except (TypeError, ValueError):
             left, right = str(left).strip("<>"), str(right).strip("<>")
         return {
