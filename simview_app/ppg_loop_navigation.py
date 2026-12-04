@@ -244,6 +244,22 @@ def select_executed_loop_records(records, structure, starts, selections, expande
     state = {}
     openings = {}
 
+    def skip_limit(end, iteration, count):
+        if end not in by_end:
+            return 0
+        _, key = by_end[end]
+        if key in expanded:
+            return 0
+        selected = min(selections.get(key, 0), count - 1)
+        return selected - iteration - 1 if selected > iteration else count - iteration - 1
+
+    def repeat_pointers(indices, count):
+        update = {}
+        for index in indices:
+            update = compose(update, changes[index])
+        state.update({slot: state.get(source, 0) + offset
+                      for slot, (source, offset) in repeat(update, count).items()})
+
     def observe(index, counted_state, delay=None):
         if len(output) >= MAX_INSTRUCTIONS:
             return False
@@ -278,5 +294,6 @@ def select_executed_loop_records(records, structure, starts, selections, expande
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})
         return True
 
-    _, truncated = execute_records(records, structure, observe=observe, instruction_limit=MAX_CONDITIONAL_STEPS)
+    _, truncated = execute_records(records, structure, observe=observe, skip_limit=skip_limit,
+                                   repeat_pointers=repeat_pointers, instruction_limit=MAX_CONDITIONAL_STEPS)
     return truncated

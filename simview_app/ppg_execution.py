@@ -1,5 +1,6 @@
 """Expand the counted parts of a live PPG before SimView schedules its events."""
 
+from dataclasses import dataclass, field
 import operator
 import re
 
@@ -18,6 +19,45 @@ COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": oper
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 MAX_INSTRUCTIONS = 4000
 POINTER_ONLY = re.compile(r"(?:\w+\s*,\s*)?(?:0u\s*)?(?:\w+\.(?:inc|dec|res|store|restore)\s*)*", re.I)
+
+
+@dataclass
+class LoopRepeat:
+    """Record one iteration whose integer counter updates may be replayed."""
+
+    start: int
+    end: int
+    other_loops: dict
+    pending: dict
+    records: list = field(default_factory=list)
+    counters: dict = field(default_factory=dict)
+    guards: list = field(default_factory=list)
+    count_dependencies: set = field(default_factory=set)
+
+    def safe_repeats(self, limit):
+        if self.count_dependencies.intersection(self.counters):
+            return 0
+
+        def guards_stay_constant(repeats):
+            for left, left_value, compare, right, right_value in self.guards:
+                before = left_value - right_value
+                after = before + repeats * (self.counters.get(left, 0) - self.counters.get(right, 0))
+                if compare(before, 0) != compare(after, 0):
+                    return False
+                if compare in (operator.eq, operator.ne) and before * after < 0:
+                    return False
+            return True
+
+        # Additive counters make each comparison affine in the iteration.
+        # Stop before a possible guard transition and execute it normally.
+        low, high = 0, limit + 1
+        while high - low > 1:
+            middle = (low + high) // 2
+            if guards_stay_constant(middle):
+                low = middle
+            else:
+                high = middle
+        return low
 
 
 def fold_counter_blocks(records):
@@ -83,7 +123,8 @@ def fold_counter_blocks(records):
     return result
 
 
-def execute_records(records, structure, *, observe=None, instruction_limit=MAX_INSTRUCTIONS):
+def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
+                    instruction_limit=MAX_INSTRUCTIONS):
     """Return the preview trace and whether it reached the instruction limit."""
     codes = [record["text"].partition(";")[0].strip() for record in records]
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
@@ -207,18 +248,29 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
                 pending_totals[end] = resolved
         return 0, pending_totals.get(end)
 
+    def other_loops(end):
+        return {key: (left, totals[key]) for key, left in remaining.items() if key != end}
+
+    can_skip = observe is not None and skip_limit is not None and repeat_pointers is not None and not counter_lists
+    iteration = None
     index = 0
     for _ in range(instruction_limit):
         if index == len(records):
             return expanded, False
         record = records[index]
+        if iteration and not iteration.start <= index <= iteration.end:
+            iteration = None
         if index in pointer_loop_starts:
             end, expression = pointer_loop_starts[index]
+            if iteration:
+                iteration.count_dependencies.update(counter_references((expression,), aliases))
             if end not in remaining and integer_value(expression, parameters, aliases, runtime) == 0:
                 index = end + 1
                 continue
         if index in block_starts:
             start, end, expression = block_starts[index]
+            if iteration:
+                iteration.count_dependencies.update(counter_references((expression,), aliases))
             count = value(expression, record)
             if count < 0:
                 raise ValueError(f"Negative loop count {expression} at {record['source']}:{record['line']}")
@@ -230,9 +282,25 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
         if index in assignments:
             name, expression = assignments[index]
             runtime[name] = value(expression, record)
+            if iteration:
+                step = re.fullmatch(rf"{name}\s*([+-])\s*(\d+)", expression)
+                if step:
+                    change = int(step[2]) if step[1] == "+" else -int(step[2])
+                    iteration.counters[name] = iteration.counters.get(name, 0) + change
+                else:
+                    iteration = None
         elif index in jumps:
             counter, compare, right, destination = jumps[index]
-            if compare is None or compare(value(counter, record), value(right, record)):
+            take_jump = compare is None
+            if compare is not None:
+                left_value, right_value = value(counter, record), value(right, record)
+                take_jump = compare(left_value, right_value)
+                if iteration:
+                    if counter in aliases or right in aliases:
+                        iteration = None
+                    else:
+                        iteration.guards.append((counter, left_value, compare, right, right_value))
+            if take_jump:
                 for end in tuple(remaining):
                     start = branches[end][0]
                     if not start <= destination <= end:
@@ -246,6 +314,8 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
         elif index in branches:
             start, expression, delay = branches[index]
             if index not in remaining:
+                if iteration and expression is not None:
+                    iteration.count_dependencies.update(counter_references((expression,), aliases))
                 count = value(expression, record) if expression is not None else 0
                 if count <= 0:
                     raise ValueError(f"Unresolved loop entry at {record['source']}:{record['line']}")
@@ -255,8 +325,25 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
             if observe:
                 if not observe(index, counted_state, delay):
                     return expanded, True
+                if iteration:
+                    iteration.records.append(index)
             elif delay:
                 expanded.append({**record, "text": delay})
+            if can_skip and (iteration is None or iteration.end == index):
+                limit = min(remaining[index], skip_limit(index, *counted_state(index)))
+                if iteration:
+                    # The repeated path must leave enclosing and nested loop
+                    # state unchanged. Its own remaining count advances here.
+                    if limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals:
+                        skipped = iteration.safe_repeats(limit)
+                        if skipped:
+                            repeat_pointers(iteration.records, skipped)
+                            for name, change in iteration.counters.items():
+                                runtime[name] += skipped * change
+                            remaining[index] -= skipped
+                    iteration = None
+                if iteration is None and limit > 1 and remaining[index]:
+                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy())
             if remaining[index]:
                 remaining[index] -= 1
                 index = start
@@ -266,6 +353,8 @@ def execute_records(records, structure, *, observe=None, instruction_limit=MAX_I
             if observe:
                 if not observe(index, counted_state):
                     return expanded, True
+                if iteration:
+                    iteration.records.append(index)
             else:
                 expanded.append(record)
             if codes[index].casefold() == "exit":

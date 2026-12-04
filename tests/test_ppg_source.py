@@ -117,6 +117,38 @@ def test_assigned_echo_count_changes_between_outer_iterations(tmp_path):
     assert sum(event["text"] == "echo, 2u" for event in viewer.build_full_ppg_schematic_events()) == 6
 
 
+def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_state(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6}\n"
+        '"l3 = 6000"\n'
+        'scan, 10u grad_ramp{Phase,0,0}\n'
+        'if "l3 == 0" {\n0u Phase.res\n}\n'
+        '0u Phase.inc\n"l3 = l3 - 1"\n'
+        'lo to scan times 10000\n'
+        '5u grad_ramp{Phase,0,0}\nexit\n'
+    )
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+
+    events = view.build_full_ppg_schematic_events()
+    loop = next(event for event in events if event["kind"] == "loop")
+    assert loop["count"] == 10000
+    key = loop["selection_key"]
+    for iteration, phase in ((0, 0), (6000, 6000), (6001, 1), (9999, 3999)):
+        view.ppg_loop_iterations = {key: iteration}
+        events = view.build_full_ppg_schematic_events()
+        assert [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"] == [
+            phase, 4000,
+        ]
+        assert "execution limit" not in view.execution_status
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
