@@ -141,6 +141,10 @@ such as `gauss2.5`. TopSpin also supports `r1d`–`r3d` ramps.
 The preview uses the ParaVision and TopSpin sample grids for `sinp`.
 `igrad name` advances a legacy TopSpin gradient list and `zgrad name`
 resets it to its first entry.
+Inline modifiers such as `p1:gp1 * sin(100)` use the current entry of
+the 100-point list to scale the shape. Older `grad{x | y | z}` commands
+also accept TopSpin phase ramps and ParaVision waveform references such
+as `EpiShape2(100,EpiShape2Size)`.
 TopSpin `:gpN` shapes return to zero at the end of their delay when the
 next gradient starts later.
 In `grad_shape{shape() * vec[]}`, the same samples scale the three axes of

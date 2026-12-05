@@ -25,8 +25,17 @@ GRADIENT_FUNCTION_LIST = re.compile(
 )
 TOPSPIN_GRADIENT_POINTER = re.compile(r"\b([iz])grad\s+([A-Za-z_]\w*)\b", re.I)
 TOPSPIN_GRADIENT = re.compile(
-    rf"(?:(\w+)\s*,\s*)?(?:({NUMBER}[nums])p|({CARRIER_DURATION}))\s*:\s*gp(\d+)\s*(\*.*)?", re.I,
+    rf"(?:(\w+)\s*,\s*)?(?:({NUMBER}[nums])p|({CARRIER_DURATION}))\s*:\s*gp(\d+)\s*([*+].*)?", re.I,
 )
+INLINE_GRADIENT_FUNCTION = re.compile(
+    rf"\b({GAUSSIAN.pattern}|__simview_gauss\d+_\d+|sinp?|cos|step|plusm(?:inus)?|r[123]d)"
+    rf"\s*\(\s*(\d{{1,7}})\s*\)", re.I,
+)
+LEGACY_GRADIENT = re.compile(rf"((?:\w+\s*,\s*)?(?:{CARRIER_DURATION}\s+)?)grad\s*\{{([^}}]*)\}}", re.I)
+LEGACY_WAVEFORM = re.compile(
+    rf"\b([A-Za-z_]\w*)\s*\(\s*({NUMBER}|[A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*|\d+)\s*\)",
+)
+LEGACY_PHASE_RAMP = re.compile(rf"\b(r([123])d)\s*\(\s*({NUMBER}|[A-Za-z_]\w*)\s*\)", re.I)
 TOPSPIN_RECTANGULAR_GRADIENT = re.compile(
     rf"(?:(\w+)\s*,\s*)?(?:({CARRIER_DURATION})\s+)?(?:gron([0-9]|[12][0-9]|3[01])\s*(\*.+)?|groff)",
     re.I,
@@ -87,6 +96,10 @@ def read_gradient_table(filename, directories):
     return []
 
 
+def inline_gradient_key(name, count):
+    return f"__simview_gradient_{name}_{count}"
+
+
 def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=False):
     """Use JCAMP gradient tables and saved axis amplitudes in the regular shape renderer."""
     names = set()
@@ -95,13 +108,18 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
     waveform_names = re.findall(r"<([^<>]*)>", shape_table)
     first_shape = int(header[1]) if (header := INDEXED_ARRAY_HEADER.match(shape_table)) else 0
     loaded = set()
+    inline_lists = {}
     # Decimal truncation levels are part of the TopSpin name but are not valid Python identifiers.
     gaussian_names = {}
     for record in records:
-        if declaration := GRADIENT_FUNCTION_LIST.fullmatch(record["text"].partition(";")[0].strip()):
-            name = declaration[3]
+        code = record["text"].partition(";")[0].strip()
+        symbols = [name for name, _ in INLINE_GRADIENT_FUNCTION.findall(code)] if topspin else []
+        if declaration := GRADIENT_FUNCTION_LIST.fullmatch(code):
+            symbols.append(declaration[3])
+        for name in symbols:
             if "." in name:
                 gaussian_names[name] = "__simview_" + name.replace(".", "_")
+    gaussian_functions = {identifier: name for name, identifier in gaussian_names.items()}
 
     def shape_instruction(gradient):
         _, literal_duration, duration, number, factor = gradient.groups()
@@ -112,8 +130,39 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
             if samples := read_gradient_table(waveform_names[index], directories):
                 parameters[shape] = samples
         gain = factor or ""
-        components = ", ".join(f"gp{axis}{number}{gain} * {shape}()" for axis in "xyz")
+        if topspin:
+            for name, count_text in INLINE_GRADIENT_FUNCTION.findall(gain):
+                count = int(count_text)
+                key = inline_gradient_key(name, count)
+                function = gaussian_functions.get(name, name)
+                if key not in parameters and (samples := gradient_function_samples(function, count, topspin=True)):
+                    parameters[key] = samples
+                    inline_lists.setdefault(name, samples)
+                    names.add(name)
+        components = ", ".join(f"(gp{axis}{number}{gain}) * {shape}()" for axis in "xyz")
         return literal_duration or duration, f"grad_shape<magnet_coord>{{{components}}}"
+
+    def legacy_waveform(match):
+        name, gain, extent = match.groups()
+        key = f"__simview_legacy_{name}_{extent}"
+        if key not in parameters:
+            size = int(extent) if extent.isdecimal() else parameters.get(extent)
+            samples = parameters.get(name)
+            if (isinstance(samples, list) and isinstance(size, (int, float))
+                    and 1 <= size <= len(samples) and size == int(size)):
+                parameters[key] = samples[:int(size)]
+        return f"({gain} * {key}())"
+
+    def legacy_phase_ramp(match):
+        symbol, dimension, gain = match.groups()
+        name = symbol.casefold()
+        # The direct dimension uses TD, followed by TD1 and TD2.
+        size = parameters.get({"1": "td", "2": "td1", "3": "td2"}[dimension])
+        if (name not in inline_lists and isinstance(size, (int, float))
+                and 1 <= size <= 1_000_000 and size == int(size)):
+            inline_lists[name] = gradient_function_samples(name, int(size), topspin=True)
+            names.add(name)
+        return f"({gain} * {name})"
 
     for record in records:
         code, separator, comment = record["text"].partition(";")
@@ -152,6 +201,13 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
                 parameters[name] = samples
                 if kind.casefold() == "scalar":
                     names.add(name)
+        elif legacy := LEGACY_GRADIENT.fullmatch(code):
+            prefix, body = legacy.groups()
+            body = LEGACY_WAVEFORM.sub(legacy_waveform, body)
+            if topspin:
+                body = LEGACY_PHASE_RAMP.sub(legacy_phase_ramp, body)
+            body = body.replace("|", ",")
+            record = {**record, "text": f"{prefix}grad_shape{{{body}}}", "source_text": record["text"]}
         elif gradient := TOPSPIN_GRADIENT.fullmatch(code):
             label = gradient[1]
             duration, instruction = shape_instruction(gradient)
@@ -170,6 +226,8 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
                 record = {**record, "rf_track_code": code[:group.start()] + " " + code[group.end():],
                           "parallel_gradient_track": ((alignment or "lalign").casefold(), duration, instruction)}
         prepared.append(record)
+    for name, samples in inline_lists.items():
+        parameters.setdefault(name, samples)
     return prepared, names
 
 
@@ -279,10 +337,16 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
             value = parameters.get(ast.unparse(node))
             if isinstance(value, (int, float)):
                 return float(value)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.args and not node.keywords:
-            samples = parameters.get(node.func.id)
-            if isinstance(samples, list) and samples:
-                return np.asarray(samples, dtype=float)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            name = node.func.id
+            if not node.args:
+                samples = parameters.get(name)
+                if isinstance(samples, list) and samples:
+                    return np.asarray(samples, dtype=float)
+            elif len(node.args) == 1 and isinstance(count := node.args[0], ast.Constant) and type(count.value) is int:
+                entries = parameters.get(inline_gradient_key(name, count.value))
+                if entries:
+                    return float(entries[list_indices.get(name, 0) % len(entries)])
         if isinstance(node, ast.Subscript):
             if (vector_expression and isinstance(node.value, ast.Name)
                     and isinstance(node.slice, ast.Tuple) and not node.slice.elts):
