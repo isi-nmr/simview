@@ -32,7 +32,7 @@ from .ppg_decoupling import (
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
 from .ppg_signals import (
-    ROTOR_OPERATION, TRIGGER_JUMP, TRIGGER_WAIT, RotorSynchronization, nco_reset_labels, realtime_output_labels,
+    ROTOR_OPERATION, TRIGGER_JUMP, TRIGGER_WAIT, RotorSynchronization, execution_control, nco_reset_labels, realtime_output_labels,
     rotor_trigger_input, trigger_label,
 )
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
@@ -901,6 +901,7 @@ class InteractionMixin:
                 continue
             trigger_wait = TRIGGER_WAIT.search(code) if not trigger_jump else None
             rotor_operation = ROTOR_OPERATION.search(code)
+            control_action = execution_control(code)
             outputs = tuple(realtime_output_labels(code))
             nco_resets = tuple(nco_reset_labels(code)) if "reset" in lowered else ()
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
@@ -930,7 +931,7 @@ class InteractionMixin:
             elif rf_commands:
                 kind = "rf_control"
             elif (receiver_switch or receiver_phase_setups or record.get("topspin_adc_delay_group")
-                  or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp or rotor_operation):
+                  or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp or rotor_operation or control_action):
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -1021,7 +1022,9 @@ class InteractionMixin:
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
                     duration_token = None
                     event["duration"] = 0.0
-            if trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation:
+            if control_action:
+                event["execution_control"] = control_action
+            if trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation or control_action:
                 if trigger_jump:
                     event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
                                         f"Branch to {trigger_jump['target']} depends on the runtime input.")
@@ -2022,6 +2025,7 @@ class InteractionMixin:
             or event.get("adc_setup_time_unavailable")
             or event.get("channel_track") or event.get("channel_join")
             or "rotor_operation" in event
+            or event.get("execution_control", (None, None, False))[2]
             or (event.get("shim_ramp_token") and event["shim_ramp_duration"] is None)
             or "trigger" in event
             for event in events
@@ -2222,6 +2226,10 @@ class InteractionMixin:
                 event_times.add(physical_start)
                 annotate_timing("Channel synchronization", "Resume", "All branches reach the barrier. Firmware latency is unavailable.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
+            if control_action := event.get("execution_control"):
+                command, description, _ = control_action
+                event_times.add(physical_start)
+                annotate_timing("Execution control", command, description, _PPG_FREQUENCY_COLOR, left, right, event)
             for channel, symbol, degrees in event.get("receiver_phase_setups", ()):
                 event_times.add(physical_start)
                 value = f"{degrees:g}°" if degrees is not None else "Unresolved"

@@ -12,6 +12,30 @@ TRIGGER_WAIT = re.compile(rf"\b(?:{TRIGGER}|grad_sync)\b", re.I)
 TRIGGER_CONDITIONS = {"pe": "Rising edge", "ne": "Falling edge", "pl": "High level", "nl": "Low level"}
 ROTOR_HEADER = re.compile(r"spincnt_use([1-4])", re.I)
 ROTOR_OPERATION = re.compile(r"\b(?:spincnt_(measure|start|wait)|store_spinrate_(d(?:[1-5]\d|6[0-3]|[0-9])))\b", re.I)
+EXECUTION_CONTROL = re.compile(
+    r"(?<![^\s,])(suspend|autosuspend|calcsuspend|calcautosuspend|stop_calc|resume_calc)(?!\S|\s*,)", re.I,
+)
+EXECUTION_CONTROL_ACTIONS = {
+    "suspend": "Pause acquisition if the operator has issued a suspend request.",
+    "autosuspend": "Pause acquisition automatically.",
+    "calcsuspend": "Stop precalculation and pause acquisition if the operator has issued a suspend request.",
+    "calcautosuspend": "Stop precalculation and pause acquisition automatically.",
+    "stop_calc": "Stop precalculating later instructions so interactive parameter changes can take effect.",
+    "resume_calc": "Resume precalculating later instructions.",
+}
+
+
+def execution_control(code):
+    """Return the operator-facing description and whether runtime can pause here."""
+    if match := EXECUTION_CONTROL.search(code):
+        command = match[1].casefold()
+        description = EXECUTION_CONTROL_ACTIONS[command]
+        pauses = command.endswith("suspend")
+        if pauses:
+            description += "\nThe preview continues with the loaded parameters and excludes the wait for resume."
+        return command, description, pauses
+
+
 RECEIVER_MACROS = {
     "start_next_scan": (0, True), "dwell_hold": (1, True), "dwell_release": (1, False),
     "rec_blk": (26, False), "rec_unblk": (26, True),

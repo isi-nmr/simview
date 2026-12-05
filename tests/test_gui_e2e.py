@@ -2048,6 +2048,33 @@ def test_full_ppg_rotor_sync_shows_the_known_portion_of_the_wait(qapp, body, rat
         plot.close()
 
 
+@pytest.mark.parametrize("command", ["suspend", "autosuspend", "calcsuspend", "calcautosuspend", "stop_calc", "resume_calc"])
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_execution_suspension_preserves_programmed_time(qapp, command, expand):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    gui.unresolved_condition = None
+    text = f"10u\nmarker, {command}\n5u {command}\n20u\nexit\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("pause")), {}, "pause", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve.toolTip() for curve in plot.listDataItems()
+                   if curve.toolTip().startswith("Execution control")]
+        assert len(markers) == 2
+        assert all(command in tooltip for tooltip in markers)
+        if command in {"suspend", "calcsuspend"}:
+            assert all("suspend request" in tooltip for tooltip in markers)
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(35)
+        assert plot.cursor_time_is_estimated == ("suspend" in command)
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize("conditional", ["if trignl1 goto acquire", "if (trignl1) goto acquire"])
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional, expand):
