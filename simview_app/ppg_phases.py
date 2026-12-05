@@ -3,12 +3,14 @@
 import math
 import re
 
-from .ppg_acquisition import ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM
-from .ppg_timed_lists import SCALAR_EXPRESSION
+from .ppg_acquisition import ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM, TOPSPIN_PULSE_PHASE
+from .ppg_timed_lists import SCALAR_EXPRESSION, timed_list_tokens
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
 PHASE_CONTINUATION = re.compile(r"[\s\d.+\-eE{}*^]+")
 PHASE_LIST = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
+PHASE_LIST_FILE = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
+PHASE_GROUP = re.compile(rf"\(\s*([^\s():]+)(?::sp\w+)?\s+({TOPSPIN_PULSE_PHASE})\s*\)\s*:\s*f([1-8])\b", re.I)
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PHASE_TOKEN = re.compile(rf"{NUMBER}|[{{}}*^]")
 MAX_PHASE_ENTRIES = 1_000_000
@@ -76,7 +78,7 @@ def phase_program_degrees(text):
     return [phase * (360.0 / divisor) for phase in parse_group()]
 
 
-def phase_tables(records, parameters):
+def phase_tables(records, parameters, raw=None, list_roots=()):
     """Read legacy phase registers and phase lists bound to method arrays."""
     tables = {}
     pending = None
@@ -115,6 +117,13 @@ def phase_tables(records, parameters):
                     continue
             if isinstance(values, list) and values and all(math.isfinite(value) for value in values):
                 tables[(definition[1].casefold(), 0)] = [value % 360.0 for value in values]
+        elif definition := PHASE_LIST_FILE.fullmatch(code):
+            try:
+                values = [float(token) for token in timed_list_tokens("phase", definition[2], raw or {}, list_roots)]
+            except ValueError:
+                continue
+            if values and all(map(math.isfinite, values)):
+                tables[(definition[1].casefold(), 0)] = [value % 360 for value in values]
     if pending:
         save(*pending)
     return tables
@@ -142,6 +151,9 @@ PHASE_ARITHMETIC = re.compile(rf"(?<!\S)([idr])p(\d+)(?:\s*\*\s*(\d+)|\s*([+-])\
 def phase_program_increments(codes):
     increments = {}
     for code in codes:
+        if named := PHASE_LIST.fullmatch(code) or PHASE_LIST_FILE.fullmatch(code):
+            increments[named[1].casefold()] = 360 / 65536
+            continue
         if not (definition := PHASE_PROGRAM.fullmatch(code)):
             continue
         if base := re.match(r"\(\s*(\d+)\s*\)", definition[2]):
@@ -172,12 +184,59 @@ def apply_phase_pointer_change(name, operation, reset_offset, cursors, saved):
         cursors[name] = saved[name]
 
 
-def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
-    """Track phase pointers on the displayed instruction stream."""
+def phase_tables_by_name(tables):
     phases = {}
     for (name, channel), values in tables.items():
         if len(values):
             phases.setdefault(name, {})[channel] = values
+    return phases
+
+
+def current_phase_entry(symbol, channel, phases, cursors, offsets, overrides, *, aliases=None, direct_values=None):
+    def entry(symbol):
+        name = aliases.get(symbol, symbol) if aliases else symbol
+        candidates = phases.get(name)
+        if not candidates:
+            return None
+        table = candidates.get(channel, candidates.get(0))
+        if table is None and len(candidates) == 1:
+            table = next(iter(candidates.values()))
+        if table is None:
+            return None
+        position = cursors.get(name, 0) % len(table)
+        phase = overrides.get(name, (table[position] + offsets.get(name, 0)) % 360)
+        return phase, position + 1, len(table)
+
+    if not symbol:
+        return None
+    symbol = symbol.casefold().strip().removesuffix("^").rstrip()
+    if direct := DIRECT_PHASE.fullmatch(symbol):
+        phase = (direct_values or {}).get(direct_phase_key(direct[1]))
+        return (phase, 1, 1) if phase is not None else None
+    if not PHASE_EXPRESSION.fullmatch(symbol):
+        return entry(symbol)
+    first = re.match(r"ph\d+", symbol)[0]
+    initial = entry(first)
+    if initial is None:
+        return None
+    degrees, position, size = initial
+    for sign, target in PHASE_OFFSET.findall(symbol[len(first):]):
+        if target.startswith("ph"):
+            component = entry(target)
+            if component is None:
+                return None
+            offset = component[0]
+        else:
+            offset = float(target)
+            if not math.isfinite(offset):
+                return None
+        degrees += offset if sign == "+" else -offset
+    return degrees % 360, position, size
+
+
+def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
+    """Track phase pointers on the displayed instruction stream."""
+    phases = phase_tables_by_name(tables)
     cursors = dict.fromkeys(phases, 0)
     if not cursors and not any(record.get("runtime_direct_phases") for record in records):
         return
@@ -190,39 +249,6 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
                 receiver := ADC_SETUP_PHASE.search(event["text"].partition(";")[0])
             ):
                 event["adc_phase_symbol"] = receiver[1].casefold()
-
-    def phase_entry(symbol, channel, offsets, overrides):
-        name = aliases.get(symbol, symbol)
-        if candidates := phases.get(name):
-            table = candidates.get(channel, candidates.get(0))
-            if table is None and len(candidates) == 1:
-                table = next(iter(candidates.values()))
-            if table is not None:
-                position = cursors[name] % len(table)
-                phase = overrides.get(name, (table[position] + offsets.get(name, 0)) % 360)
-                return phase, position + 1, len(table)
-        return None
-
-    def programmed_entry(symbol, channel, offsets, overrides):
-        if not symbol or not PHASE_EXPRESSION.fullmatch(symbol):
-            return phase_entry(symbol, channel, offsets, overrides)
-        first = re.match(r"ph\d+", symbol)[0]
-        entry = phase_entry(first, channel, offsets, overrides)
-        if entry is None:
-            return None
-        degrees, position, size = entry
-        for sign, target in PHASE_OFFSET.findall(symbol[len(first):]):
-            if target.startswith("ph"):
-                component = phase_entry(target, channel, offsets, overrides)
-                if component is None:
-                    return None
-                offset = component[0]
-            else:
-                offset = float(target)
-                if not math.isfinite(offset):
-                    return None
-            degrees += offset if sign == "+" else -offset
-        return degrees % 360, position, size
 
     markers = []
     packed_end = -1
@@ -239,14 +265,15 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
         if resolve_pulses and event and event["kind"] == "rf":
             for pulse in event.get("rf_pulses", (event,)):
                 symbol = pulse.get("rf_phase")
-                if symbol and (direct := DIRECT_PHASE.fullmatch(symbol)):
-                    phase = record.get("runtime_direct_phases", {}).get(direct_phase_key(direct[1]))
-                    entry = (phase, 1, 1) if phase is not None else None
-                else:
-                    entry = programmed_entry(symbol, pulse["rf_channel"], offsets, overrides)
+                channel = pulse["rf_channel"]
+                entry = current_phase_entry(symbol, channel, phases, cursors, offsets, overrides, aliases=aliases,
+                                            direct_values=record.get("runtime_direct_phases"))
+                if not symbol and (inherited := record.get("runtime_channel_phases", {}).get(channel)):
+                    pulse["rf_phase"], entry = inherited
                 if entry is not None:
                     pulse["programmed_phase_entry"] = entry
-        if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0, offsets, overrides)):
+        if event and (symbol := event.get("adc_phase_symbol")) and (entry := current_phase_entry(
+                symbol, 0, phases, cursors, offsets, overrides, aliases=aliases)):
             event["adc_setup_phase"] = (symbol, entry[0])
         code = record["text"].partition(";")[0]
         changes = []

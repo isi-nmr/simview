@@ -5,6 +5,8 @@ from dataclasses import dataclass, replace
 import math
 import re
 
+from .ppg_phases import phase_program_increments
+
 
 MC = re.compile(r"(.+?)\s+mc\s+#\d+\s+to\s+(\w+)(.*)", re.I)
 LABEL = re.compile(r"(\w+)\s*,\s*")
@@ -16,7 +18,6 @@ PHASE_ACTION = re.compile(r"([id])p(\d+)(?:\s*\*\s*(\d+))?", re.I)
 PHASE_RESET = re.compile(r"rp(\d+)", re.I)
 DELAY_ACTION = re.compile(r"([id])d(\d+)", re.I)
 GRADIENT_ACTION = re.compile(r"\b([id])grad\s+(\w+)\b", re.I)
-PHASE_BASE = re.compile(r"(ph\d+)\s*=\s*\(\s*(\d+)\s*\)", re.I)
 PHASE_MODES = {2: "qseq", 3: "tppi", 4: "states", 5: "states-tppi", 6: "echo-antiecho"}
 
 
@@ -125,7 +126,7 @@ def mc_actions(arguments, record, group, delay_scale=1):
     return commands, calculations
 
 
-def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
+def phase_sensitive_terms(arguments, mode, outer, inner, increments):
     parts = list(split_mc_terms(arguments, ","))
     if len(parts) != 2:
         raise ValueError("A phase-sensitive clause needs two arguments")
@@ -143,7 +144,7 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
                 name = f"ph{phase[2]}"
                 target = f"phase:{name}"
                 sign = 1 if phase[1].casefold() == "i" else -1
-                step = f"{sign * 360 * int(phase[3] or 1)} / {phase_bases.get(name, 4)}"
+                step = f"{sign * increments.get(name, 90) * int(phase[3] or 1):.16g}"
             elif calculation := indexed_calculation(action):
                 target, step = calculation
             elif gradient := re.fullmatch(r"([id])grad-\s*(\w+)", action, re.I):
@@ -173,7 +174,7 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
     return terms, commands, weights
 
 
-def phase_sensitive_stages(source, group, dimension, clause, arguments, parameters, phase_bases, *,
+def phase_sensitive_stages(source, group, dimension, clause, arguments, parameters, increments, *,
                            multidimensional, sampling, delay_scale):
     raw_mode = parameters.get(f"FnMODE{dimension}")
     mode = (PHASE_MODES.get(raw_mode) if isinstance(raw_mode, (int, float))
@@ -191,7 +192,7 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
     inner = f"__simview_mc_{group}_pair" if pair else None
     points = tuple((name, name) for name in (outer, inner) if name)
     # TD=1 intentionally measures just the first phase of a pair.
-    terms, commands, weights = phase_sensitive_terms(arguments, mode, outer, inner, phase_bases)
+    terms, commands, weights = phase_sensitive_terms(arguments, mode, outer, inner, increments)
     calculations = [calculation_record(source, group, target, " + ".join(expression), points, delay_scale)
                     for target, expression in terms.items()]
 
@@ -223,15 +224,12 @@ def interleave_stages(group, dimension, arguments):
     return stages
 
 
-def mc_stage_action(source, action, phase_bases):
+def mc_stage_action(source, action, increments):
     record = {**source, "text": f"0u {action}"}
     if phase := PHASE_ACTION.fullmatch(action):
         target = f"ph{phase[2]}"
-        base = phase_bases.get(target, 4)
-        if not base:
-            raise ValueError("Invalid interleave phase base")
         sign = 1 if phase[1].casefold() == "i" else -1
-        record["topspin_mc_phase_change"] = target, sign * 360 * int(phase[3] or 1) / base
+        record["topspin_mc_phase_change"] = target, sign * increments.get(target, 90) * int(phase[3] or 1)
     elif phase := PHASE_RESET.fullmatch(action):
         record["topspin_mc_phase_change"] = f"ph{phase[1]}", None
     return record
@@ -296,7 +294,7 @@ def arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, 
                             sum(stage.weight for stage in points))]
 
 
-def expand_indirect_dimensions(source, start, carrier, group, clauses, interleaves, parameters, phase_bases,
+def expand_indirect_dimensions(source, start, carrier, group, clauses, interleaves, parameters, increments,
                                mode, schedule, aqseq):
     stages, calculations = [], []
     grid_limits = {}
@@ -326,7 +324,7 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
                 if re.search(r"\b(?:[idr](?:p|d)\d+|[id]grad)\b", arguments, re.I):
                     raise ValueError("Advanced sampling requires indexed mc calculations")
             loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, dimension_parameters,
-                                                    phase_bases, multidimensional=len(clauses) > 1, sampling=mode,
+                                                    increments, multidimensional=len(clauses) > 1, sampling=mode,
                                                     delay_scale=weights.get(dimension, 1))
         elif clause == "QF":
             commands, initial = mc_actions(arguments, source, name, delay_scale=weights.get(dimension, 1))
@@ -373,7 +371,7 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
         tail.append(carrier_record)
         if index == write_stage:
             tail.append({**source, "text": "0u zd"})
-        tail.extend(mc_stage_action(source, action, phase_bases) for action in stage.actions)
+        tail.extend(mc_stage_action(source, action, increments) for action in stage.actions)
         tail.append({**source, "text": f"lo to {stage.target} times {stage.count}", "loop_label": stage.label,
                      "topspin_mc_end": stage.target, "source_text": source["text"]})
     return [{**start, "text": text} for text in before] + calculations, tail
@@ -388,7 +386,7 @@ def expand_topspin_mc(records, parameters, nus_schedule=()):
     indirect_entries = {}
     fid_groups = {}
     replacements = {}
-    phase_bases = {match[1].casefold(): int(match[2]) for code in codes if (match := PHASE_BASE.match(code))}
+    increments = phase_program_increments(codes)
     aqseq = next((match[1] for code in codes if (match := re.fullmatch(r"aqseq\s+(\d+)", code, re.I))), "")
     index = 0
     while index < len(records):
@@ -428,7 +426,7 @@ def expand_topspin_mc(records, parameters, nus_schedule=()):
             if dimensions - {0}:
                 start = labels[target]
                 head, tail = expand_indirect_dimensions(source, records[start], carrier, index, ordered, interleaves,
-                                                        parameters, phase_bases, mode, nus_schedule, advanced_order)
+                                                        parameters, increments, mode, nus_schedule, advanced_order)
                 indirect_entries[start] = head
                 replacements[index] = end, tail
                 if has_f0:
@@ -441,7 +439,7 @@ def expand_topspin_mc(records, parameters, nus_schedule=()):
                 raise ValueError("Unsupported F0 mode")
             group = f"{index}_0"
             commands, initial = mc_actions(arguments, source, group)
-            actions = [mc_stage_action(source, command, phase_bases) for command in commands if command.casefold() != "zd"]
+            actions = [mc_stage_action(source, command, increments) for command in commands if command.casefold() != "zd"]
             actions.append({**source, "text": f"lo to {target} times td0",
                             "source_text": source["text"], "loop_label": "F0", "topspin_mc_end": group})
         except ValueError as error:

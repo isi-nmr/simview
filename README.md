@@ -125,6 +125,8 @@ The timing row also shows direct `fq=` changes, including carrier resets.
 RF phase previews use `ph=` expressions and TopSpin `ip`, `dp`, and `rp` commands.
 Pulse-program relations can read and overwrite the current phase-table entry.
 `nsdone` follows the active acquisition buffer and starts at `-DS` for dummy scans.
+Phase lists can be inline or read from saved `phase` files. A channel can
+receive a phase during a delay, which a later pulse can inherit.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently

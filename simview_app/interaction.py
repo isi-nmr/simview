@@ -853,7 +853,10 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             rf_control = re.search(r"\b(cpd[s]?\d+|do)\s*:\s*f(\d+)\b", codes[record_index], re.IGNORECASE)
-            if _PPG_GRADIENT_POINT.search(codes[record_index]) or re.search(r"\bgroff\b", codes[record_index], re.IGNORECASE):
+            if phase_setup := record.get("runtime_phase_setup"):
+                duration_token, _ = phase_setup
+                kind = "delay"
+            elif _PPG_GRADIENT_POINT.search(codes[record_index]) or re.search(r"\bgroff\b", codes[record_index], re.IGNORECASE):
                 kind = "gradient"
             elif re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
                 kind = "rf"
@@ -885,6 +888,8 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
+            if phase_setup:
+                event["phase_setup"] = phase_setup[1]
             if writes := record.get("topspin_file_writes"):
                 event["topspin_file_writes"] = writes
                 if kind == "file_write":
@@ -914,7 +919,7 @@ class InteractionMixin:
                                                                  runtime_timing=record.get("runtime_timing")),
                             "rf_shape": shape_name, "rf_channel": int(channel),
                             "rf_shape_index": shape_positions.get(shape_name, 0),
-                            "rf_phase": phase.casefold() if phase else None,
+                            "rf_phase": phase.casefold().strip().removesuffix("^").rstrip() if phase else None,
                         })
                 if pulses:
                     event.update(pulses[0])
@@ -1837,6 +1842,11 @@ class InteractionMixin:
                 event_times.add(physical_start)
             for name, value, description, color in annotations:
                 annotate_timing(name, value, description, color, left, right, event)
+            for channel, symbol, degrees in event.get("phase_setup", ()):
+                event_times.add(physical_end)
+                annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°", f"Programmed phase · {symbol}",
+                                _RF_PHASE_COLOR, right, right, event)
+                applied_phases[channel] = degrees
             for write in event.get("topspin_file_writes", ()):
                 dataset = f"Expno {write.expno}" if write.expno is not None else f"Dataset #{write.slot}"
                 first = write.first_fid + 1

@@ -1142,6 +1142,30 @@ def test_ppg_topspin_scan_relations_read_and_replace_current_phase_entry(tmp_pat
     assert sum(bool(event.get("adc_gate")) for event in events) == (2 if expand else 1)
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_named_phase_lists_and_delay_setups_follow_channel_state(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text(
+        "##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n##$PHLIST= <test-phase>\n##$P= (1..1)\n20\n")
+    library = tmp_path / "lists" / "phase"
+    library.mkdir(parents=True)
+    (library / "test-phase").write_text("15\n75\n")
+    (tmp_path / "pulseprogram").write_text(
+        "define list<phase> prepared=<$PHLIST>\ndefine list<phase> ph3={45\n135}\n"
+        "ze\nrepeat, 10u\n(5u prepared^):f2\np1:f2\np1:f3 prepared\np1 ph3\n"
+        "1u ip3*16384\np1 ph3\n1u rp3\ngosc\nlo to repeat times 2\np1:f2\nexit\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events if event["text"] == "(5u prepared^):f2"] == pytest.approx(
+        [5e-6] * (2 if expand else 1))
+    assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == (
+        [15, 75, 45, 135, 75, 15, 135, 225, 75] if expand else [15, 75, 45, 135, 75])
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

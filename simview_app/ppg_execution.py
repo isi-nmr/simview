@@ -9,11 +9,11 @@ from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_bu
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
-    counter_references, integer_value, numeric_value, relation_round, timing_instructions, timing_targets,
+    TIMING_LITERAL, counter_references, integer_value, numeric_value, relation_round, timing_instructions, timing_targets,
 )
 from .ppg_phases import (
-    DIRECT_PHASE, PHASE_ARITHMETIC, apply_phase_pointer_change, direct_phase_key, phase_pointer_changes,
-    phase_program_increments,
+    DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_GROUP, apply_phase_pointer_change, current_phase_entry, direct_phase_key,
+    phase_pointer_changes, phase_program_increments, phase_tables_by_name,
 )
 from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
@@ -331,6 +331,17 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     block_starts = {}
     jumps = {}
     timed = timing_targets(codes)
+    phase_groups = {}
+    phase_setup_delays = {}
+    delay_names = set(structure.get("delay_names", ())) | {name.casefold() for name in timed}
+    if topspin:
+        for index, code in enumerate(codes):
+            for token, symbol, channel in PHASE_GROUP.findall(code):
+                if token.casefold() in delay_names or TIMING_LITERAL.fullmatch(token) or re.fullmatch(r"d\d+", token, re.I):
+                    phase_setup_delays[index] = token
+                phase_groups.setdefault(index, []).append((symbol, int(channel)))
+    if not phase_setup_delays:
+        phase_groups.clear()
     structured = {loop["source_record_index"] for index, loop in loops.items()
                   if loop["source_record_index"] != index}
 
@@ -470,8 +481,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     phase_offsets = {}
     mc_phase_changes = {}
     phase_overrides = {}
-    phase_cursors = dict.fromkeys(legacy_phase_tables.keys() & tracked, 0)
+    relation_phases = legacy_phase_tables.keys() & tracked
+    phase_tables = phase_tables_by_name(structure.get("rf_phase_lists", {})) if phase_groups else {}
+    phase_cursors = dict.fromkeys(relation_phases | phase_tables.keys(), 0)
+    phase_registers = tuple(name for name in phase_cursors if re.fullmatch(r"ph\d+", name))
     saved_phase_cursors = phase_cursors.copy()
+    channel_phases = {}
     mc_fid_positions = defaultdict(int)
     output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
     buffer_count = topspin_buffer_count(parameters)
@@ -555,7 +570,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if index == len(records):
             return expanded, False
         record = records[index]
-        for phase, cursor in phase_cursors.items():
+        for phase in relation_phases:
+            cursor = phase_cursors[phase]
             table = legacy_phase_tables[phase]
             runtime[phase] = phase_overrides.get(
                 phase, (table[cursor % len(table)] + phase_offsets.get(phase, 0) + mc_phase_changes.get(phase, 0)) % 360)
@@ -804,6 +820,19 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 state["runtime_direct_phases"] = {
                     direct_phase_key(expression): float(phase % 360) for expression in phases
                     if (phase := numeric_value(expression, parameters, aliases, values)) is not None}
+            if groups := phase_groups.get(index):
+                applied = []
+                for symbol, channel in groups:
+                    entry = current_phase_entry(symbol, channel, phase_tables, phase_cursors,
+                                                state.get("runtime_phase_offsets", {}), phase_overrides,
+                                                direct_values=state.get("runtime_direct_phases"))
+                    if entry is not None:
+                        channel_phases[channel] = (symbol.casefold().strip().removesuffix("^").rstrip(), entry)
+                        applied.append((channel, symbol, entry[0]))
+                if index in phase_setup_delays:
+                    state["runtime_phase_setup"] = phase_setup_delays[index], applied
+            if channel_phases:
+                state["runtime_channel_phases"] = channel_phases.copy()
             if actions := record.get("topspin_file_actions"):
                 try:
                     writes = output_files.apply(actions, lambda token: value(token, record))
@@ -866,7 +895,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     mc_phase_changes[phase] = (mc_phase_changes.get(phase, 0) + (step if operation == "i" else -step)) % 360
             iteration = None
         if phase_cursors:
-            for phase, operation in phase_pointer_changes(codes[index], phase_cursors):
+            for phase, operation in phase_pointer_changes(codes[index], phase_registers):
                 if phase in phase_cursors:
                     apply_phase_pointer_change(phase, operation, record.get("phase_reset_offset", 0),
                                                phase_cursors, saved_phase_cursors)

@@ -252,6 +252,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if not reference:
             file_list = TIMED_LIST_FILE.fullmatch(code)
             initializer = TIMED_LIST_INITIALIZER.match(code) if code.endswith("}") else None
+            if initializer and initializer[2].casefold() == "phase":
+                continue
             if file_list or initializer:
                 if file_list:
                     kind, name, filename = file_list.groups()
@@ -353,7 +355,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
-                     rf_phase_lists=phase_tables(records, parameters))
+                     rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
                                (gradient_ramp_us, 1e-6, "scanner RAMPTM")):
         if isinstance(time, (int, float)) and math.isfinite(time) and time > 0:

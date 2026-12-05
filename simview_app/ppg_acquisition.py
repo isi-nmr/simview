@@ -29,7 +29,7 @@ TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
 TOPSPIN_PHASE_TERM = r"ph\d+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 TOPSPIN_PHASE_EXPRESSION = rf"ph\d+(?:\s*[+-]\s*(?:{TOPSPIN_PHASE_TERM}))*"
 TOPSPIN_DIRECT_PHASE = rf"ph\s*=\s*({SCALAR_EXPRESSION})"
-TOPSPIN_PULSE_PHASE = rf"(?:{TOPSPIN_PHASE_EXPRESSION}|ph\s*=\s*(?:{SCALAR_EXPRESSION}))"
+TOPSPIN_PULSE_PHASE = rf"(?:ph\s*=\s*(?:{SCALAR_EXPRESSION})|(?:{TOPSPIN_PHASE_EXPRESSION}|[A-Za-z_]\w*)\s*\^?)"
 TOPSPIN_PULSE = re.compile(
     rf"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+({TOPSPIN_PULSE_PHASE}))?"
     rf"(?:\s*:\s*f(\d+)(?:\s+({TOPSPIN_PULSE_PHASE}))?)?", re.I,

@@ -9,7 +9,7 @@ from .ppg_jcamp import parameter_text
 
 
 TIMED_LIST_FILE = re.compile(r"define\s+list\s*<\s*(delay|frequency)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
-TIMED_LIST_INITIALIZER = re.compile(r"(define\s+list\s*<\s*(delay|frequency)\s*>\s+(\w+)\s*=\s*)\{", re.I)
+TIMED_LIST_INITIALIZER = re.compile(r"(define\s+list\s*<\s*(delay|frequency|phase)\s*>\s+(\w+)\s*=\s*)\{", re.I)
 FREQUENCY_LIST_USE = re.compile(
     r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", re.I,
 )
@@ -65,7 +65,9 @@ def timed_list_tokens(kind, filename, raw, roots):
         filename = parameter_text(raw.get(filename[1:], ""))
     if not filename or filename in {".", ".."} or Path(filename).name != filename:
         return ()
-    families = ("vd",) if kind == "delay" else ((f"f{channel[1]}",) if channel else tuple(f"f{i}" for i in range(1, 9)))
+    families = {"delay": ("vd",), "phase": ("phase",)}.get(kind)
+    if families is None:
+        families = (f"f{channel[1]}",) if channel else tuple(f"f{i}" for i in range(1, 9))
     for root in roots:
         for path in (*(root / family / filename for family in families), root / filename):
             if path.is_file():
