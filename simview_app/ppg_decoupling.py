@@ -1,5 +1,6 @@
 """Continuous-wave and composite decoupling state for pulse-program previews."""
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
@@ -273,6 +274,25 @@ def cpd_pulse_spans(cycle, duration, *, elapsed=0.0, limit=512):
                   else (cycle.repeat,) if any(pulse.phase is not None for pulse in cycle.repeat) else ())
 
 
+def resumed_cpd_cycle(cycle, elapsed):
+    """Keep the interrupted timed line and its remaining loop iterations."""
+    prefix_duration = sum(pulse.duration for pulse in cycle.prefix)
+    if elapsed < prefix_duration - 1e-12:
+        group = cycle.prefix
+    elif cycle.repeat:
+        group = cycle.repeat
+        period = sum(pulse.duration for pulse in group)
+        elapsed = max(0.0, elapsed - prefix_duration) % period
+    else:
+        return CpdCycle((), ())
+    edge = 0.0
+    for index, pulse in enumerate(group):
+        edge += pulse.duration
+        if elapsed < edge - min(1e-12, pulse.duration * 1e-6):
+            return CpdCycle(group[index:], cycle.repeat)
+    return CpdCycle((), cycle.repeat)
+
+
 def apply_rf_controls(active, commands, programs, activation=0, bilevel=None):
     if not commands:
         return active
@@ -301,3 +321,29 @@ def rf_control_intervals(scheduled):
             else:
                 spans.append((start, end))
     return [(control, start, end) for control, spans in intervals.items() for start, end in spans]
+
+
+def cpd_preview_windows(scheduled):
+    """Find visible activations and stop their detailed timing at omitted loop work."""
+    timeline = sorted(scheduled, key=lambda row: row[0]["record_index"])
+    indices = [event["record_index"] for event, _, _ in timeline]
+    cuts = set()
+    for event, _, _ in timeline:
+        if event["kind"] != "loop" or event.get("expanded") or (count := event.get("count")) == 1:
+            continue
+        iteration = event.get("iteration")
+        if iteration is None or count is None or iteration + 1 < count:
+            cuts.add(bisect_left(indices, event["record_index"]))
+        if iteration != 0 and event.get("start_record_index") is not None:
+            cuts.add(bisect_left(indices, event["start_record_index"]))
+    windows = {}
+    end = math.inf
+    section = len(cuts)
+    for index in range(len(timeline) - 1, -1, -1):
+        event, start, _ = timeline[index]
+        for control in event.get("rf_started", ()):
+            windows[control] = start, end, section
+        if index in cuts:
+            end = min(start, end)
+            section -= 1
+    return windows

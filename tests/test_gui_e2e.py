@@ -703,6 +703,75 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command,
         plot.close()
 
 
+def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp) -> None:
+    from simview_app.schematic_cursor import waveform_values_at
+
+    program = ("0u cpds2:f2", "13u", "100u do:f2", "0u cpd2:f2 cpd2:f3", "17u",
+               "0u do:f2 do:f3", "11u", "0u cpds2:f2", "10u", "0u do:f2")
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = {
+        "records": [{"source": "demo", "line": line, "text": text} for line, text in enumerate(program, 1)],
+        "parameters": {"pcpd2": 1e-5, "pcpd3": 1e-5},
+        "cpd_program_names": {2: "cycle"},
+        "cpd_program_sources": {"cycle": "1 pcpd:0\npcpd:180\npcpd:270\njump to 1\n"},
+        "execute_counted_loops": True,
+    }
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+
+        def phase_at(time):
+            x = plot.cursor_x_from_time(time * 1e-6)
+            return waveform_values_at(plot, x, plot.cursor_lanes["RF phase"] + 0.4)[1]
+
+        assert phase_at(12) == {"CPDS2 · f2 · cycle": "180°"}
+        assert phase_at(80) == {}
+        assert phase_at(114) == {"CPD2 · f2 · cycle": "180°", "CPD2 · f3 · cycle": "0°"}
+        assert phase_at(125) == {"CPD2 · f2 · cycle": "270°", "CPD2 · f3 · cycle": "180°"}
+        assert phase_at(145) == {"CPDS2 · f2 · cycle": "0°"}
+    finally:
+        plot.close()
+
+
+@pytest.mark.parametrize("restart_in_iteration", [True, False])
+def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path, restart_in_iteration) -> None:
+    from simview_app.ppg_source import evaluate_program, program_records
+    from simview_app.schematic_cursor import waveform_values_at
+
+    opening = ("repeat, 0u cpds2:f2\n13u\n4u do:f2\n0u cpd2:f2\n15u\n" if restart_in_iteration
+               else "0u cpds2:f2\nrepeat, 15u\n")
+    text = opening + "lo to repeat times 5\n30u\n0u do:f2\nexit\n"
+    structure = evaluate_program(program_records(text, tmp_path / "demo"), {"PCPD2": "10", "CPDPRG2": "<cycle>"}, "demo")
+    structure["cpd_program_sources"] = {"cycle": "1 pcpd:0\npcpd:180\npcpd:270\njump to 1\n"}
+    structure["execute_counted_loops"] = True
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = False
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    gui.unresolved_condition = None
+    gui.pulseProgramStructure = structure
+    loop = next(event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    gui.ppg_loop_iterations = {loop["selection_key"]: 2}
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+
+        def phase_at(time):
+            x = plot.cursor_x_from_time(time * 1e-6)
+            return waveform_values_at(plot, x, plot.cursor_lanes["RF phase"] + 0.4)[1]
+
+        assert phase_at(12) == ({"CPDS2 · f2 · cycle": "180°"} if restart_in_iteration else {})
+        assert phase_at(20) == ({"CPD2 · f2 · cycle": "180°"} if restart_in_iteration else {})
+        assert phase_at(35) == {}
+    finally:
+        plot.close()
+
+
 def test_full_ppg_draws_saved_cpd_shapes_at_the_programmed_dwell(qapp, tmp_path) -> None:
     from simview_app.schematic_cursor import waveform_values_at
     from utils.simUtilsBrkr import read_pulse_program_structure

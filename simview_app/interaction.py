@@ -22,7 +22,10 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates
-from .ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle, rf_control_actions, rf_control_delay, rf_control_intervals
+from .ppg_decoupling import (
+    cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
+    rf_control_delay, rf_control_intervals,
+)
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
@@ -769,6 +772,7 @@ class InteractionMixin:
                 "loop_label": record.get("loop_label"),
                 "duration": duration,
                 "duration_token": token if is_delay(token) else None,
+                "rf_active": record.get("rf_active", ()),
             }
 
         events: list[dict] = []
@@ -898,6 +902,8 @@ class InteractionMixin:
                 event["loop_list_indices"] = list_indices
             if "rf_active" in record:
                 event["rf_active"] = record["rf_active"]
+            if "rf_started" in record:
+                event["rf_started"] = record["rf_started"]
             if phase_setup:
                 event["phase_setup"] = phase_setup[1]
             if writes := record.get("topspin_file_writes"):
@@ -1787,10 +1793,14 @@ class InteractionMixin:
         if rf_lane is not None or phase_lane is not None:
             cpd_sources = structure.get("cpd_program_sources", {})
             cpd_cycles = {}
+            cpd_positions = {}
             seen_activations = set()
-            pulse_budget = 4096 if not any(event["kind"] == "loop" and not event.get("expanded")
-                                           for event in events) else 0
-            for control, start, end in rf_control_intervals(scheduled):
+            pulse_budget = 4096
+            windows = None
+            if cpd_sources and any(event["kind"] == "loop" and not event.get("expanded") and event.get("count") != 1
+                                   for event in events):
+                windows = cpd_preview_windows(scheduled)
+            for control, start, end in sorted(rf_control_intervals(scheduled), key=lambda interval: interval[1]):
                 title = f"{control.command.upper()} · f{control.channel}"
                 if control.program:
                     title += f" · {control.program}"
@@ -1801,8 +1811,20 @@ class InteractionMixin:
                     trace.setToolTip(f"{title}\nDuration: {self.format_ppg_duration(end - start)}")
                     cursor_samples(trace, title, x, "Active", channel="RF")
                 restarts = control.command.startswith("cpds") or control.bilevel_register is not None
-                if (not pulse_budget or control in seen_activations or not restarts
-                        or control.program not in cpd_sources):
+                slot = re.fullmatch(r"cpds?(\d+)", control.command)
+                if not pulse_budget or not slot or control.program not in cpd_sources:
+                    continue
+                section = 0
+                if windows is not None:
+                    if (window := windows.get(control)) is None or abs(window[0] - start) > 1e-12:
+                        continue
+                    _, cutoff, section = window
+                    end = min(end, cutoff)
+                    if end <= start:
+                        continue
+                position_key = control.channel, int(slot[1]), section
+                if control in seen_activations:
+                    cpd_positions[position_key] = None
                     continue
                 seen_activations.add(control)
                 key = control.program, control.channel, control.bilevel_register
@@ -1810,9 +1832,13 @@ class InteractionMixin:
                     cpd_cycles[key] = resolve_cpd_cycle(
                         cpd_sources[control.program], structure["parameters"], control.channel,
                         frequency_lists=structure.get("cpd_frequency_lists"), bilevel_register=control.bilevel_register)
-                if cycle := cpd_cycles[key]:
-                    spans = list(cpd_pulse_spans(cycle, end - start, limit=min(pulse_budget, 128)))
+                initial = cpd_cycles[key] if restarts or section == 0 else None
+                cycle = initial if restarts else cpd_positions.get(position_key, initial)
+                if cycle is not None:
+                    duration = end - start
+                    spans = list(cpd_pulse_spans(cycle, duration, limit=min(pulse_budget, 128)))
                     pulse_budget -= len(spans)
+                    cpd_positions[position_key] = resumed_cpd_cycle(cycle, duration)
                     self.render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane, control.channel)
 
         loop_row_ends: list[float] = []

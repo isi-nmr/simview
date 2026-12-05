@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import re
 
+from .ppg_decoupling import rf_control_actions
 from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
 from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count, timing_targets
 from .ppg_phases import phase_pointer_changes
@@ -161,9 +162,12 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         record.get("topspin_acquisition") or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc")
         for record in records
     )
+    rf_controls = (follow_jumps and bool(structure.get("cpd_program_sources"))
+                   and any(rf_control_actions(code.strip()) for code in codes))
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    if not (starts or forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition):
+    executed = forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition or rf_controls
+    if not (starts or executed):
         return records, loops, (), False
     costs = display_costs(codes)
     # Bound bookkeeping records separately from instructions eligible for display.
@@ -214,7 +218,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
             result[-1]["runtime_timing"] = timing
 
     dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
-    if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition):
+    if follow_jumps and (dynamic_counts or executed):
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded, changes,
                 append_record, result, displayed_loops, costs, record_limit)

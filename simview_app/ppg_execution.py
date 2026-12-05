@@ -821,6 +821,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation, bilevel_selection)
             if active:
                 state["rf_active"] = tuple(active[channel] for channel in sorted(active))
+                started = tuple(control for control in state["rf_active"]
+                                if control.activation == instruction_number and control.command.startswith("cpd"))
+                if started:
+                    state["rf_started"] = started
             if record.get("topspin_acquisition") and buffer_count > 1:
                 state["adc_memory_buffer"] = memory_buffer + 1
             if dummy_scan:

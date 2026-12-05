@@ -1232,7 +1232,7 @@ def test_ppg_topspin_scan_decoupling_stops_at_its_programmed_boundary(tmp_path):
 
 
 def test_ppg_topspin_loads_and_resolves_cpd_pulses_for_the_selected_channel(tmp_path):
-    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
+    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle
 
     library = tmp_path / "lists" / "cpd"
     library.mkdir(parents=True)
@@ -1248,6 +1248,12 @@ def test_ppg_topspin_loads_and_resolves_cpd_pulses_for_the_selected_channel(tmp_
     resumed = list(cpd_pulse_spans(cycle, 20e-6, elapsed=45e-6))
     assert [(round(left * 1e6), round(right * 1e6)) for left, right, _ in resumed] == [(0, 17), (19, 20)]
     assert len(list(cpd_pulse_spans(cycle, 300.0, limit=7))) == 7
+    next_line = resumed_cpd_cycle(cycle, 12e-6)
+    left, _, pulse = next(cpd_pulse_spans(next_line, 25e-6))
+    assert left == 0 and pulse.phase == 180
+    next_cycle = resumed_cpd_cycle(cycle, 62e-6)
+    left, _, pulse = next(cpd_pulse_spans(next_cycle, 25e-6))
+    assert left == pytest.approx(2e-6) and pulse.phase == 0
     assert resolve_cpd_cycle("bilev \"l5=nsdone%4+1\"\n1 pcpd:0\njump to 1\n",
                              structure["parameters"], 2) is None
 
