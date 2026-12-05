@@ -1667,6 +1667,35 @@ def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
         plot.close()
 
 
+@pytest.mark.parametrize(("to_navigator", "to_main"), [
+    ("SWITCH_(navigator)", "SWITCH_(job0)"),
+    ("switch_ Navigator", "switch_job0"),
+])
+def test_full_ppg_marks_receiver_job_switches_at_the_start_of_the_delay(qapp, to_navigator, to_main):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    text = (f"20u\n5u {to_navigator}\n7u switch_realtime_tables\n"
+            f"AQ_(Navigator) ADC_START_(Navigator)\n{to_main}\n"
+            "AQ_(job0) ADC_START_(job0)\nexit\n")
+    raw = {"ACQ_jobs": "( 2 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n"
+                       "(300, 1, 0, 0, 0, 1000000, 0, 1, <Navigator>)"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("Navigator.mod")), raw, "Navigator.mod")
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Receiver job ·")]
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == [
+            "Receiver job · Navigator", "Receiver job · job0"]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in markers] == pytest.approx(
+            [20e-6, 182e-6])
+        assert any(abs(time - 20e-6) < 1e-12 for time in plot.cursor_event_times)
+        gates = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert [curve.toolTip() for curve in gates] == ["ADC · 150 µs · Navigator", "ADC · 100 µs · job0"]
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(282e-6)
+    finally:
+        plot.close()
+
+
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

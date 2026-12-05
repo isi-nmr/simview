@@ -16,6 +16,7 @@ ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 ADC_TAG_END = re.compile(rf"((?:\w+\s*,\s*)?)adc_end_infotag_?\s*\(\s*(\w+)\s*,\s*({CARRIER_DURATION})\s*\)", re.I)
+ADC_SWITCH = re.compile(r"\bswitch_(?!realtime_tables\b)(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gosc|goscnp)([1-8])?\b)(.*)", re.I)
 TOPSPIN_ADC = re.compile(
@@ -348,6 +349,7 @@ def receiver_jobs(encoded):
 def attach_receiver_gates(events, structure):
     """Attach the selected receiver gate to each active acquisition instruction."""
     jobs = structure.get("receiver_jobs", {})
+    multiple_jobs = len({job.index for job in jobs.values()}) > 1
     parameters = structure.get("parameters", {})
     nominal_ms = parameters.get("PVM_SpecAcquisitionTime", parameters.get("PVM_AcquisitionTime"))
     nominal_duration = (nominal_ms * 1e-3 if isinstance(nominal_ms, (int, float))
@@ -402,6 +404,8 @@ def attach_receiver_gates(events, structure):
             # wait through an unacquired echo or alongside a running gate.
             if gate or key not in gated_jobs:
                 event.update(adc_start=token, adc_gate=duration)
+                if multiple_jobs and (job := jobs.get(token.casefold())):
+                    event["adc_job_title"] = job.title or token
                 if (setup := pending.pop(key, None)) is not None:
                     event["adc_phase"] = setup.get("adc_setup_phase")
             if acquisition:

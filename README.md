@@ -116,6 +116,8 @@ ParaVision's `ADC_INIT_` uses the saved `DE` for receiver preparation,
 including the expanded form from `MRI.include`. `ADC_START_` and `AQ_`
 each use the duration of their named job. `ADC_END_INFOTAG_` preserves
 the programmed completion delay.
+`SWITCH_` marks the receiver job selection at the start of its delay.
+ADC windows identify their job when a program has multiple receiver jobs.
 Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.

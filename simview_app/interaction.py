@@ -22,7 +22,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import (
-    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates, topspin_dwell_windows,
+    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, TOPSPIN_PULSE_PHASE, attach_receiver_gates, topspin_dwell_windows,
 )
 from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
@@ -860,6 +860,7 @@ class InteractionMixin:
                 continue
             text = str(record.get("text", "")).strip()
             lowered = text.lower()
+            receiver_switch = ADC_SWITCH.search(codes[record_index])
             if marker := MODULE_MARKER.match(text):
                 if marker[1].casefold() == "begin":
                     module_stack.append(marker[2])
@@ -891,6 +892,8 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
+            elif receiver_switch:
+                kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
                 # after this line. The call itself has no duration or physical
@@ -939,6 +942,13 @@ class InteractionMixin:
                     event["adc_fid_index"] = record["adc_fid_index"]
                 if "adc_memory_buffer" in record:
                     event["adc_memory_buffer"] = record["adc_memory_buffer"]
+            if receiver_switch:
+                name = receiver_switch[1]
+                job = structure.get("receiver_jobs", {}).get(name.casefold())
+                event["receiver_switch"] = (job.title or name) if job else name
+                if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
+                    duration_token = None
+                    event["duration"] = 0.0
             if kind == "rf" and trains:
                 scheduled = []
                 pulses = []
@@ -1975,6 +1985,8 @@ class InteractionMixin:
                     caption = f"{adc_lane} · {self.format_ppg_duration(gate)}"
                     if event.get("adc_nominal_duration"):
                         caption += " (nominal)"
+                    if title := event.get("adc_job_title"):
+                        caption += f" · {title}"
                     if (fid_index := event.get("adc_fid_index")) is not None:
                         caption += f" · FID {fid_index + 1}"
                     if (memory_buffer := event.get("adc_memory_buffer")) is not None:
@@ -2019,6 +2031,10 @@ class InteractionMixin:
                 event_times.add(physical_start)
             for name, value, description, color in annotations:
                 annotate_timing(name, value, description, color, left, right, event)
+            if job := event.get("receiver_switch"):
+                event_times.add(physical_start)
+                annotate_timing("Receiver job", job, "Load receiver settings for the next acquisition.",
+                                _PPG_FREQUENCY_COLOR, left, right, event)
             for channel, symbol, degrees in event.get("phase_setup", ()):
                 event_times.add(physical_end)
                 annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°", f"Programmed phase · {symbol}",
