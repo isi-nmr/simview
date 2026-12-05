@@ -673,6 +673,57 @@ def test_full_ppg_topspin_rectangular_gradients_switch_and_hold(qapp, tmp_path):
         plot.close()
 
 
+@pytest.mark.parametrize("alignment, rf_start, gradient_start, rf_us, gradient_us", [
+    (None, 0, 0, 80, 120), ("center", 20, 0, 80, 120), ("ralign", 40, 0, 80, 120),
+    ("center", 0, 20, 120, 80),
+])
+def test_full_ppg_topspin_overlays_rf_and_legacy_gradient_tracks(
+    qapp, tmp_path, alignment, rf_start, gradient_start, rf_us, gradient_us,
+):
+    from simview_app.schematic_cursor import waveform_values_at
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqus").write_text(
+        f"##$P= (1..2)\n{rf_us} {gradient_us}\n##$GPX= (0..0)\n0\n##$GPY= (0..0)\n0\n"
+        "##$GPZ= (0..0)\n40\n##$GPNAM= (0..0)\n<tiny>\n"
+    )
+    library = tmp_path / "lists" / "gp"
+    library.mkdir(parents=True)
+    (library / "tiny").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n0.5\n1\n##END=\n")
+    tracks = "(p1 ph1):f1 (p2:gp0)"
+    if alignment:
+        tracks = f"({alignment} {tracks})"
+    (tmp_path / "pulseprogram").write_text(f"{tracks}\n50u\nexit\nph1= 1\n")
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    events = gui.build_full_ppg_schematic_events()
+    event, = [event for event in events if event["kind"] == "rf"]
+    gradient = event["parallel_gradient"]
+    pulse, = event["rf_pulses"]
+    assert event["duration"] == pytest.approx(120e-6)
+    assert (pulse["rf_start_offset"], gradient["gradient_start_offset"]) == pytest.approx(
+        (rf_start * 1e-6, gradient_start * 1e-6)
+    )
+    assert pulse["programmed_phase_entry"][0] == 90
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+
+        def gradient_at(time_us):
+            return waveform_values_at(plot, plot.cursor_x_from_time(time_us * 1e-6), plot.cursor_lanes["Gz"] + .1)[1]
+
+        assert gradient_at(gradient_start + .75 * gradient_us) == {"Gz": "40%"}
+        assert gradient_at(140) == {}
+        if gradient_start:
+            assert gradient_at(10) == {}
+            assert gradient_at(110) == {}
+    finally:
+        plot.close()
+
+
 def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

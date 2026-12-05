@@ -869,7 +869,7 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             rf_commands = rf_control_actions(codes[record_index])
-            trains = rf_trains(codes[record_index], pulse_names, is_delay, pulse_lists)
+            trains = rf_trains(record.get("rf_track_code", codes[record_index]), pulse_names, is_delay, pulse_lists)
             if phase_setup := record.get("runtime_phase_setup"):
                 duration_token, _ = phase_setup
                 kind = "delay"
@@ -954,6 +954,18 @@ class InteractionMixin:
                         track.append(segment)
                     scheduled.append((alignment, track))
                 event.update(pulses[0])
+                if gradient := record.get("parallel_gradient_track"):
+                    alignment, token, instruction = gradient
+                    gradient_track = {
+                        "duration_token": token, "gradient_instruction": instruction,
+                        "duration": self.resolve_ppg_duration(token, delay_aliases, list_indices=list_indices,
+                                                              runtime_timing=record.get("runtime_timing")),
+                        "source": event["source"], "line": event["line"], "text": text,
+                        "gradient_list_indices": record.get("gradient_list_indices"),
+                        "runtime_gradient_registers": record.get("runtime_gradient_registers"),
+                    }
+                    scheduled.append((alignment, [gradient_track]))
+                    event["parallel_gradient"] = gradient_track
                 if len(scheduled) == 1 and len(scheduled[0][1]) == 1:
                     duration_token = event["duration_token"]
                 else:
@@ -1808,8 +1820,9 @@ class InteractionMixin:
         plot.cursor_time_from_x = lambda x: np.interp(x, display_edges, physical_edges)
         plot.cursor_x_from_time = display_time
         plot.cursor_time_is_estimated = any(
-            event.get("duration") is None
-            and (event["kind"] in {"rf", "gradient", "acquisition"} or event.get("duration_token"))
+            (event.get("duration") is None
+             and (event["kind"] in {"rf", "gradient", "acquisition"} or event.get("duration_token")))
+            or ("parallel_gradient" in event and event["parallel_gradient"]["duration"] is None)
             for event in events
         )
         if parallel_clock or dwell_windows:
@@ -1820,8 +1833,11 @@ class InteractionMixin:
         next_gradient_times = np.empty(len(positioned))
         following_gradient = physical_edges[-1]
         for index in range(len(positioned) - 1, -1, -1):
+            event = positioned[index][0]
+            if track := event.get("parallel_gradient"):
+                following_gradient = scheduled[index][1] + track["gradient_start_offset"]
             next_gradient_times[index] = following_gradient
-            if positioned[index][0]["kind"] in {"gradient", "epi_readout"}:
+            if event["kind"] in {"gradient", "epi_readout"}:
                 following_gradient = scheduled[index][1]
         total_width = max(display_edges[-1], 1.0)
         plot.setXRange(0.0, total_width, padding=0.015)
@@ -2053,6 +2069,27 @@ class InteractionMixin:
                     item.setPos(center, lanes["RF"] + .78)
                     plot.addItem(item)
                     rf_label_end = label_right
+                if track := event.get("parallel_gradient"):
+                    start = physical_start + track["gradient_start_offset"]
+                    length = track["duration"]
+                    end = start + length if length is not None else physical_end
+                    grad_left, grad_right = map(float, display_time((start, end)))
+                    event_times.update((start, end))
+                    if (samples := track.get("compiled_gradient_samples")) is not None and length and length > 0:
+                        times = np.arange(samples.shape[-1]) * length / samples.shape[-1]
+                        self.render_recorded_ppg_gradient(
+                            plot, track, grad_left, grad_right, (times, samples), gradient_states, gradient_colors, lanes,
+                            origin="programmed", sample_positions=display_time(start + times),
+                        )
+                    else:
+                        for axis in _PPG_GRADIENTS:
+                            if axis in lanes:
+                                height = lanes[axis] + unresolved_height
+                                curve = plot.plot([grad_left, grad_right], [height, height], pen=placeholder_pen)
+                                curve.setToolTip(f"{axis} programmed gradient unavailable\n{track['source']}:{track['line']}")
+                                cursor_samples(curve, axis, [grad_left, grad_right], "Unresolved", "%")
+                    gradient_states = [[0.0], [0.0], [0.0]]
+                    gradient_ramp_ends = [grad_right] * 3
             elif kind == "gradient":
                 waveform = event.get("compiled_gradient_samples")
                 if waveform is not None and duration is not None and duration > 0:

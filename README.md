@@ -147,6 +147,9 @@ the corresponding `calgrad` or `calclc` value. Legacy `:gpM` commands
 use the saved axis amplitudes and available JCAMP gradient tables. Their
 durations can be fixed (`10mp`), a pulse register, or a named pulse with a
 multiplier (`gradPulse*3.33`).
+A parenthesized legacy gradient such as `(p47:gp0)` can run on a parallel
+track alongside RF. The preview aligns the tracks together and advances time
+past the last track to finish.
 TopSpin `gron0`–`gron31` apply the saved `GPX`, `GPY`, and `GPZ` levels,
 including amplitude multipliers. The levels hold across subsequent delays
 and pulses. `gron` switches levels immediately and `groff` switches them off

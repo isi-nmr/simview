@@ -158,5 +158,7 @@ def schedule_rf_trains(trains):
         for segment in segments:
             if "rf_channel" in segment:
                 segment["rf_start_offset"] = offset
+            elif "gradient_instruction" in segment:
+                segment["gradient_start_offset"] = offset
             offset += segment.get("duration") or 0
     return max(origin + length for origin, length in zip(origins, lengths)) - start or None

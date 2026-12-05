@@ -10,6 +10,7 @@ import numpy as np
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
 from .ppg_loops import ASSIGNMENT, CARRIER_DURATION
+from .ppg_rf import GLOBAL_ALIGNMENT, RF_GROUP
 from .ppg_timed_lists import NUMBER
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
@@ -60,6 +61,19 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
     waveform_names = re.findall(r"<([^<>]*)>", shape_table)
     first_shape = int(header[1]) if (header := INDEXED_ARRAY_HEADER.match(shape_table)) else 0
     loaded = set()
+
+    def shape_instruction(gradient):
+        _, literal_duration, duration, number, factor = gradient.groups()
+        shape = f"__simview_topspin_gp_{number}"
+        index = int(number) - first_shape
+        if 0 <= index < len(waveform_names) and number not in loaded:
+            loaded.add(number)
+            if samples := read_gradient_table(waveform_names[index], directories):
+                parameters[shape] = samples
+        gain = factor or ""
+        components = ", ".join(f"gp{axis}{number}{gain} * {shape}()" for axis in "xyz")
+        return literal_duration or duration, f"grad_shape<magnet_coord>{{{components}}}"
+
     for record in records:
         code = record["text"].partition(";")[0].strip()
         if topspin and (rectangular := TOPSPIN_RECTANGULAR_GRADIENT.fullmatch(code)):
@@ -76,18 +90,20 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
                 parameters[table[1]] = samples
                 names.add(table[1])
         elif gradient := TOPSPIN_GRADIENT.fullmatch(code):
-            label, literal_duration, duration, number, factor = gradient.groups()
-            shape = f"__simview_topspin_gp_{number}"
-            index = int(number) - first_shape
-            if 0 <= index < len(waveform_names) and number not in loaded:
-                loaded.add(number)
-                if samples := read_gradient_table(waveform_names[index], directories):
-                    parameters[shape] = samples
-            gain = factor or ""
-            components = ", ".join(f"gp{axis}{number}{gain} * {shape}()" for axis in "xyz")
+            label = gradient[1]
+            duration, instruction = shape_instruction(gradient)
             prefix = f"{label}, " if label else ""
-            record = {**record, "text": f"{prefix}{literal_duration or duration} grad_shape<magnet_coord>{{{components}}}",
+            record = {**record, "text": f"{prefix}{duration} {instruction}",
                       "source_text": record["text"]}
+        elif topspin and re.search(r":\s*gp\d", code, re.I):
+            tracks = [(group, gradient) for group in RF_GROUP.finditer(code) if group[3] is None
+                      and (gradient := TOPSPIN_GRADIENT.fullmatch(group[2].strip()))]
+            if len(tracks) == 1:
+                (group, gradient), = tracks
+                alignment = group[1] or ((global_alignment := GLOBAL_ALIGNMENT.match(code)) and global_alignment[1])
+                duration, instruction = shape_instruction(gradient)
+                record = {**record, "rf_track_code": code[:group.start()] + " " + code[group.end():],
+                          "parallel_gradient_track": ((alignment or "lalign").casefold(), duration, instruction)}
         prepared.append(record)
     return prepared, names
 
@@ -245,6 +261,13 @@ class ProgramGradientView:
             return events
         parameters = self.pulseProgramStructure["parameters"]
         for event in events:
+            if track := event.get("parallel_gradient"):
+                registers = track.get("runtime_gradient_registers")
+                track["compiled_gradient_samples"] = gradient_samples(
+                    track["gradient_instruction"], ChainMap(registers, parameters) if registers else parameters,
+                    dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                    list_indices=track.get("gradient_list_indices"),
+                )
             command = event.get("gradient_command")
             if command in ("grad_ramp", "grad_off", "groff") and BARE_TRANSITION.match(event["text"]):
                 event.update(duration=0.0, duration_token=None)
