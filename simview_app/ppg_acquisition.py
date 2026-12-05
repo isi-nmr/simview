@@ -6,7 +6,7 @@ from itertools import chain
 import math
 import re
 
-from .ppg_jcamp import ARRAY_HEADER
+from .ppg_jcamp import ARRAY_HEADER, parameter_text
 from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
 from .ppg_loops import CARRIER_DURATION, DURATION_MULTIPLIER, TIMING_DECLARATION, duration_base, scheduled_loop_cuts
 from .ppg_signals import realtime_bits
@@ -22,6 +22,9 @@ ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 ADC_TAG_END = re.compile(rf"((?:\w+\s*,\s*)?)adc_end_infotag_?\s*\(\s*(\w+)\s*,\s*({CARRIER_DURATION})\s*\)", re.I)
+SCAN_TAG_MODULE = re.compile(r";\s*exec_(begin|end)\s+AdcEnd_InfoTag\b", re.I)
+SCAN_TAG_LATCH = re.compile(r"\brcen\s*$", re.I)
+SCAN_TAG_COUNTERS = ("info0", "info1", "info2", "info3")
 ADC_SWITCH = re.compile(r"\bswitch_(?!realtime_tables\b)(?:\s*\(\s*)?(\w+)\b", re.I)
 RECEIVER_GAIN_USE = re.compile(r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*:\s*f([1-8])\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
@@ -344,6 +347,31 @@ class ReceiverJob:
     @property
     def duration(self):
         return self.complex_samples / self.sweep_width_hz
+
+
+def scan_tag_commands(records, raw):
+    """Recognize the scan-tag macro and the receiver commands it expands to."""
+    enabled = parameter_text(raw.get("ACQ_ScanTagsEnabled", "")).strip().casefold() not in {"no", "false", "0"}
+    in_tag_module = False
+    latched = False
+    for record in records:
+        text = record["text"]
+        code, separator, comment = text.partition(";")
+        if marker := SCAN_TAG_MODULE.match(text.lstrip()):
+            in_tag_module = marker[1].casefold() == "begin"
+            latched = False
+        job = None
+        if macro := ADC_TAG_END.fullmatch(code.strip()):
+            label, job, delay = macro.groups()
+            # The tag write and receiver completion share this delay.
+            record = {**record, "text": f"{label}{delay} ADC_END_({job}){separator}{comment}", "source_text": text}
+        elif in_tag_module:
+            if SCAN_TAG_LATCH.search(code):
+                latched = True
+            elif latched and (end := ADC_END.search(code)):
+                job = end[1]
+                latched = False
+        yield {**record, "scan_tag_job": job} if job and enabled else record
 
 
 def receiver_rows(encoded, pattern):

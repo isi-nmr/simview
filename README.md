@@ -124,6 +124,10 @@ fields from `ACQ_jobs` and `ACQ_RxFilterInfo`. Filter wait values retain
 their stored microseconds, so the pulse program can convert them to
 seconds as it does on the scanner. The manual's `minTime` spelling
 resolves to the `waitTime` field.
+ParaVision's `ADC_END_INFOTAG_` shows the four scan tags at receiver
+completion, including when the macro is expanded by `MRI.include`. The
+preview follows counter changes through the selected loop iteration and
+marks `-1` tags as values supplied by an external real-time register.
 TopSpin's inline `list<receiverGain>` declarations show the requested gain
 at each logical receiver change. The preview follows the list pointer
 through loops and uses explicit indices without changing that pointer.

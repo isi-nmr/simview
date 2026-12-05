@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import (
-    ADC_TAG_END, TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_gain_values, receiver_jobs, receiver_numeric_fields,
+    TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_gain_values, receiver_jobs, receiver_numeric_fields,
+    scan_tag_commands,
 )
 from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
 from .ppg_gradients import prepare_topspin_gradients
@@ -275,14 +276,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 normalized_records.append({**statement, "text": "exit", "source_text": statement["text"],
                                            "setup_cycle_end": True})
                 continue
-            if tag_end := ADC_TAG_END.fullmatch(code.strip()):
-                prefix, job, delay = tag_end.groups()
-                # The tag write and receiver completion share this delay.
-                code = f"{prefix}{delay} ADC_END_({job})"
-                statement = {**statement, "text": code + separator + comment, "source_text": statement["text"]}
             joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
             normalized_records.append(statement if joined == code else {**statement, "text": joined + separator + comment})
-    records = normalized_records
+    records = list(scan_tag_commands(normalized_records, raw))
 
     parameters = parameter_values(raw)
     parameters.update(receiver_numeric_fields(raw))

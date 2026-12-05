@@ -1864,6 +1864,52 @@ def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
 
 
 @pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_full_ppg_reports_scan_tags_in_the_selected_iteration(qapp, expand, enabled):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_loop_iterations = {}
+    gui.ppg_expanded_loops = {}
+    text = '''\
+"info0 = 0"
+"info1 = -1"
+first, 5u
+"info0 = info0 + 1"
+ADC_END_INFOTAG_(Navigator, 130u)
+lo to first times 3
+"info3 = info0 + 7"
+ADC_END_INFOTAG(job0, 130u)
+exit
+'''
+    raw = {"ACQ_ScanTagsEnabled": "Yes" if enabled else "No"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("scan-tags")), raw, "scan-tags")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve.toolTip().splitlines() for curve in plot.listDataItems()
+                   if curve.toolTip().startswith("Scan tags")]
+        if enabled:
+            expected_values = (1, 2, 3) if expand else (1,)
+            assert [marker[0] for marker in markers] == ["Scan tags · Navigator"] * len(expected_values) + [
+                "Scan tags · job0"]
+            assert [marker[1] for marker in markers] == [f"info0 · {value}" for value in (*expected_values, 3)]
+            assert all(marker[2:4] == ["info1 · External register", "info2 · Unresolved"] for marker in markers)
+            assert markers[-1][4] == "info3 · 10"
+        else:
+            assert not markers
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(535 if expand else 265)
+        if enabled and not expand:
+            loop = next(event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop")
+            gui.ppg_loop_iterations[loop["selection_key"]] = 2
+            tags = [event["scan_tags"] for event in gui.build_full_ppg_schematic_events() if "scan_tags" in event]
+            assert tags == [("Navigator", (3, -1, None, None)), ("job0", (3, -1, None, 10))]
+    finally:
+        plot.close()
+
+
+@pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_resolves_paravision_receiver_record_fields(qapp, expand):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

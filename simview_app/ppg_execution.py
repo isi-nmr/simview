@@ -6,7 +6,9 @@ import math
 import operator
 import re
 
-from .ppg_acquisition import TOPSPIN_DUMMY_COUNTS, TopSpinOutputFiles, topspin_buffer_count, topspin_receiver_channel
+from .ppg_acquisition import (
+    SCAN_TAG_COUNTERS, TOPSPIN_DUMMY_COUNTS, TopSpinOutputFiles, topspin_buffer_count, topspin_receiver_channel,
+)
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
 from .ppg_gradients import GRADIENT_VALUE_REGISTER, has_gradient_register_assignments, with_gradient_list_indices
 from .ppg_loops import (
@@ -495,7 +497,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                      for index, jump in jumps.items() if start <= index < end):
                 zero_skip.add(end)
 
-    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands
+    tagged_scans = any(record.get("scan_tag_job") for record in records)
+    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands or tagged_scans
             or power_commands or inline_power_commands or power_assignments
             or has_pulse_list_index_assignments(codes, structure) or has_gradient_register_assignments(codes)) and not any(
             record.get("unsupported_relation") or record.get("unsupported_topspin_mc") for record in records):
@@ -553,6 +556,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     expressions.extend(expression for _, expression in pointer_assignments.values())
     tracked = counter_references(expressions, aliases)
     tracked.update(timed)
+    if tagged_scans:
+        tracked.update(SCAN_TAG_COUNTERS)
     tracked.update(counter_references((increment for updates in timing_updates.values()
                                        for _, increment, operation in updates if operation != "r"), aliases))
     legacy_phase_tables = {name: table for (name, channel), table in structure.get("rf_phase_lists", {}).items()
@@ -936,6 +941,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[acquisition_receiver], 0) > 0
             state = {}
+            if record.get("scan_tag_job"):
+                state["runtime_scan_tags"] = tuple(integer_value(name, parameters, aliases, values) for name in SCAN_TAG_COUNTERS)
             for selector, channel, position, unit in power_commands.get(index, ()):
                 if unit is not None:
                     number = numeric_value(selector, parameters, aliases, values)

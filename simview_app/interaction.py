@@ -22,7 +22,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import (
-    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, TOPSPIN_PULSE_PHASE, attach_receiver_gates,
+    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PULSE_PHASE, attach_receiver_gates,
     receiver_gain_changes, topspin_dwell_windows, topspin_receiver_phase_segments,
 )
 from .ppg_decoupling import (
@@ -1029,6 +1029,10 @@ class InteractionMixin:
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
                     duration_token = None
                     event["duration"] = 0.0
+            if scan_tag_job := record.get("scan_tag_job"):
+                job = structure.get("receiver_jobs", {}).get(scan_tag_job.casefold())
+                tags = record.get("runtime_scan_tags", (None,) * len(SCAN_TAG_COUNTERS))
+                event["scan_tags"] = ((job.title or scan_tag_job) if job else scan_tag_job, tags)
             if control_action:
                 event["execution_control"] = control_action
             if gain_changes:
@@ -2242,6 +2246,13 @@ class InteractionMixin:
                 annotate_timing(f"Receiver gain f{channel}", f"{gain:g}" if gain is not None else "Unresolved",
                                 f"Requested gain from {symbol}. The receiver selects the nearest supported setting.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
+            if scan_tags := event.get("scan_tags"):
+                job, tags = scan_tags
+                labels = {-1: "External register", None: "Unresolved"}
+                description = "\n".join(f"{name} · {labels.get(value, value)}"
+                                        for name, value in zip(SCAN_TAG_COUNTERS, tags, strict=True))
+                event_times.add(physical_start)
+                annotate_timing("Scan tags", job, description, _PPG_FREQUENCY_COLOR, left, right, event)
             if event.get("channel_join"):
                 event_times.add(physical_start)
                 annotate_timing("Channel synchronization", "Resume", "All branches reach the barrier. Firmware latency is unavailable.",

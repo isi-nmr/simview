@@ -79,7 +79,7 @@ def read_pulse_program_structure(
     rf_shape_libraries: tuple[Path, ...] = (),
 ) -> dict[str, object]:
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
-    from simview_app.ppg_acquisition import receiver_jobs, receiver_numeric_fields
+    from simview_app.ppg_acquisition import receiver_jobs, receiver_numeric_fields, scan_tag_commands
     from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
     from simview_app.ppg_loops import SHIM_RAMP
     from simview_app.ppg_preprocess import join_topspin_relations, preprocess_saved_topspin
@@ -228,6 +228,7 @@ def read_pulse_program_structure(
             parameters[name] = pulse_values[index]
     origin_path = find_origin_acquisition_path(sim_path)
     saved_jobs = {}
+    saved_acquisition = {}
     for folder in dict.fromkeys((local_path, local_path.parent, origin_path)):
         if folder is None:
             continue
@@ -237,8 +238,10 @@ def read_pulse_program_structure(
             continue
         saved_jobs = receiver_jobs(acquisition.get("ACQ_jobs", ""))
         if saved_jobs:
+            saved_acquisition = acquisition
             parameters.update(receiver_numeric_fields(acquisition))
             break
+    records = list(scan_tag_commands(records, saved_acquisition))
     if origin_path is not None:
         try:
             method_text = (origin_path / "method").read_text(errors="replace")

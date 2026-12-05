@@ -2605,6 +2605,42 @@ def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     assert structure["parameters"]["ACQ_jobs.swh"] == [1e6]
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_ppg_resolves_scan_tags_in_expanded_receiver_subroutine(tmp_path, enabled):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = '''\
+subroutine AdcEnd_InfoTag(any job, any adcDel)
+{
+    if (ACQ_ScanTagsEnabled)
+    {
+        "adcEndInfoTagDel = adcDel - 0.125u"
+        0.125u rcen
+        adcEndInfoTagDel eoscnpzbwrif_ job
+    }
+    else
+    {
+        adcDel eoscnpzbwrif_ job
+    }
+}
+define delay adcEndInfoTagDel
+"info0 = 5"
+subr AdcEnd_InfoTag(job0, 130u)
+exit
+'''
+    raw = {"ACQ_ScanTagsEnabled": str(int(enabled))}
+    records = expand_subroutines(program_records(text, tmp_path / "program.ppg"), raw)
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, raw, "program.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event["duration"] for event in events) == pytest.approx(130e-6)
+    tags = [event["scan_tags"] for event in events if "scan_tags" in event]
+    assert tags == ([("job0", (5, None, None, None))] if enabled else [])
+
+
 def test_compiled_program_listing_keeps_print_message_and_source_position(tmp_path):
     message = 'print "warning: check goto flags; continue"'
     (tmp_path / "_FCube1.output").write_text(f'Pulse program output\n7 "\'demo.ppg\': line 17--->{message}"\n')
