@@ -1264,8 +1264,9 @@ def test_full_ppg_follows_gcon_function_and_modifier_references(
     plot.close()
 
 
+@pytest.mark.parametrize("recorded_b0", [False, True])
 def test_full_ppg_decodes_sampled_gradient_points_and_their_adc_window(
-    qapp: QtWidgets.QApplication, tmp_path: Path,
+    qapp: QtWidgets.QApplication, tmp_path: Path, recorded_b0: bool,
 ) -> None:
     from utils.simUtilsBrkr import read_pulse_program_structure
 
@@ -1288,8 +1289,10 @@ def test_full_ppg_decodes_sampled_gradient_points_and_their_adc_window(
         "Shaped 0.000, 0 3: 0 0 0 0 1\n"
         "Shaped 0.000, 0 3: 0 0 0 1 1\n"
         "Shaped 0.000, 0 3: 0 0 0 2 0\n"
-        "Gcon: Gradient Points to Function Relation\n----\n"
+        + ("Shaped 0.000, 0 3: 0 0 0 2 1\n" if recorded_b0 else "")
+        + "Gcon: Gradient Points to Function Relation\n----\n"
         " 0: 1 1 0.5 -1\n 1: 2 2 -0.25 -1\n"
+        " 2: 1 1 0.1 -1\n"
         "Gcon: Gradient Shape Values\n----\n"
         "shape 1: 3 items\n----\n0.2 -0.4 0\n"
         "shape 2: 3 items\n----\n0 0.8 0\n"
@@ -1306,7 +1309,41 @@ def test_full_ppg_decodes_sampled_gradient_points_and_their_adc_window(
     adc = next(curve for curve in curves if curve.toolTip() == "ADC · 10 µs")
     assert np.ptp(adc.getData()[0]) == pytest.approx(.2)
     assert not any("unknown" in curve.toolTip() for curve in curves)
+    if recorded_b0:
+        b0, = [curve for curve in curves if curve.toolTip().startswith("B0 correction")]
+        x = plot.cursor_x_from_time(6e-6)
+        assert waveform_values_at(plot, x, plot.cursor_lanes["B0"] + .1)[1] == {"B0": "-4"}
     plot.close()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_full_ppg_uses_saved_b0_expression_with_xyz_only_compiler_output(qapp, tmp_path, nested):
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqp").touch()
+    (tmp_path / "method").write_text("##$FieldGain=12\n##$FieldShape=( 3 )\n0 0.5 1\n"
+                                    "##$FieldScale=( 2 )\n1 2\n")
+    simulation = tmp_path / "mrScanSim" if nested else tmp_path
+    simulation.mkdir(exist_ok=True)
+    (simulation / "_FCube1.output").touch()
+    (simulation / "pulseprogram.precomp").write_text(
+        "define list<grad_shape> field = {$FieldShape}\n"
+        "define list<grad_scalar> scale = {$FieldScale}\nscale.inc\n"
+        "30u grad_shape<xyzb0>{0,0,0,field()*FieldGain*scale}\n"
+        "10u grad_off<xyzb0,0u>\nexit\n"
+    )
+    (simulation / "_GCube.output").write_text(
+        "n_gpoints = 2, n_slices = 1\ndigsgradchanmap = 0, 1, 2, 3\n"
+        "Gcon: Gradient Points\n----\n"
+        + ("Shaped 0, 0 3: 0 0 0 0 0\nRamped 0, 0 1: 0 0 0 0 0\n" * 3)
+    )
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.pulseProgramStructure = read_pulse_program_structure(str(simulation), "demo.ppg", include_recorded_gradients=False)
+    events = gui.build_full_ppg_schematic_events()
+    assert events[0]["compiled_gradient_samples"].shape == (3, 3)
+    assert events[0]["b0_samples"].tolist() == [0, 12, 24]
+    assert events[1]["b0_samples"].tolist() == [0]
 
 
 def test_full_ppg_decodes_a_sampled_shape_with_a_phase_encoding_list(

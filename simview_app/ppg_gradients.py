@@ -14,6 +14,7 @@ from .ppg_rf import GLOBAL_ALIGNMENT, RF_GROUP
 from .ppg_timed_lists import NUMBER
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
+B0_GRADIENT = re.compile(r"\bgrad_(?:shape|ramp)\s*<\s*([^<>]*)\s*>\s*\{([^}]*)\}", re.I)
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
@@ -305,7 +306,7 @@ def with_gradient_list_indices(records, parameters, names):
 def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None,
                      vector_lists=(), b0=False):
     """Evaluate axis expressions or one vector expression with a sample axis."""
-    match = SHAPED_GRADIENT.search(text.partition(";")[0])
+    match = (B0_GRADIENT if b0 else SHAPED_GRADIENT).search(text.partition(";")[0])
     if not match:
         return None
     qualifiers = {option.strip().casefold() for option in (match[1] or "").split(",")}
@@ -423,6 +424,21 @@ class ProgramGradientView:
     def build_full_ppg_schematic_events(self):
         events = super().build_full_ppg_schematic_events()
         if not self.pulseProgramStructure.get("source_program"):
+            saved = self.pulseProgramStructure.get("saved_b0_source", {})
+            for event in events:
+                options = {option.casefold() for option in event.get("gradient_options", ())}
+                if "xyzb0" not in options or "b0_samples" in event:
+                    continue
+                command = event["gradient_command"]
+                if command == "grad_off":
+                    event["b0_samples"] = np.zeros(1)
+                elif saved and command in ("grad_shape", "grad_ramp"):
+                    samples = b0_waveforms(
+                        event["text"], saved["parameters"], saved["parameter_dimensions"],
+                        event.get("phase_encode_indices", [0]), event.get("indexed_gradient_lists", ()),
+                        event.get("saved_b0_indices") or event.get("gradient_list_indices"),
+                    )
+                    event["b0_samples"] = samples.ravel() if command == "grad_ramp" and samples is not None else samples
             return events
         parameters = self.pulseProgramStructure["parameters"]
         dimensions = self.pulseProgramStructure.get("parameter_dimensions")

@@ -29,7 +29,7 @@ from .ppg_decoupling import (
     rf_control_delay, rf_control_intervals,
 )
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
-from .ppg_gradients import gradient_binary, indexed_parameter
+from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
 from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, trigger_label, ttl_labels
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
@@ -828,6 +828,11 @@ class InteractionMixin:
         point_indices = ({index: point_order[original] for index, original in original_points.items()}
                          if len(point_order) == len(point_targets) else {})
         waveforms = structure.get("sampled_gradient_points", {})
+        b0_points = structure.get("compiled_b0_points", {})
+        saved_b0 = structure.get("saved_b0_source", {})
+        b0_pointers = with_gradient_list_indices(
+            active_records, saved_b0["parameters"], saved_b0["gradient_scalar_lists"],
+        ) if saved_b0 else active_records
         gcon_blocks = {}
         for control, code in enumerate(codes):
             if not re.search(r"\bgc_control$", code, re.IGNORECASE):
@@ -1128,6 +1133,10 @@ class InteractionMixin:
                 event["gradient_order"] = gradient_order
                 gradient_order += 1
                 point = point_indices.get(record_index)
+                if saved_b0:
+                    event["saved_b0_indices"] = b0_pointers[record_index].get("gradient_list_indices")
+                if point in b0_points and "xyzb0" in {option.casefold() for option in event["gradient_options"]}:
+                    event["b0_samples"] = b0_points[point]
                 if point is not None:
                     if point_targets[point] is not None:
                         event["compiled_ramped_target"] = point_targets[point]

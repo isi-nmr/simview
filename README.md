@@ -171,6 +171,9 @@ components using `ACQ_GradientMatrix`. The fourth component appears on
 the B0 row in pulse-program units and follows the selected loop iteration.
 B0 holds its final value until another B0 command and appears in packed
 EPI readouts when the fourth waveform is available.
+Saved simulations use the fourth compiler-table channel when present.
+The preview can also evaluate the fourth source expression using the
+saved method and acquisition parameters.
 In `1u grad_shape<100u>{...}`, the next pulse-program instruction begins
 after `1u` while the gradient samples span `100u`. The waveform holds its
 final value until another gradient command takes over.

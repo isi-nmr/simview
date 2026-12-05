@@ -28,8 +28,9 @@ def _get_bruker_pw_reference_watts() -> float:
 
 def find_origin_acquisition_path(sim_path: str) -> Path | None:
     local_path = Path(sim_path)
-    if (local_path / "method").is_file() and (local_path / "acqp").is_file():
-        return local_path
+    for folder in dict.fromkeys((local_path, local_path.parent)):
+        if (folder / "method").is_file() and (folder / "acqp").is_file():
+            return folder
     for output_path in sorted(local_path.glob("*.output")):
         try:
             output_text = output_path.read_text(errors="replace")
@@ -288,7 +289,20 @@ def read_pulse_program_structure(
         gradient_output = ""
     gcon_sections = _gcon_sections(gradient_output)
     gradient_factors = _gcon_gradient_function_factors(gcon_sections)
-    ramped_targets, sampled_gradients = _read_gcon_gradient_points(gradient_output, gcon_sections, gradient_factors)
+    ramped_targets, sampled_gradients, b0_points = _read_gcon_gradient_points(
+        gradient_output, gcon_sections, gradient_factors)
+    b0_source = {}
+    if origin_path is not None and any(re.search(r"<[^>]*\bxyzb0\b", record["text"].partition(";")[0], re.I)
+                                       for record in records):
+        raw = {}
+        for filename in ("method", "acqp"):
+            try:
+                raw.update(read_parameters(origin_path / filename))
+            except OSError:
+                continue
+        if raw:
+            source = evaluate_program(records, raw, main_source)
+            b0_source = {key: source[key] for key in ("parameters", "parameter_dimensions", "gradient_scalar_lists")}
     ramp_matches = list(re.finditer(
         r"^ramp\s+(\d+):\s+(\d+)\s+items\s*\n-+\s*\n(.*?)(?=\n\s*(?:ramp\s+\d+:|pulse increments|\Z))",
         gradient_output, re.MULTILINE | re.DOTALL,
@@ -345,6 +359,8 @@ def read_pulse_program_structure(
         "gradient_vectors": _read_shaped_gradient_vectors(gcon_sections, gradient_factors),
         "ramped_gradient_targets": ramped_targets,
         "sampled_gradient_points": sampled_gradients,
+        "compiled_b0_points": b0_points,
+        "saved_b0_source": b0_source,
         "recorded_gradient_profiles": read_schematic_gradient_profiles(
             local_path / "_GCube.xml", gradient_commands,
             expected_samples=max((len(ramp) - 1 for ramp in gradient_ramps), default=0),
@@ -617,16 +633,16 @@ def _read_shaped_gradient_vectors(
 def _read_gcon_gradient_points(
     output: str, sections: dict[str, str],
     function_factors: Callable[[int], _GconFunctionFactors | None],
-) -> tuple[list[tuple[np.ndarray, ...] | None], dict[int, np.ndarray]]:
-    """Decode ramp targets and sampled shapes from the first slice of the XYZ point table."""
+) -> tuple[list[tuple[np.ndarray, ...] | None], dict[int, np.ndarray], dict[int, np.ndarray]]:
+    """Decode the first-slice XYZ points and an explicitly present fourth channel."""
     header = re.search(r"\bn_gpoints\s*=\s*(\d+)[^\n]*\bn_slices\s*=\s*(\d+)", output)
     axes = re.search(r"\bdigsgradchanmap\s*=\s*0,\s*1,\s*2\b", output)
     section = sections.get("Gradient Points")
     if header is None or axes is None or section is None:
-        return [], {}
+        return [], {}, {}
     point_count, slice_count = map(int, header.groups())
     if not point_count or not slice_count:
-        return [], {}
+        return [], {}, {}
 
     rows = re.findall(
         rf"^[ \t]*(\w+)\s+({_GCON_NUMBER}),\s*(\d+)\s+(\d+):\s+"
@@ -634,8 +650,10 @@ def _read_gcon_gradient_points(
         section, re.MULTILINE,
     )
     axis_stride = point_count * slice_count
-    if len(rows) != 3 * axis_stride:
-        return [], {}
+    has_b0 = (len(rows) == 4 * axis_stride
+              and re.search(r"\bdigsgradchanmap\s*=\s*0,\s*1,\s*2,\s*3\b", output) is not None)
+    if len(rows) != 3 * axis_stride and not has_b0:
+        return [], {}, {}
 
     def axis_terms(row: tuple[str, ...], sample_count: int | None) -> tuple[float, list[_GconFunctionFactors]] | None:
         kind, delay, delay_index, count, base, first, functions, first_sample, sample_functions = row
@@ -657,6 +675,7 @@ def _read_gcon_gradient_points(
 
     targets = []
     sampled = {}
+    b0_points = {}
     for point in range(point_count):
         xyz = [rows[axis * axis_stride + point] for axis in range(3)]
         sample_count = int(xyz[0][3]) if xyz[0][0] == "Shaped" else None
@@ -669,7 +688,13 @@ def _read_gcon_gradient_points(
         if values is not None and sample_count:
             waveform = values * 100.0
             sampled[point] = waveform[:, 0] if waveform.shape[1] == 1 else waveform
-    return targets, sampled
+        if has_b0 and (term := axis_terms(rows[3 * axis_stride + point], sample_count)) is not None:
+            b0 = _broadcast_gcon_gradient_terms([term], sample_count)
+            if b0 is not None:
+                traces = b0[0] * 100.
+                b0_points[point] = (traces[:, 0] if sample_count is None else
+                                    traces[0] if len(traces) == 1 else traces)
+    return targets, sampled, b0_points
 
 
 def _broadcast_gcon_gradient_terms(
@@ -701,7 +726,7 @@ def _broadcast_gcon_gradient_terms(
         stride //= length
         indices[cursor] = np.array([ordinal // stride % length for ordinal in ordinals])
 
-    values = np.empty((3, kept, sample_count or 1))
+    values = np.empty((len(axis_terms), kept, sample_count or 1))
     for axis, (base, terms) in zip(values, axis_terms, strict=True):
         axis.fill(base)
         for factors in terms:
