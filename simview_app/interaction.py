@@ -23,7 +23,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 from .constants import _UNSET
 from .ppg_acquisition import (
     ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PULSE_PHASE, attach_receiver_gates,
-    receiver_gain_changes, topspin_dwell_windows, topspin_receiver_phase_segments,
+    receiver_gain_changes, receiver_timing_issues, topspin_dwell_windows, topspin_receiver_phase_segments,
 )
 from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
@@ -1026,8 +1026,10 @@ class InteractionMixin:
                 name = receiver_switch[1]
                 job = structure.get("receiver_jobs", {}).get(name.casefold())
                 event["receiver_switch"] = (job.title or name) if job else name
-                if job and job.receiver_gain is not None:
-                    event["receiver_job_gain"] = job.receiver_gain
+                if job:
+                    event["pv_receiver_action"] = "switch", job
+                    if job.receiver_gain is not None:
+                        event["receiver_job_gain"] = job.receiver_gain
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
                     duration_token = None
                     event["duration"] = 0.0
@@ -2053,6 +2055,8 @@ class InteractionMixin:
         if parallel_clock or parallel_adc or dwell_windows or reference_updates or any(
                 event.get("channel_track") for event, _, _ in scheduled):
             scheduled.sort(key=lambda row: row[1])
+        receiver_issues = (receiver_timing_issues(scheduled, structure.get("parameters", {}).get(
+            "ACQ_RxFilterInfo.waitTime", ())) if structure.get("receiver_jobs") else {})
         # A nonblocking ADC gate can remain active after the final instruction.
         adc_end = max((start + gate for event, start, _ in scheduled
                        if (gate := event.get("adc_gate")) is not None and gate > 0), default=0.0)
@@ -2286,6 +2290,18 @@ class InteractionMixin:
                     description += f"\nReceiver gain · {gain:g}"
                 annotate_timing("Receiver job", job, description,
                                 _PPG_FREQUENCY_COLOR, left, right, event)
+            if timing_issue := receiver_issues.get(index):
+                check, job, elapsed, required = timing_issue
+                title = job.title or f"job{job.index}"
+                if check == "sampling":
+                    summary = "ADC_END before sampling completes"
+                    description = f"{title} still has {self.format_ppg_duration(required - elapsed)} of programmed sampling."
+                else:
+                    summary = "Receiver wait too short"
+                    description = (f"{self.format_ppg_duration(elapsed)} elapsed after {title}. "
+                                   f"Its recorded filter requires {self.format_ppg_duration(required)}.")
+                event_times.add(physical_start)
+                annotate_timing("Receiver timing", summary, description, _PPG_PLACEHOLDER_COLOR, left, right, event)
             for channel, symbol, gain in event.get("receiver_gain_changes", ()):
                 event_times.add(physical_start)
                 annotate_timing(f"Receiver gain f{channel}", f"{gain:g}" if gain is not None else "Unresolved",

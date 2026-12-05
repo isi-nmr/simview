@@ -2038,6 +2038,41 @@ def test_full_ppg_displays_separate_paravision_receiver_reference_phase(qapp, se
         plot.close()
 
 
+@pytest.mark.parametrize(("before_end", "after_end", "next_job", "expected"), [
+    ("80u", "10u", "Navigator", ["ADC_END before sampling completes", "Receiver wait too short"]),
+    ("100u", "27u", "Navigator", []),
+    ("100u", "10u", "OtherChannel", []),
+    ("100u", "UnknownDelay", "Navigator", []),
+])
+@pytest.mark.parametrize("precompiled", [False, True])
+def test_full_ppg_checks_known_paravision_receiver_timing(qapp, before_end, after_end, next_job, expected, precompiled):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    start = "dwgen_job0" if precompiled else "ADC_START_(job0)"
+    end = "eoscnpzbwrif_job0" if precompiled else "ADC_END_(job0)"
+    switch = f"switch_{next_job}" if precompiled else f"SWITCH_({next_job})"
+    text = f"define delay UnknownDelay\n{start}\n{before_end}\n{after_end} {end}\n2u {switch}\n50u\nexit\n"
+    raw = {"ACQ_jobs": "( 3 )\n(200, 1, 0, 0, 22, 1000000, 0, 1, <job0>)\n"
+                       "(300, 1, 0, 0, 45, 1000000, 0, 1, <Navigator>)\n"
+                       "(300, 1, 0, 0, 45, 1000000, 0, 2, <OtherChannel>)",
+           "ACQ_RxFilterInfo": "( 3 )\n(0, 10, 27, 19, 31) (0, 0, 0, 19, 31) (0, 0, 0, 19, 31)"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("Acquisition.ppg")), raw, "Acquisition.ppg")
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        warnings = [curve.toolTip().splitlines() for curve in plot.listDataItems()
+                    if curve.toolTip().startswith("Receiver timing · ")]
+        assert [summary.removeprefix("Receiver timing · ") for summary, *_ in warnings] == expected
+        if expected:
+            assert "20 µs" in warnings[0][1]
+            assert "10 µs" in warnings[1][1] and "27 µs" in warnings[1][1]
+        if after_end.endswith("u"):
+            total = int(before_end[:-1]) + int(after_end[:-1]) + 52
+            assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(total)
+    finally:
+        plot.close()
+
+
 def test_full_ppg_uses_acquisition_job_titles_and_ignores_unused_rows(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

@@ -344,6 +344,7 @@ class ReceiverJob:
     title: str
     complex_samples: int
     sweep_width_hz: float
+    logical_channel: int
     receiver_gain: float | None = None
 
     @property
@@ -443,7 +444,7 @@ def receiver_jobs(raw):
             gain = float(fields[4])
         except ValueError:
             gain = None
-        job = ReceiverJob(index, title, scan_size // 2, width,
+        job = ReceiverJob(index, title, scan_size // 2, width, channel,
                           gain if gain is not None and math.isfinite(gain) and gain > 0 else None)
         if not math.isfinite(job.duration):
             continue
@@ -543,8 +544,11 @@ def attach_receiver_gates(events, structure):
             # wait through an unacquired echo or alongside a running gate.
             if gate or key not in gated_jobs:
                 event.update(adc_start=token, adc_gate=duration)
-                if multiple_jobs and (job := jobs.get(token.casefold())):
-                    event["adc_job_title"] = job.title or token
+                if job := jobs.get(token.casefold()):
+                    if multiple_jobs:
+                        event["adc_job_title"] = job.title or token
+                    if gate:
+                        event["pv_receiver_action"] = "start", job
                 if (setup := pending.pop(key, None)) is not None:
                     event["adc_phase"] = setup.get("adc_setup_phase")
                     if reference := setup.get("adc_synth_reference"):
@@ -556,12 +560,21 @@ def attach_receiver_gates(events, structure):
                                          if event["kind"] == "gradient" else wait)
                 elif event.get("duration") is None:
                     event["duration"] = 0.0
+            elif gate and (not (delay := event.get("duration_token")) or ADC_GATE.fullmatch(delay)):
+                event.pop("duration_token", None)
+                event.setdefault("duration", 0.0)
         elif (end := ADC_END.search(code)):
             pending.pop(job_key(end[1]), None)
-            event.setdefault("duration", 0.0)
+            if not (delay := event.get("duration_token")) or ADC_END.fullmatch(delay):
+                event.pop("duration_token", None)
+                event.setdefault("duration", 0.0)
+            if job := jobs.get(end[1].casefold()):
+                event["pv_receiver_action"] = "end", job
         elif (setup_token := ADC_SETUP.search(code)):
             pending[job_key(setup_token[1])] = event
             event.setdefault("duration", 0.0)
+            if job := jobs.get(setup_token[1].casefold()):
+                event["pv_receiver_action"] = "setup", job
             if ADC_RINGDOWN.search(code):
                 de = parameters.get("de")
                 if isinstance(de, (int, float)) and math.isfinite(de) and de >= 0:
@@ -571,6 +584,42 @@ def attach_receiver_gates(events, structure):
                         event.setdefault("duration_token", "de")
                 else:
                     event["adc_setup_time_unavailable"] = True
+
+
+def receiver_timing_issues(scheduled, filter_waits_us):
+    """Compare explicit PV360 receiver commands with the known scheduled intervals."""
+    starts = {}
+    stops = {}
+    issues = {}
+    for index, (event, time, _) in enumerate(scheduled):
+        if receiver := event.get("pv_receiver_action"):
+            command, job = receiver
+            channel = job.logical_channel
+            if command == "end":
+                if (start := starts.pop(job.index, None)) is not None:
+                    elapsed = time - start
+                    if elapsed + 1e-12 < job.duration:
+                        issues[index] = "sampling", job, elapsed, job.duration
+                if job.index < len(filter_waits_us):
+                    wait = filter_waits_us[job.index]
+                    if isinstance(wait, (int, float)) and math.isfinite(wait) and wait > 0:
+                        stops[channel] = time, wait * 1e-6, job
+            else:
+                if stop := stops.pop(channel, None):
+                    stopped, wait, previous = stop
+                    elapsed = time - stopped
+                    if elapsed + 1e-12 < wait:
+                        issues[index] = "filter", previous, elapsed, wait
+                if command == "start":
+                    starts[job.index] = time
+        if ((event.get("duration") is None and (event.get("duration_token")
+                or event["kind"] in {"rf", "acquisition", "gradient"}))
+                or event.get("adc_setup_time_unavailable") or event.get("trigger")
+                or event.get("execution_control", (None, None, False))[2]
+                or (event["kind"] == "loop" and not event.get("expanded") and event.get("count") != 1)):
+            starts.clear()
+            stops.clear()
+    return issues
 
 
 @dataclass
