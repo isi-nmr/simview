@@ -7,7 +7,7 @@ import re
 from .ppg_acquisition import ADC_TAG_END, TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
 from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
 from .ppg_gradients import prepare_topspin_gradients
-from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
+from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text, topspin_receiver_times
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
 from .ppg_rf import combine_rf_groups
@@ -231,16 +231,11 @@ def bind_acquisition_registers(parameters, raw):
             parameters.setdefault(name.casefold(), parameters[name])
         if re.fullmatch(r"PCPD[1-8]", name) and isinstance(parameters[name], (int, float)):
             parameters[name.casefold()] = parameters[name] * 1e-6
-    for name in ("DW", "DWOV"):
-        if isinstance(value := parameters.get(name), (int, float)):
-            parameters.setdefault(name.casefold(), value * 1e-6)
-    if isinstance(bandwidth := parameters.get("SW_h"), (int, float)) and 0 < bandwidth < math.inf:
-        parameters.setdefault("dw", 0.5 / bandwidth)
-    if isinstance(dwell := parameters.get("dw"), (int, float)):
-        if isinstance(points := parameters.get("td"), (int, float)):
-            parameters.setdefault("aq", points * dwell)
-        if isinstance(decimation := parameters.get("decim"), (int, float)) and decimation > 0:
-            parameters.setdefault("dwov", dwell / decimation)
+    for name, value in topspin_receiver_times(parameters).items():
+        if value is not None:
+            parameters.setdefault(name, value)
+        if name in parameters:
+            parameters.setdefault(f"{name}1", parameters[name])
 
 
 def read_counter_list(filename, directories):
@@ -470,8 +465,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if all(value is not None for value in entries):
             parameters[f"{name}.max"] = max(entries)
     delay_names = [*delays, *delay_lists]
-    if "aq" in parameters:
-        delay_names.append("aq")
+    delay_names.extend(name for name in parameters if re.fullmatch(r"(?:dw(?:ov)?|aq)[1-8]?", name))
     delay_names.extend(name for name in parameters if name.startswith(TOPSPIN_AQ_TOKEN))
     cpd_names = cpd_program_names(raw)
     cpd_sources = cpd_program_sources(cpd_names.values(), timed_list_roots)

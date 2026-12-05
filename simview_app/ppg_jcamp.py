@@ -1,5 +1,6 @@
-"""JCAMP-DX values used by ParaVision pulse-program snapshots."""
+"""JCAMP-DX values used by Bruker pulse-program snapshots."""
 
+import math
 import re
 
 ARRAY_HEADER = re.compile(r"^\(\s*(\d+(?:\s*,\s*\d+)*)\s*\)\s*\n")
@@ -31,6 +32,32 @@ def parameter_text(value):
     return value[1:-1] if re.fullmatch(r"<[^<>]*>", value, re.S) else value
 
 
+def topspin_receiver_times(parameters):
+    """Resolve the receiver timings in seconds from a saved acquisition."""
+    def positive(name):
+        try:
+            value = float(parameters.get(name, 0))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) and value > 0 else None
+
+    dwell = positive("dw")
+    if dwell is None:
+        if saved := positive("DW"):
+            dwell = saved * 1e-6
+        elif bandwidth := positive("SW_h"):
+            dwell = 0.5 / bandwidth
+    oversampled_dwell = positive("dwov")
+    if oversampled_dwell is None:
+        if saved := positive("DWOV"):
+            oversampled_dwell = saved * 1e-6
+        elif dwell is not None and (decimation := positive("decim") or positive("DECIM")):
+            oversampled_dwell = dwell / decimation
+    samples = positive("td") or positive("TD")
+    acquisition = dwell * samples if dwell is not None and samples is not None and samples.is_integer() else None
+    return {"dw": dwell, "dwov": oversampled_dwell, "aq": acquisition}
+
+
 def read_topspin_acquisition(directory):
     raw = read_parameters(directory / "acqus")
     for axis in range(1, 9):
@@ -59,16 +86,12 @@ def read_topspin_acquisition(directory):
     for channel, expno in enumerate(experiment_numbers[1:8], 2):
         if expno <= 0:
             continue
-        name = f"aq{channel}"
-        raw[name] = "unavailable"
         try:
             receiver = read_parameters(directory.parent / str(expno) / "acqus")
-            width = float(receiver["SW_h"])
-            samples = int(receiver["TD"])
-        except (OSError, KeyError, ValueError):
-            continue
-        if 0 < width < float("inf") and samples > 0:
-            raw[name] = str(samples * (0.5 / width))
+        except OSError:
+            receiver = {}
+        for name, value in topspin_receiver_times(receiver).items():
+            raw[f"{name}{channel}"] = str(value) if value is not None else "unavailable"
     return raw
 
 

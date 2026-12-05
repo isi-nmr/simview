@@ -774,6 +774,29 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     assert all(event.get("duration") is None for event in events if event.get("duration_token") == wait_token)
 
 
+def test_ppg_topspin_dwell_delays_use_each_saved_receiver_dataset(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    first, second = tmp_path / "1", tmp_path / "7"
+    first.mkdir()
+    second.mkdir()
+    (first / "acqus").write_text("##$TD= 4\n##$SW_h= 100000\n##$DECIM= 5\n"
+                                "##$MULEXPNO= (0..1)\n1 7\n")
+    (second / "acqus").write_text("##$TD= 8\n##$DW= 12.5\n##$DWOV= 2.5\n")
+    (first / "pulseprogram").write_text(
+        "dw1\ndwov1\ndw2\ndwov2\n(dw1 adc1 ph31 syrec1) (dw2 adc2 ph31 syrec2)\naq2\nexit\nph31=0\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    delays = {event["duration_token"]: event["duration"] for event in events if event["kind"] == "delay"}
+    assert delays == pytest.approx({"dw1": 5e-6, "dwov1": 1e-6, "dw2": 12.5e-6, "dwov2": 2.5e-6,
+                                    "ADC setup": 12.5e-6, "aq2": 100e-6})
+    gates = {event["adc_start"]: event["adc_gate"] for event in events if event.get("adc_start")}
+    assert gates == pytest.approx({"rx1": 20e-6, "rx2": 100e-6})
+
+
 def test_ppg_topspin_dwell_receivers_keep_independent_sample_budgets(tmp_path):
     from simview_app.ppg_acquisition import topspin_dwell_windows
 
