@@ -65,12 +65,20 @@ def rf_control_delay(code):
 
 
 def cpd_program_names(raw):
-    values = raw.get("CPDPRG", "")
+    return cpd_named_slots(raw, "CPDPRG", range(1, 33))
+
+
+def cpd_shape_names(raw):
+    return {f"sp{index}": name for index, name in cpd_named_slots(raw, "SPNAM", range(64)).items()}
+
+
+def cpd_named_slots(raw, field, slots):
+    values = raw.get(field, "")
     header = INDEXED_ARRAY_HEADER.match(values)
     start = int(header[1]) if header else 0
     names = {index: name for index, name in enumerate(re.findall(r"<([^<>]*)>", values), start) if name}
-    for index in range(1, 33):
-        if name := parameter_text(raw.get(f"CPDPRG{index}", "")):
+    for index in slots:
+        if name := parameter_text(raw.get(f"{field}{index}", "")):
             names[index] = name
     return names
 

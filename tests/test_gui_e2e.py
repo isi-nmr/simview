@@ -703,6 +703,41 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command,
         plot.close()
 
 
+def test_full_ppg_draws_saved_cpd_shapes_at_the_programmed_dwell(qapp, tmp_path) -> None:
+    from simview_app.schematic_cursor import waveform_values_at
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    for kind in ("cpd", "wave"):
+        (tmp_path / "lists" / kind).mkdir(parents=True)
+    (tmp_path / "lists/cpd/demo").write_text("1 pcpd*2:sp2:170\njump to 1\n")
+    (tmp_path / "lists/wave/demo_shape").write_text(
+        "##TITLE= demo\n##XYPOINTS= (XY..XY)\n20, 0\n60, 35\n90, 270\n0, 0\n##END=\n")
+    (tmp_path / "acqus").write_text("##$CPDPRG2= <demo>\n##$PCPD2= 10\n##$SPNAM= (2..2)\n<demo_shape>\n")
+    (tmp_path / "pulseprogram").write_text("0u cpds2:f2\n13u\n0u do:f2\nexit\n")
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        for time, amplitude, phase in [(2e-6, "20%", "170°"), (7e-6, "60%", "205°"), (12e-6, "90%", "80°")]:
+            x = plot.cursor_x_from_time(time)
+            _, rf_values, caption = waveform_values_at(plot, x, plot.cursor_lanes["RF"] + 0.22)
+            _, phase_values, _ = waveform_values_at(plot, x, plot.cursor_lanes["RF phase"] + 0.42)
+            assert rf_values["CPD envelope · f2"] == amplitude
+            assert phase_values["CPDS2 · f2 · demo"] == phase
+            assert "demo_shape" in caption or any(
+                "demo_shape" in curve.toolTip() for curve in plot.listDataItems()
+                if getattr(curve, "cursor_channel", None) == "RF")
+        shape, = [curve for curve in plot.listDataItems()
+                  if getattr(curve, "cursor_samples", ("",))[0] == "CPD envelope · f2"]
+        assert plot.cursor_time_from_x(shape.cursor_samples[1])[-1] == pytest.approx(13e-6)
+    finally:
+        plot.close()
+
+
 def test_full_ppg_keeps_centered_rf_pulses_on_both_channels(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

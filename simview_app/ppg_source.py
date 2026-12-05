@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
-from .ppg_decoupling import cpd_program_names, cpd_program_sources
+from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
 from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
@@ -368,6 +368,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_names,
                      cpd_program_sources=cpd_sources, cpd_frequency_lists=cpd_frequencies,
+                     cpd_shape_names=cpd_shape_names(raw) if cpd_sources else {},
                      rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
                                (gradient_ramp_us, 1e-6, "scanner RAMPTM")):
@@ -381,15 +382,40 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     return structure
 
 
-def add_program_waveforms(structure, tables, waveforms, *, regenerated=()):
+def read_program_waveform(name, raw, libraries):
+    import numpy as np
+
+    try:
+        if name.startswith("$") and name[1:] in raw:
+            return np.asarray(numeric_values(raw[name[1:]], float, 1_000_000)).reshape(-1, 2)
+        if name in {".", ".."} or name != Path(name).name:
+            return None
+        path = next((directory / name for directory in libraries if (directory / name).is_file()), None)
+        if path is not None:
+            text = path.read_text(errors="replace")
+            entries = re.search(r"^##XYPOINTS[^\n]*\n(.*?)(?=^##|\Z)", text, re.M | re.S)
+            if entries is not None:
+                return np.loadtxt(entries[1].splitlines(), delimiter=",", comments="$$", ndmin=2)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def add_program_waveforms(structure, tables, waveforms, *, regenerated=(), shape_libraries=()):
     """Bind the simulated RF events to the shape rows selected by the method."""
     import numpy as np
 
+    cpd_names = structure.get("cpd_shape_names", {})
+    waveforms = dict(waveforms)
+    for name in set(cpd_names.values()).difference(waveforms):
+        if (points := read_program_waveform(name, {}, shape_libraries)) is not None:
+            waveforms[name] = points
     samples = {}
     for name, points in waveforms.items():
         array = np.asarray(points, dtype=float)
         if array.ndim == 2 and array.shape[1] == 2 and array.shape[0] and np.isfinite(array).all():
             samples[name] = array[:, 0] / 100, np.mod(array[:, 1], 360)
+    structure["cpd_shapes"] = {name: samples[name] for name in set(cpd_names.values()) if name in samples}
     def envelope(row, count, **position):
         name = row["waveform"]
         if name not in samples:
@@ -418,8 +444,6 @@ def add_program_waveforms(structure, tables, waveforms, *, regenerated=()):
 
 def add_saved_program_waveforms(structure, raw, libraries, regenerated_waveforms=None):
     """Recover RF samples available alongside the saved sequence parameters."""
-    import numpy as np
-
     tables, waveforms = {}, {}
     table_names = {"ACQ_RfShapes"}
     for record in structure["records"]:
@@ -450,22 +474,10 @@ def add_saved_program_waveforms(structure, raw, libraries, regenerated_waveforms
                     if scaling > 0 and math.isfinite(scaling) and math.isfinite(degrees)
                 ]
     names = {row["waveform"] for table in tables.values() for row in table if row["waveform"]}
+    names.update(structure.get("cpd_shape_names", {}).values())
     for name in names:
-        try:
-            if name.startswith("$") and name[1:] in raw:
-                samples = np.asarray(numeric_values(raw[name[1:]], float, 1_000_000)).reshape(-1, 2)
-            elif name == Path(name).name and (path := next((directory / name for directory in libraries
-                                                            if (directory / name).is_file()), None)):
-                text = path.read_text(errors="replace")
-                entries = re.search(r"^##XYPOINTS[^\n]*\n(.*?)(?=^##|\Z)", text, re.M | re.S)
-                if entries is None:
-                    continue
-                samples = np.loadtxt(entries[1].splitlines(), delimiter=",", comments="$$", ndmin=2)
-            else:
-                continue
-        except (OSError, ValueError):
-            continue
-        waveforms[name] = samples
+        if (samples := read_program_waveform(name, raw, libraries)) is not None:
+            waveforms[name] = samples
     # Match the saved shape table by name. Its recorded power and offset stay in use.
     regenerated_waveforms = regenerated_waveforms or {}
     regenerated = names.intersection(regenerated_waveforms).difference(waveforms)

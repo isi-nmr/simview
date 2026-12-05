@@ -29,7 +29,9 @@ from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
 from .ppg_rf import rf_trains, schedule_rf_trains
-from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
+from .schematic_rf import (
+    compiled_rf_shape, cpd_envelope, cpd_waveform_samples, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels,
+)
 from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_paths import MIN_BATCHED_EVENTS, SchematicTrace, schematic_paths
 from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, theme_swatches
@@ -1811,7 +1813,7 @@ class InteractionMixin:
                 if cycle := cpd_cycles[key]:
                     spans = list(cpd_pulse_spans(cycle, end - start, limit=min(pulse_budget, 128)))
                     pulse_budget -= len(spans)
-                    self.render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane)
+                    self.render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane, control.channel)
 
         loop_row_ends: list[float] = []
         timing_labels: list[tuple[float, float, TimingCaption, bool]] = []
@@ -2418,8 +2420,7 @@ class InteractionMixin:
             )
         return color
 
-    @staticmethod
-    def render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane):
+    def render_cpd_pulses(self, plot, display_time, start, spans, title, rf_lane, phase_lane, channel):
         if not spans:
             return
         edges = display_time(start + np.asarray([(left, right) for left, right, _ in spans]))
@@ -2430,8 +2431,28 @@ class InteractionMixin:
         shapes = sorted({pulse.shape for _, _, pulse in spans if pulse.shape})
         if shapes:
             caption += f"\nShape selectors: {', '.join(shapes)}"
+        envelopes = {shape: cpd_envelope(shape, channel, self.pulseProgramStructure) for shape in shapes}
+        names = sorted({envelope[0] for envelope in envelopes.values() if envelope is not None})
+        if names:
+            caption += f"\nWaveforms: {', '.join(names)}"
+        missing = [shape for shape in shapes if envelopes[shape] is None]
+        if missing:
+            caption += f"\nWaveform samples unavailable: {', '.join(missing)}"
+        amplitude_steps = []
+        phase_steps = []
+        for (low, high, pulse), pulse_edges in zip(spans, edges):
+            envelope = envelopes.get(pulse.shape)
+            if envelope is None:
+                phase_steps.append((pulse_edges, np.asarray([pulse.phase])))
+                continue
+            samples, amplitude, phase = cpd_waveform_samples(envelope, pulse, low, high)
+            shape_edges = display_time(start + samples)
+            amplitude_steps.append((shape_edges, 100 * amplitude))
+            phase_steps.append((shape_edges, np.where(np.abs(amplitude) > 1e-12, phase, np.nan)))
         if rf_lane is not None:
             y = np.full(len(spans), rf_lane + 0.22)
+            shaped = np.asarray([envelopes.get(pulse.shape) is not None for _, _, pulse in spans])
+            y[shaped] = np.nan
             x = np.column_stack((left, left, right, right, gap)).ravel()
             trace = plot.plot(x, np.column_stack((y - .18, y, y, y - .18, gap)).ravel(),
                               pen=pen, connect="finite")
@@ -2445,13 +2466,21 @@ class InteractionMixin:
             if settings:
                 (name, values, unit), *additional = settings
                 cursor_samples(trace, name, edges.ravel(), values, unit, channel="RF", additional=additional)
+            if amplitude_steps:
+                self.render_cpd_steps(plot, amplitude_steps, pen, caption, f"CPD envelope · f{channel}",
+                                      "%", "RF", rf_lane + .04, .18 / 100)
         if phase_lane is not None:
-            phase = np.asarray([pulse.phase for _, _, pulse in spans])
-            y = phase_lane + _RF_PHASE_HEIGHT * phase / 360
-            x = np.column_stack((left, right, gap)).ravel()
-            trace = plot.plot(x, np.column_stack((y, y, gap)).ravel(), pen=pen, connect="finite")
-            trace.setToolTip(caption)
-            cursor_samples(trace, title, edges.ravel(), np.column_stack((phase, gap)).ravel(), "°", channel="RF phase")
+            self.render_cpd_steps(plot, phase_steps, pen, caption, title, "°", "RF phase",
+                                  phase_lane, _RF_PHASE_HEIGHT / 360)
+
+    @staticmethod
+    def render_cpd_steps(plot, steps, pen, caption, label, unit, channel, baseline, scale):
+        x = np.concatenate([np.r_[np.repeat(edges, 2)[1:-1], np.nan] for edges, _ in steps])
+        y = np.concatenate([np.r_[baseline + scale * np.repeat(values, 2), np.nan] for _, values in steps])
+        trace = plot.plot(x, y, pen=pen, connect="finite")
+        trace.setToolTip(caption)
+        cursor_samples(trace, label, np.concatenate([edges for edges, _ in steps]),
+                       np.concatenate([np.r_[values, np.nan] for _, values in steps]), unit, channel=channel)
 
     @staticmethod
     def render_schematic_rf_phase(

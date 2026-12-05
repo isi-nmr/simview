@@ -71,6 +71,31 @@ def compiled_rf_shape(event: dict, structure: dict) -> tuple[int, dict] | None:
     return candidates[0] if len(candidates) == 1 else None
 
 
+def cpd_envelope(selector, channel, structure):
+    """Resolve a CPD shape in the saved TopSpin table or the ParaVision RF registry."""
+    if name := structure.get("cpd_shape_names", {}).get(selector):
+        samples = structure.get("cpd_shapes", {}).get(name)
+        return (name, *samples) if samples is not None else None
+    compiled = compiled_rf_shape({"rf_shape": selector, "rf_channel": channel}, structure)
+    if compiled:
+        _, shape = compiled
+        if shape.get("phase") is not None and len(shape["amplitude"]) == len(shape["phase"]) > 0:
+            return shape.get("source_waveform", selector), shape["amplitude"], shape["phase"]
+    return None
+
+
+def cpd_waveform_samples(envelope, pulse, left, right, *, limit=128):
+    """Clip the sampled waveform to the visible prefix of its programmed duration."""
+    _, amplitude, phase = envelope
+    dwell = pulse.duration / len(amplitude)
+    count = min(len(amplitude), int(np.ceil((right - left) / dwell)))
+    stride = max(1, (count + limit - 1) // limit)
+    indices = np.arange(0, count, stride)
+    starts = left + indices * dwell
+    indices = indices[starts < right]
+    return np.r_[left + indices * dwell, right], amplitude[indices], np.mod(phase[indices] + pulse.phase, 360)
+
+
 def recorded_rf_envelopes(
     events: list[dict], timeline: tuple | None, signals: dict[str, dict],
 ) -> dict[int, tuple[np.ndarray, np.ndarray, np.ndarray | None]]:

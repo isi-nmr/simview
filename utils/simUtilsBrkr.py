@@ -115,7 +115,7 @@ def read_pulse_program_structure(
                                      timed_list_roots=tuple(folder / "lists" for folder in reversed(folders)) + folders)
         if topspin is not None:
             structure["execute_counted_loops"] = True
-        add_saved_program_waveforms(structure, raw, (local_path / "lists/wave",))
+        add_saved_program_waveforms(structure, raw, tuple(folder / "lists/wave" for folder in reversed(folders)))
         return structure
     main_source = Path(pulse_program or "").name
     precomp_match = re.search(r"^pulse program:\s*(.+?)\s*$", text, re.MULTILINE)
