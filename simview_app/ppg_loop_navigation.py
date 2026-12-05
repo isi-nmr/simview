@@ -120,9 +120,10 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     )
     dynamic_timing = follow_jumps and bool(timing_targets(codes))
     unsupported_relation = follow_jumps and any(record.get("unsupported_relation") for record in records)
+    topspin_acquisition = follow_jumps and any(record.get("topspin_acquisition") for record in records)
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    if not (starts or forward_jump or dynamic_timing or zero_count or unsupported_relation):
+    if not (starts or forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition):
         return records, loops, (), False
     costs = display_costs(codes)
     # Bound bookkeeping records separately from instructions eligible for display.
@@ -140,6 +141,9 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     if "grad_matrix" in structure["parameters"]:
         names.add("grad_matrix")
     changes = [pointer_updates(code, names, registers, structure, aliases) for code in codes]
+    for record, updates in zip(records, changes):
+        if "phase_reset_offset" in record:
+            updates.update({(name, "current"): (None, record["phase_reset_offset"]) for name in registers})
 
     def summarize(node):
         for item in node.body:
@@ -172,7 +176,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
             result[-1]["runtime_timing"] = timing
 
     dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
-    if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing or zero_count or unsupported_relation):
+    if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition):
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded, changes,
                 append_record, result, displayed_loops, costs, record_limit)
@@ -285,7 +289,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
         state.update({slot: state.get(source, 0) + offset
                       for slot, (source, offset) in repeat(update, count).items()})
 
-    def observe(index, counted_state, delay, timing):
+    def observe(index, counted_state, delay, timing, dummy_scan=False):
         nonlocal displayed_instructions
         visible = True
         for end, selected, unfolded in enclosing[index]:
@@ -318,6 +322,8 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                     append_record(index, state, text=delay, timing=timing)
             else:
                 append_record(index, state, text=delay, timing=timing)
+                if dummy_scan:
+                    output[-1]["topspin_dummy"] = True
             if len(output) > previous_size:
                 displayed_instructions += cost
         if changes[index]:

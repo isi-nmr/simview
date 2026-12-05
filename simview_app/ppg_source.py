@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import re
 
-from .ppg_acquisition import receiver_jobs
+from .ppg_acquisition import expand_topspin_acquisition, receiver_jobs
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
@@ -214,6 +214,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         parameters["de"] = parameters["DE"] * 1e-6
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
         parameters["de"] = pre_scan_delay_us * 1e-6
+    records = expand_topspin_acquisition(records, parameters)
     delays, delay_lists, frequencies = {}, {}, {}
     initial_timing = {}
     counter_lists = {}

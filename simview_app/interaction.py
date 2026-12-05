@@ -882,6 +882,9 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
+            if record.get("topspin_acquisition"):
+                event.update(topspin_acquisition=True, topspin_dummy=record.get("topspin_dummy", False),
+                             adc_phase_symbol=record.get("topspin_receiver_phase"))
             if kind == "rf":
                 pulses = []
                 for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", codes[record_index], re.IGNORECASE):

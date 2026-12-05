@@ -190,7 +190,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             elif operation == "dec":
                 cursors[name] -= 1
             elif operation == "res":
-                cursors[name] = 0
+                cursors[name] = record.get("phase_reset_offset", 0)
             elif operation == "store":
                 saved_cursors[name] = cursors[name]
             else:

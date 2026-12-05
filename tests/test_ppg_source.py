@@ -431,6 +431,46 @@ def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_p
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2000, 22] * 2
 
 
+@pytest.mark.parametrize(("prepare", "dummy", "rf_phases"), [("ze", 2, [180, 270, 0, 90]), ("zd", 0, [0, 90])])
+def test_ppg_topspin_go_shows_adc_only_on_real_scans(tmp_path, prepare, dummy, rf_phases):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f'1 {prepare}\n2 1m\np1 ph1\ngo=2 ph31\nexit\nph1=0 1 2 3\nph31=0 2 0 2\n'
+    raw = {"P": "(0..1)\n0 20", "TD": "8", "SW_h": "1000", "DE": "10", "NS": "2", "DS": "2"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "zg"), raw, "zg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == rf_phases
+    assert [event["adc_phase"] for event in events if event.get("adc_gate")] == [("ph31", 0), ("ph31", 180)]
+    assert [event["adc_gate"] for event in events if event.get("adc_gate")] == pytest.approx([0.004, 0.004])
+    assert sum(event.get("topspin_dummy", False) for event in events) == dummy
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    assert loop["count"] == 2 + dummy
+    viewer.ppg_loop_iterations = {loop["selection_key"]: loop["count"] - 1}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["adc_phase"] for event in events if event.get("adc_gate")] == [("ph31", 180)]
+
+
+def test_ppg_topspin_single_scan_macros_obey_phase_advance(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = 'p1 ph1\ngosc ph1\np1 ph1\ngoscnp ph1\np1 ph1\nexit\nph1=0 1 2 3\n'
+    raw = {"P": "(0..1)\n0 20", "TD": "8", "SW_h": "1000", "DE": "10", "NS": "8"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == [0, 90, 90]
+    assert [event["adc_phase"] for event in events if event.get("adc_gate")] == [("ph1", 0), ("ph1", 90)]
+    assert not any(event["kind"] == "loop" for event in events)
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

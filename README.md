@@ -100,6 +100,10 @@ pulse durations after the delay carrying the command.
 Loop-counter lists can reference a file in `lists/vc` by name or through
 `$VCLIST`. Relations can use indexed entries, `.idx`, `.len`, and `.max`.
 Index updates wrap around the length of the list.
+TopSpin `go`/`gonp` use the saved scan count and show the receiver gate
+after `DE`. `ze` enables dummy scans and `zd` suppresses them. Single-scan
+`gosc`/`goscnp` use the same timing without a scan loop. Phase advancement
+follows the selected command.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the

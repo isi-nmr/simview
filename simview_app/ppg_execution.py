@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import operator
 import re
 
+from .ppg_acquisition import TOPSPIN_DUMMY_COUNT
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
@@ -295,6 +296,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                          if (match := re.match(r"define\s+loopcounter\s+(\w+)\b", code, re.I))}
     parameters = {**structure["parameters"], **structure.get("loop_values", {})}
     loops = collect_ppg_loops(records, structure, aliases)
+    topspin_loops = {record["topspin_scan_end"]: index for index, record in enumerate(records) if "topspin_scan_end" in record}
     first_labels = {}
     for index, code in enumerate(codes):
         if label := LABEL.match(code):
@@ -370,7 +372,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 zero_skip.add(end)
 
     timed = timing_targets(codes)
-    if not branches and not jumps and not timed and not any(record.get("unsupported_relation") for record in records):
+    if not branches and not jumps and not timed and not any(
+            record.get("unsupported_relation") or record.get("topspin_acquisition") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
     timing = {name.casefold(): parameters.get(name) for name in timed}
@@ -405,6 +408,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                    *(jump.condition for jump in jumps.values() if jump.condition is not None),
                    *(expression for _, expression in pointer_assignments.values())]
     tracked = counter_references(expressions, aliases)
+    if TOPSPIN_DUMMY_COUNT in parameters:
+        tracked.add(TOPSPIN_DUMMY_COUNT)
     tracked.update(timed)
     tracked.update(counter_references((increment for updates in timing_updates.values()
                                        for _, increment, operation in updates if operation != "r"), aliases))
@@ -637,13 +642,23 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 continue
             del remaining[index], totals[index]
         else:
+            dummy_scan = False
+            if record.get("topspin_acquisition"):
+                dummies = runtime.get(TOPSPIN_DUMMY_COUNT, 0)
+                if (group := record["topspin_scan_group"]) is not None:
+                    current, _ = counted_state(topspin_loops[group])
+                    dummy_scan = current < dummies
+                elif dummies:
+                    dummy_scan = True
+                    runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
+                    iteration = None
             if observe:
-                if not observe(index, counted_state, None, timing):
+                if not observe(index, counted_state, None, timing, dummy_scan):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)
             else:
-                expanded.append(timed_record(record))
+                expanded.append(timed_record({**record, "topspin_dummy": True} if dummy_scan else record))
             if codes[index].casefold() == "exit":
                 return expanded, False
         for name, operation in register_updates.get(index, ()):

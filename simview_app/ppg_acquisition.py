@@ -12,6 +12,49 @@ ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
+TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)\s*=\s*(\w+)|(gosc|goscnp)\b)(.*)", re.I)
+TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
+TOPSPIN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+(ph\d+))?(?:\s*:\s*f(\d+))?", re.I)
+TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
+
+
+def expand_topspin_acquisition(records, parameters):
+    codes = [record["text"].partition(";")[0].strip() for record in records]
+    if not any(TOPSPIN_GO.fullmatch(code) for code in codes):
+        return records
+    prepared = []
+    dummies = parameters.get("ds", 0)
+    dummies = int(dummies) if isinstance(dummies, (int, float)) and math.isfinite(dummies) and dummies >= 0 else 0
+    for index, (record, code) in enumerate(zip(records, codes)):
+        if match := TOPSPIN_PREPARE.fullmatch(code):
+            label, delay, command = match.groups()
+            count = dummies if command.casefold() == "ze" else 0
+            prefix = f"{label}, " if label else ""
+            prepared.append({**record, "text": f"{prefix}{delay or '3m'} rppall", "phase_reset_offset": -count})
+            prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"'})
+        elif match := TOPSPIN_GO.fullmatch(code):
+            label, looped, target, single, actions = match.groups()
+            prefix = f"{label}, " if label else ""
+            phase = re.search(r"\bph\d+\b(?!\s*:)", actions, re.I)
+            prepared.append({**record, "text": f"{prefix}de"})
+            prepared.append({**record, "text": "aq_topspin", "topspin_acquisition": True,
+                             "topspin_scan_group": index if looped else None,
+                             "topspin_receiver_phase": phase[0].casefold() if phase else None})
+            advance_phase = (looped or single).casefold() in {"go", "gosc"}
+            prepared.append({**record, "text": "3m ippall" if advance_phase else "3m"})
+            if looped:
+                prepared.append({**record, "text": f"lo to {target} times ns + {TOPSPIN_DUMMY_COUNT}",
+                                 "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": index})
+                prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = 0"'})
+        elif match := TOPSPIN_PULSE.fullmatch(code):
+            label, pulse, phase, channel = match.groups()
+            prefix = f"{label}, " if label else ""
+            pulse = f"{pulse} {phase}" if phase else pulse
+            prepared.append({**record, "text": f"{prefix}({pulse}):f{channel or '1'}"})
+        else:
+            prepared.append(record)
+    parameters.setdefault(TOPSPIN_DUMMY_COUNT, 0)
+    return prepared
 
 
 @dataclass(frozen=True)
@@ -75,6 +118,18 @@ def attach_receiver_gates(events, structure):
     gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code))}
     pending = {}
     for event, code in instructions:
+        if event.get("topspin_acquisition"):
+            duration = parameters.get("aq")
+            if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
+                duration = None
+            event["duration"] = duration or 0.0
+            if event.get("topspin_dummy"):
+                event.update(kind="delay", duration_token="aq")
+            else:
+                event.update(adc_start="job0", adc_gate=duration)
+                if phase := event.get("adc_setup_phase"):
+                    event["adc_phase"] = phase
+            continue
         acquisition = ACQUIRE.search(code)
         gate = ADC_GATE.search(code)
         start = gate or acquisition
