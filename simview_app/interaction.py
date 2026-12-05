@@ -629,7 +629,8 @@ class InteractionMixin:
                     events=events,
                 )
                 if live:
-                    dialog.ppg_execution_notice.setText(self.execution_status)
+                    notes = self.pulseProgramStructure.get("source_preprocessing_notes", ())
+                    dialog.ppg_execution_notice.setText("\n".join((self.execution_status, *notes)))
                 details.setText(
                     "Brackets show the precompiled loop structure and counts. EPI acquisition trains show "
                     "their repeated gradient and ADC waveforms. "

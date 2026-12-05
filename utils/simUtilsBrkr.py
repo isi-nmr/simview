@@ -74,11 +74,15 @@ def read_pulse_program_structure(
     pulse_program_path: str | None = None,
     *,
     include_recorded_gradients: bool = True,
+    topspin_include_directories: tuple[Path, ...] = (),
+    rf_shape_libraries: tuple[Path, ...] = (),
 ) -> dict[str, object]:
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
     from simview_app.ppg_acquisition import receiver_jobs
     from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
-    from simview_app.ppg_source import add_saved_program_waveforms, evaluate_program, program_records, read_counter_list
+    from simview_app.ppg_source import (
+        add_saved_program_waveforms, evaluate_program, expand_subroutines, program_records, read_counter_list,
+    )
 
     local_path = Path(sim_path)
     output_path = local_path / "_FCube1.output"
@@ -90,19 +94,44 @@ def read_pulse_program_structure(
         topspin = next((folder for folder in reversed(folders) if (folder / "acqus").is_file()), None)
         if any((folder / "acqp").is_file() for folder in folders):
             topspin = None
-        source = (topspin / "pulseprogram" if topspin is not None and not local_precomp.is_file() else local_precomp)
+        raw = read_topspin_acquisition(topspin) if topspin is not None else {}
+        source_topspin = topspin is not None and not local_precomp.is_file()
+        source = topspin / "pulseprogram" if source_topspin else local_precomp
+        if source_topspin and not source.is_file():
+            saved_name = Path(pulse_program or parameter_text(raw.get("PULPROG", ""))).name
+            candidates = ([Path(pulse_program_path)] if pulse_program_path else []) + [
+                directory / saved_name for directory in topspin_include_directories if saved_name
+            ]
+            source = next((candidate for candidate in candidates if candidate.is_file()), source)
         if not source.is_file():
             return {}
-        records = program_records(source.read_text(errors="replace"), source)
-        raw = read_topspin_acquisition(topspin) if topspin is not None else {}
+        source_text = source.read_text(errors="replace")
+        notes = ()
+        if source_topspin:
+            from simview_app.ppg_preprocess import preprocess_saved_topspin
+
+            include_roots = (source.parent, *(folder / "lists/pp" for folder in reversed(folders)),
+                             *topspin_include_directories)
+            source_text, notes = preprocess_saved_topspin(
+                source, source_text, include_roots, parameter_text(raw.get("ZGOPTNS", "")))
+        records = program_records(source_text, source)
+        if source_topspin:
+            try:
+                records = expand_subroutines(records)
+            except ValueError as error:
+                notes = (*notes, str(error))
         for folder in folders:
             for name in ("method", "acqp"):
                 path = folder / name
                 if path.is_file():
                     raw.update(read_parameters(path))
         name = Path(pulse_program or parameter_text(raw.get("PULPROG", "")) or source.name).name
-        list_directories = tuple(folder / "lists" / "vc" for folder in reversed(folders))
-        gradient_directories = tuple(folder / "lists" / "gp" for folder in reversed(folders))
+        list_roots = tuple(dict.fromkeys((
+            *(folder / "lists" for folder in reversed(folders)),
+            *(root for directory in topspin_include_directories for root in (directory, directory.parent)),
+        )))
+        list_directories = tuple(root / "vc" for root in list_roots)
+        gradient_directories = tuple(root / "gp" for root in list_roots)
         nus_schedule = ()
         if topspin is not None:
             if (topspin / "nuslist").is_file():
@@ -112,10 +141,13 @@ def read_pulse_program_structure(
                 nus_schedule = read_counter_list(list_name, (topspin, *list_directories))
         structure = evaluate_program(records, raw, name, counter_list_directories=list_directories,
                                      gradient_directories=gradient_directories, nus_schedule=nus_schedule,
-                                     timed_list_roots=tuple(folder / "lists" for folder in reversed(folders)) + folders)
+                                     timed_list_roots=list_roots + folders)
         if topspin is not None:
             structure["execute_counted_loops"] = True
-        add_saved_program_waveforms(structure, raw, tuple(folder / "lists/wave" for folder in reversed(folders)))
+        if notes:
+            structure["source_preprocessing_notes"] = notes
+        add_saved_program_waveforms(structure, raw, tuple(folder / "lists/wave" for folder in reversed(folders))
+                                   + rf_shape_libraries)
         return structure
     main_source = Path(pulse_program or "").name
     precomp_match = re.search(r"^pulse program:\s*(.+?)\s*$", text, re.MULTILINE)

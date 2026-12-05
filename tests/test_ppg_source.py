@@ -447,6 +447,31 @@ def test_ppg_topspin_duration_multipliers_preserve_scan_timing_and_phase(tmp_pat
     assert [event["programmed_phase_entry"][0] for event in multiplied if event["kind"] == "rf"] == [90] * 4
 
 
+def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    includes = tmp_path / "lists/pp"
+    includes.mkdir(parents=True)
+    (includes / "timing.incl").write_text('#include "pulse.incl"\n#ifdef LONG\n#define SCALE 3\n#else\n#define SCALE 2\n#endif\n')
+    (includes / "pulse.incl").write_text("#define PULSE_WIDTH 17up ; microseconds\nPULSE_WIDTH\n")
+    (tmp_path / "acqus").write_text("##$P= (1..1)\n20\n##$ZGOPTNS= <-DLONG -D UNUSED=7>\n")
+    (tmp_path / "pulseprogram").write_text(
+        "#define WIDTH_SCALE SCALE\n/* local definitions */ #include \\\n<timing.incl>\n"
+        "#if 0\n#include <inactive.incl>\n77up\n#endif\n"
+        "#include <not-saved.incl>\n"
+        "p1*WIDTH_SCALE ph1\nexit\nph1=1\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    pulses = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
+    assert [pulse["duration"] for pulse in pulses] == pytest.approx([17e-6, 60e-6])
+    assert [(pulse["source"], pulse["line"]) for pulse in pulses] == [("pulse.incl", 2), ("pulseprogram", 9)]
+    assert pulses[1]["programmed_phase_entry"][0] == 90
+    notes = "\n".join(viewer.pulseProgramStructure["source_preprocessing_notes"])
+    assert "not-saved.incl" in notes and "inactive.incl" not in notes
+
+
 def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
