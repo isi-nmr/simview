@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import receiver_jobs
-from .ppg_jcamp import ARRAY_HEADER, numeric_values, parameter_text
+from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
 
@@ -141,6 +141,36 @@ def parameter_values(raw):
     return values
 
 
+def bind_acquisition_registers(parameters, raw):
+    for register, prefix, factor, offset in (
+        ("D", "d", 1.0, 0), ("P", "p", 1e-6, 0), ("L", "l", 1.0, 0),
+        ("IN", "in", 1.0, 0), ("INP", "inp", 1e-6, 0), ("CNST", "cnst", 1.0, 0),
+        ("PCPD", "pcpd", 1e-6, 0), ("INF", "inf", 1e-6, 1),
+        ("GPX", "gpx", 1.0, 0), ("GPY", "gpy", 1.0, 0), ("GPZ", "gpz", 1.0, 0),
+        ("PLW", "plw", 1.0, 0), ("SPW", "spw", 1.0, 0), ("SPOFFS", "spoffs", 1.0, 0),
+        ("ACQ_gradient_amplitude", "g", 1.0, 0),
+    ):
+        values = parameters.get(register)
+        if isinstance(values, list):
+            header = INDEXED_ARRAY_HEADER.match(raw.get(register, ""))
+            start = offset + (int(header[1]) if header else 0)
+            for index, value in enumerate(values, start):
+                parameters.setdefault(f"{prefix}{index}", value * factor)
+    for name in tuple(parameters):
+        if re.fullmatch(r"TD[0-8]?|(?:BF|SFO)[1-8]|NS|DS|NBL|DECIM|GRPDLY", name):
+            parameters.setdefault(name.casefold(), parameters[name])
+    for name in ("DW", "DWOV"):
+        if isinstance(value := parameters.get(name), (int, float)):
+            parameters.setdefault(name.casefold(), value * 1e-6)
+    if isinstance(bandwidth := parameters.get("SW_h"), (int, float)) and 0 < bandwidth < math.inf:
+        parameters.setdefault("dw", 0.5 / bandwidth)
+    if isinstance(dwell := parameters.get("dw"), (int, float)):
+        if isinstance(points := parameters.get("td"), (int, float)):
+            parameters.setdefault("aq", points * dwell)
+        if isinstance(decimation := parameters.get("decim"), (int, float)) and decimation > 0:
+            parameters.setdefault("dwov", dwell / decimation)
+
+
 def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None):
     import numpy as np
 
@@ -163,13 +193,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     dimension = re.fullmatch(r"([123])D", str(parameters.get("PVM_SpatDimEnum", "")), re.I)
     if dimension:
         parameters.setdefault("PVM_SpatDim", int(dimension[1]))
-    for register, prefix, factor in (
-        ("D", "d", 1.0), ("P", "p", 1e-6), ("L", "l", 1.0),
-        ("ACQ_gradient_amplitude", "g", 1.0),
-    ):
-        values = parameters.get(register)
-        if isinstance(values, list):
-            parameters.update({f"{prefix}{i}": value * factor for i, value in enumerate(values)})
+    bind_acquisition_registers(parameters, raw)
     if isinstance(parameters.get("DE"), (int, float)):
         parameters["de"] = parameters["DE"] * 1e-6
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:

@@ -77,7 +77,7 @@ def read_pulse_program_structure(
 ) -> dict[str, object]:
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
     from simview_app.ppg_acquisition import receiver_jobs
-    from simview_app.ppg_jcamp import read_parameters
+    from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
     from simview_app.ppg_source import add_saved_program_waveforms, evaluate_program, program_records
 
     local_path = Path(sim_path)
@@ -86,16 +86,24 @@ def read_pulse_program_structure(
     try:
         text = output_path.read_text(errors="replace")
     except OSError:
-        if not local_precomp.is_file():
+        folders = tuple(dict.fromkeys((local_path.parent, local_path)))
+        topspin = next((folder for folder in reversed(folders) if (folder / "acqus").is_file()), None)
+        if any((folder / "acqp").is_file() for folder in folders):
+            topspin = None
+        source = (topspin / "pulseprogram" if topspin is not None and not local_precomp.is_file() else local_precomp)
+        if not source.is_file():
             return {}
-        records = program_records(local_precomp.read_text(errors="replace"), local_precomp)
-        raw = {}
-        for folder in dict.fromkeys((local_path.parent, local_path)):
+        records = program_records(source.read_text(errors="replace"), source)
+        raw = read_topspin_acquisition(topspin) if topspin is not None else {}
+        for folder in folders:
             for name in ("method", "acqp"):
                 path = folder / name
                 if path.is_file():
                     raw.update(read_parameters(path))
-        structure = evaluate_program(records, raw, Path(pulse_program or local_precomp.name).name)
+        name = Path(pulse_program or parameter_text(raw.get("PULPROG", "")) or source.name).name
+        structure = evaluate_program(records, raw, name)
+        if topspin is not None:
+            structure["execute_counted_loops"] = True
         add_saved_program_waveforms(structure, raw, (local_path / "lists/wave",))
         return structure
     main_source = Path(pulse_program or "").name

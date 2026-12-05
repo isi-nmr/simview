@@ -409,6 +409,28 @@ def test_ppg_bounds_a_nonterminating_quoted_while(tmp_path, monkeypatch):
     assert "execution limit" in viewer.execution_status
 
 
+def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text(
+        "##$PULPROG= <demo>\n##$P= (0..2)\n0 20 0\n##$INP= (0..2)\n0 2 0\n"
+        "##$IN= (0..2)\n0 0.001 0\n##$CNST= (0..2)\n0 1.5 0\n"
+        "##$NS= 2\n##$TD= 8\n##$SW_h= 1000\n"
+    )
+    (tmp_path / "acqu2s").write_text("##$TD= 10\n##$SW_h= 500\n")
+    (tmp_path / "pulseprogram").write_text(
+        '"in1 = in1 * cnst1"\n"d1 = in1 + dw"\n"p1 = p1 + inp1"\n'
+        'if "td1 == 10 && inf1 > 1m && aq == dw * td" {\n'
+        'repeat, d1\n(p1 ph0):f1\nlo to repeat times ns\n}\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2000, 22] * 2
+
+
 @pytest.mark.parametrize(("expression", "expected"), [
     ("trunc(-114, 10)", -110), ("round(-1.3, 0.2)", -1.4),
     ("tdmax(2, 9, 3)", 2), ("kronecker_delta(2, 3)", 0),

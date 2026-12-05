@@ -92,6 +92,9 @@ Quoted relations can run ordered numeric assignments, `if`/`else` branches,
 and `while` loops. The `$d0`–`$d9` and `$b0`–`$b9` temporary variables exist
 only within one quoted relation. The preview reports unsupported relation
 statements at their source line.
+Saved TopSpin `acqus` and `acqu2s`–`acqu9s` parameters can drive relations in
+a local `pulseprogram` or `pulseprogram.precomp`. The reader converts pulse
+durations and increment registers to seconds for timing calculations.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the

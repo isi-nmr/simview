@@ -290,6 +290,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     """Return the preview trace and whether it reached the instruction limit."""
     codes = [record["text"].partition(";")[0].strip() for record in records]
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
+    declared_counters = {match[1] for code in codes
+                         if (match := re.match(r"define\s+loopcounter\s+(\w+)\b", code, re.I))}
     parameters = {**structure["parameters"], **structure.get("loop_values", {})}
     loops = collect_ppg_loops(records, structure, aliases)
     first_labels = {}
@@ -520,8 +522,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     runtime[name] = None
                 timing = {**timing, name.casefold(): runtime[name]}
                 iteration = None
-            else:
+            elif name in declared_counters or re.fullmatch(r"l\d+", name, re.I):
                 runtime[name] = value(expression, record, values)
+            else:
+                number = numeric_value(expression, parameters, aliases, values)
+                if number is None:
+                    raise ValueError(f"Unresolved relation value {expression} at {record['source']}:{record['line']}")
+                runtime[name] = number
             if iteration:
                 step = re.fullmatch(rf"{name}\s*([+-])\s*(\d+)", expression)
                 if step:

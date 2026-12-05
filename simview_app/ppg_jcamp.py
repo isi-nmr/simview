@@ -3,6 +3,7 @@
 import re
 
 ARRAY_HEADER = re.compile(r"^\(\s*(\d+(?:\s*,\s*\d+)*)\s*\)\s*\n")
+INDEXED_ARRAY_HEADER = re.compile(r"^\(\s*(\d+)\s*\.\.\s*(\d+)\s*\)\s*\n")
 
 
 def read_parameters(path):
@@ -25,9 +26,27 @@ def parse_parameters(lines):
 
 
 def parameter_text(value):
-    header = ARRAY_HEADER.match(value)
+    header = ARRAY_HEADER.match(value) or INDEXED_ARRAY_HEADER.match(value)
     value = value[header.end():].strip() if header else value
     return value[1:-1] if re.fullmatch(r"<[^<>]*>", value, re.S) else value
+
+
+def read_topspin_acquisition(directory):
+    raw = read_parameters(directory / "acqus")
+    for axis in range(1, 9):
+        path = directory / f"acqu{axis + 1}s"
+        if not path.is_file():
+            continue
+        indirect = read_parameters(path)
+        if "TD" in indirect:
+            raw[f"TD{axis}"] = indirect["TD"]
+        try:
+            bandwidth = float(indirect.get("SW_h", ""))
+        except ValueError:
+            continue
+        if 0 < bandwidth < float("inf"):
+            raw[f"inf{axis}"] = str(1 / bandwidth)
+    return raw
 
 
 def numeric_values(value, convert, limit):
