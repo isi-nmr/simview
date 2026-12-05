@@ -97,6 +97,9 @@ a local `pulseprogram` or `pulseprogram.precomp`. The reader converts pulse
 durations and increment registers to seconds for timing calculations.
 TopSpin's `id`/`dd`/`rd` and `ipu`/`dpu`/`rpu` commands update delay and
 pulse durations after the delay carrying the command.
+Loop-counter lists can reference a file in `lists/vc` by name or through
+`$VCLIST`. Relations can use indexed entries, `.idx`, `.len`, and `.max`.
+Index updates wrap around the length of the list.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the

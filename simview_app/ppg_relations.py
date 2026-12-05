@@ -2,7 +2,7 @@
 
 import re
 
-from .ppg_loops import ASSIGNMENT, RELATION_TEMPORARY
+from .ppg_loops import ASSIGNMENT, COUNTER_INDEX_ASSIGNMENT, RELATION_TEMPORARY
 
 
 QUOTED_RELATION = re.compile(r'"([^"]*)"\s*(?:;.*)?')
@@ -75,7 +75,7 @@ class Relation:
             return
         if statement := STATEMENT.match(self.remaining):
             assignment = f'"{statement[0].strip()}"'
-            if ASSIGNMENT.fullmatch(assignment):
+            if ASSIGNMENT.fullmatch(assignment) or COUNTER_INDEX_ASSIGNMENT.fullmatch(assignment):
                 self.consume(statement.end())
                 self.take(";")
                 self.instructions.append(assignment)

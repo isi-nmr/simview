@@ -7,7 +7,7 @@ import re
 
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
-    ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
+    ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
     counter_references, integer_value, numeric_value, timing_instructions, timing_targets,
 )
 from .ppg_phases import phase_pointer_changes
@@ -265,7 +265,7 @@ def fold_linear_counter_loops(records):
             continue
         body = (codes[index] for index in range(start, update) if index not in nested_updates)
         if any((assignment := ASSIGNMENT.fullmatch(code)) and assignment[1] in dependencies
-               or (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in pointer_dependencies
+               or (assignment := COUNTER_INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in pointer_dependencies
                or any(name in dependencies for name, _ in counter_instructions(code))
                or any(name in pointer_dependencies for name, _, _ in timing_instructions(code))
                or any(name in pointer_dependencies for name, _ in phase_pointer_changes(code, ()))
@@ -388,8 +388,22 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 operand = operand if operand.isdecimal() else f"({operand})"
                 expression = f"{name} {operation} {operand}"
             assignments[index] = name, expression
+    counter_lists = structure.get("loop_counter_lists", {})
+    counter_names = {name.casefold(): name for name, entries in counter_lists.items() if len(entries) > 1}
+    counter_positions = dict.fromkeys(counter_names, 0)
+    saved_positions = counter_positions.copy()
+    pointer_changes = {}
+    pointer_assignments = {}
+    if counter_names:
+        for index, code in enumerate(codes):
+            changes = [(name, mode) for name, mode in phase_pointer_changes(code, ()) if name in counter_names]
+            if changes:
+                pointer_changes[index] = changes
+            if (assignment := COUNTER_INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in counter_names:
+                pointer_assignments[index] = assignment.groups()
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
-                   *(jump.condition for jump in jumps.values() if jump.condition is not None)]
+                   *(jump.condition for jump in jumps.values() if jump.condition is not None),
+                   *(expression for _, expression in pointer_assignments.values())]
     tracked = counter_references(expressions, aliases)
     tracked.update(timed)
     tracked.update(counter_references((increment for updates in timing_updates.values()
@@ -408,20 +422,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     pending_totals = {}
     runtime = {}
     temporaries = {}
-    counter_lists = structure["loop_counter_lists"] if structure.get("variable_loop_counts") else {}
-    counter_names = {name.casefold(): name for name in counter_lists}
-    counter_positions = dict.fromkeys(counter_names, 0)
-    saved_positions = counter_positions.copy()
-    pointer_changes = {}
-    pointer_assignments = {}
-    if counter_names:
-        for index, code in enumerate(codes):
-            changes = [(name, mode) for name, mode in phase_pointer_changes(code, ()) if name in counter_names]
-            if changes:
-                pointer_changes[index] = changes
-            if (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in counter_names:
-                pointer_assignments[index] = assignment.groups()
-
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
         if number is None:
@@ -429,10 +429,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         return number
 
     def set_counter_position(name, position):
-        counter_positions[name] = position
         parameter = counter_names[name]
         entries = counter_lists[parameter]
-        runtime[parameter] = entries[position % len(entries)]
+        position %= len(entries)
+        counter_positions[name] = runtime[f"{parameter}.idx"] = position
+        runtime[parameter] = entries[position]
 
     def counted_state(end):
         if end in totals:
@@ -451,7 +452,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     def other_loops(end):
         return {key: (left, totals[key]) for key, left in remaining.items() if key != end}
 
-    can_skip = observe is not None and skip_limit is not None and repeat_pointers is not None and not counter_lists
+    can_skip = (observe is not None and skip_limit is not None and repeat_pointers is not None
+                and not (pointer_changes or pointer_assignments))
 
     def timed_record(record):
         return {**record, "runtime_timing": timing} if timing else record
@@ -684,12 +686,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             else:
                 set_counter_position(name, counter_positions[name] + (1 if mode == "inc" else -1))
         if index in pointer_assignments:
-            name, source, sign, operand = pointer_assignments[index]
-            if source and source.casefold() not in counter_positions:
-                raise ValueError(f"Unresolved counter list pointer {source} at {record['source']}:{record['line']}")
-            offset = value(operand, record)
-            origin = counter_positions[source.casefold()] if source else 0
-            set_counter_position(name.casefold(), origin + (-offset if sign == "-" else offset))
+            name, expression = pointer_assignments[index]
+            set_counter_position(name.casefold(), value(expression, record, values))
         index += 1
     if not observe and not expanded:
         raise ValueError(f"No timed records reached in {MAX_INSTRUCTIONS:,} instructions")

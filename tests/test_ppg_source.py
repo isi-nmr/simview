@@ -885,6 +885,36 @@ def test_loop_counter_list_store_restore_and_reset(tmp_path):
         ["first, 1u"] * 4 + ["second, 2u"] * 2 + ["third, 3u"] * 4 + ["fourth, 4u"] * 2)
 
 
+def test_saved_topspin_loop_counter_file_and_list_expressions(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$PULPROG= <demo>\n##$VCLIST= <echoes>\n")
+    lists = tmp_path / "lists" / "vc"
+    lists.mkdir(parents=True)
+    (lists / "echoes").write_text("0\n3\n5\n")
+    (tmp_path / "pulseprogram").write_text(
+        'define list<loopcounter> counts = <$VCLIST>\n'
+        'first, 1u\nlo to first times counts\n'
+        '"selection = counts.len * 2 + 2"\n"counts.idx = selection"\n'
+        'second, 2u\nlo to second times counts\n'
+        'counts.inc\n"l3 = counts.max - counts.idx"\n'
+        'third, 3u\nlo to third times l3\n'
+        '"$d0 = counts.idx - 1; counts.idx = $d0"\n'
+        'fourth, 4u\nlo to fourth times counts[counts.idx - 1]\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert {event["target"]: event["count"] for event in events if event["kind"] == "loop"} == {
+        "second": 5, "third": 5, "fourth": 3,
+    }
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2] * 5 + [3] * 5 + [4] * 3
+
+
 def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

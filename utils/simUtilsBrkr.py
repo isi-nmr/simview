@@ -101,7 +101,8 @@ def read_pulse_program_structure(
                 if path.is_file():
                     raw.update(read_parameters(path))
         name = Path(pulse_program or parameter_text(raw.get("PULPROG", "")) or source.name).name
-        structure = evaluate_program(records, raw, name)
+        list_directories = tuple(folder / "lists" / "vc" for folder in reversed(folders))
+        structure = evaluate_program(records, raw, name, counter_list_directories=list_directories)
         if topspin is not None:
             structure["execute_counted_loops"] = True
         add_saved_program_waveforms(structure, raw, (local_path / "lists/wave",))

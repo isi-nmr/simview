@@ -22,7 +22,7 @@ TIMING_LITERAL = re.compile(r"(?<![\w.])((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)
 TIMING_UNITS = {"n": "1e-9", "u": "1e-6", "m": "1e-3", "s": "1"}
 RELATION_TEMPORARY = re.compile(r"\$([db][0-9])\b")
 RELATION_TEMPORARY_PREFIX = "_ppg_temporary_"
-IDENTIFIER = re.compile(r"\$[db][0-9]\b|(?<!\$)\b[A-Za-z_]\w*\b")
+IDENTIFIER = re.compile(r"\$[db][0-9]\b|(?<![.$])\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
@@ -30,6 +30,7 @@ INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
 )
+COUNTER_INDEX_ASSIGNMENT = re.compile(r'"\s*(\w+)\.idx\s*=\s*(.+)"', re.I)
 
 
 def relation_trunc(value, base=None):
@@ -126,11 +127,14 @@ def numeric_value(expression, parameters, aliases, runtime):
                 return evaluate(numeric_expression(aliases[name]), (*active, name))
             value = values[name]
         elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-            entries = values[node.value.id]
+            name = node.value.id
+            entries = values.get(f"{name}.entries", values.get(name))
             index = evaluate(node.slice, active)
-            if not isinstance(entries, list) or index.denominator != 1 or not 0 <= index < len(entries):
+            if not isinstance(entries, (list, tuple)) or index.denominator != 1 or not 0 <= index < len(entries):
                 raise ValueError
             value = entries[int(index)]
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr in {"idx", "len", "max"}:
+            value = values[f"{node.value.id}.{node.attr}"]
         elif isinstance(node, ast.Constant):
             value = node.value
         elif isinstance(node, ast.BinOp) and (apply := OPERATIONS.get(type(node.op))) is not None:
@@ -285,6 +289,7 @@ def collect_ppg_loops(records: list[dict], structure: dict, aliases: dict[str, s
                 if structure.get("execute_counted_loops") else set())
     if structure.get("execute_counted_loops"):
         assigned.update(name for code in codes for name, _ in counter_instructions(code))
+        assigned.update(name for name, entries in structure.get("loop_counter_lists", {}).items() if len(entries) > 1)
     labels: dict[str, list[int]] = {}
     for index, code in enumerate(codes):
         label = re.match(r"(\w+)\s*,", code)

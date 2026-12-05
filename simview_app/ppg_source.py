@@ -23,6 +23,7 @@ SAVED_PARALLEL_WEIGHTS = re.compile(r"\s*[^,()]+,\s*1\s*,([^,]+),([^,]+)\)\s*")
 NUMERIC_LIST_CONSTANTS = re.compile(
     r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape|loopcounter)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
 )
+COUNTER_LIST_FILE = re.compile(r"define\s+list\s*<\s*loopcounter\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
@@ -171,7 +172,22 @@ def bind_acquisition_registers(parameters, raw):
             parameters.setdefault("dwov", dwell / decimation)
 
 
-def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None):
+def read_counter_list(filename, directories):
+    if not filename or filename in {".", ".."} or Path(filename).name != filename:
+        return []
+    for folder in directories:
+        path = folder / filename
+        if path.is_file():
+            try:
+                lines = path.read_text(errors="replace").splitlines()
+                return numeric_values("\n".join(line.partition(";")[0] for line in lines), int, 1_000_000)
+            except (OSError, ValueError):
+                return []
+    return []
+
+
+def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None,
+                     counter_list_directories=()):
     import numpy as np
 
     # ParaVision uses comment concatenation in its receiver macros.
@@ -205,8 +221,10 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     def bind_counter_list(name, values):
         if not values or not all(math.isfinite(value) and value == int(value) for value in values):
             return
-        parameters[name] = values[0]
-        counter_lists[name] = tuple(map(int, values))
+        entries = tuple(map(int, values))
+        parameters.update({name: entries[0], f"{name}.entries": entries, f"{name}.idx": 0,
+                           f"{name}.len": len(entries), f"{name}.max": max(entries)})
+        counter_lists[name] = entries
 
     gradient_vectors = set()
     gradient_scalars = set()
@@ -215,6 +233,12 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     for record in records:
         code = record["text"].partition(";")[0].strip()
         uses_polarity_list |= bool(re.search(r"\bplusminus\b", code))
+        if list_file := COUNTER_LIST_FILE.fullmatch(code):
+            name, filename = list_file.groups()
+            if filename.startswith("$"):
+                filename = parameter_text(raw.get(filename[1:], ""))
+            bind_counter_list(name, read_counter_list(filename, counter_list_directories))
+            continue
         reference = LIST_REFERENCE.fullmatch(code)
         if not reference:
             scale = DELAY_SCALE.fullmatch(code)
@@ -287,7 +311,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      initial_timing=initial_timing,
                      compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
                      loop_counter_lists=counter_lists,
-                     variable_loop_counts=any(min(entries) != max(entries) for entries in counter_lists.values()),
+                     variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
                      frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
