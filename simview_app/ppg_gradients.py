@@ -1,6 +1,7 @@
 """Resolve programmed PPG gradients from method and acquisition parameters."""
 
 import ast
+from collections import ChainMap
 import operator
 from pathlib import Path
 import re
@@ -8,7 +9,7 @@ import re
 import numpy as np
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
-from .ppg_loops import CARRIER_DURATION
+from .ppg_loops import ASSIGNMENT, CARRIER_DURATION
 from .ppg_timed_lists import NUMBER
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
@@ -23,6 +24,12 @@ TOPSPIN_RECTANGULAR_GRADIENT = re.compile(
     rf"(?:(\w+)\s*,\s*)?(?:({CARRIER_DURATION})\s+)?(?:gron([0-9]|[12][0-9]|3[01])\s*(\*.+)?|groff)",
     re.I,
 )
+GRADIENT_VALUE_REGISTER = re.compile(r"gp[xyz](?:[0-9]|[12][0-9]|3[01])")
+
+
+def has_gradient_register_assignments(codes):
+    return any((assignment := ASSIGNMENT.fullmatch(code.strip())) and GRADIENT_VALUE_REGISTER.fullmatch(assignment[1])
+               for code in codes)
 
 
 def read_gradient_table(filename, directories):
@@ -246,27 +253,31 @@ class ProgramGradientView:
             indices = event.get("phase_encode_indices", [0])
             lists = event.get("indexed_gradient_lists", ())
             pointers = event.get("gradient_list_indices")
+            registers = event.get("runtime_gradient_registers")
             matrix_pointers = event.get("loop_list_indices", pointers)
             matrix = gradient_matrix(parameters, matrix_pointers,
                                      (option.casefold() for option in event["gradient_options"]))
             if command == "grad_ramp":
                 components = event["gradient_components"]
                 components = components * 3 if len(components) == 1 else components
-                if matrix is not None and len(components) == 3:
+                if (matrix is not None or registers) and len(components) == 3:
                     logical = np.asarray([
                         [self.resolve_ppg_gradient_component(component, axis, index, indexed_lists=lists,
-                                                             list_indices=pointers) for index in indices]
+                                                             list_indices=pointers, registers=registers) for index in indices]
                         for axis, component in enumerate(components)
                     ], dtype=float)
-                    # Preserve unresolved components only on the physical axes they affect.
-                    known = matrix @ np.nan_to_num(logical)
-                    unknown = (np.abs(matrix) > 1e-12) @ np.isnan(logical)
-                    event["programmed_gradient_targets"] = np.where(unknown, np.nan, known)
+                    if matrix is not None:
+                        # Preserve unresolved components only on the physical axes they affect.
+                        known = matrix @ np.nan_to_num(logical)
+                        unknown = (np.abs(matrix) > 1e-12) @ np.isnan(logical)
+                        logical = np.where(unknown, np.nan, known)
+                    event["programmed_gradient_targets"] = logical
                 continue
             if "compiled_gradient_samples" in event:
                 continue
+            event_parameters = ChainMap(registers, parameters) if registers else parameters
             waveforms = [
-                gradient_samples(event["text"], parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                gradient_samples(event["text"], event_parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
                                  iteration=index, indexed_lists=lists,
                                  list_indices=pointers)
                 for index in indices
@@ -318,6 +329,8 @@ class ProgramGradientView:
             return result
         waveforms = []
         for record, code in shaped:
+            if record.get("runtime_gradient_registers"):
+                return result
             pointers = record.get("gradient_list_indices")
             waveform = gradient_samples(code, parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
                                         list_indices=pointers)

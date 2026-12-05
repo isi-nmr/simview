@@ -6,6 +6,7 @@ import re
 
 from .ppg_decoupling import rf_control_actions
 from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
+from .ppg_gradients import has_gradient_register_assignments
 from .ppg_loops import ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, has_pulse_list_index_assignments, resolve_loop_count, timing_targets
 from .ppg_phases import phase_pointer_changes
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands
@@ -174,7 +175,8 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         for code in codes))
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    executed = forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition or rf_controls or rf_power
+    executed = (forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition
+                or rf_controls or rf_power or (follow_jumps and has_gradient_register_assignments(codes)))
     if not (starts or executed):
         return records, loops, (), False
     costs = display_costs(codes)

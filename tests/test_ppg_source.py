@@ -823,6 +823,41 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
     assert gradient["compiled_gradient_samples"][2, 1] == -40
 
 
+def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text(
+        "##$GPX= (2..2)\n0\n##$GPY= (2..2)\n0\n##$GPZ= (2..2)\n7\n##$GPNAM= (2..2)\n<tiny>\n"
+        "##$CNST= (23..23)\n2.5\n##$L= (2..2)\n4\n"
+    )
+    library = tmp_path / "lists" / "gp"
+    library.mkdir(parents=True)
+    (library / "tiny").write_text("##NPOINTS=3\n##XYDATA= (X++(Y..Y))\n0\n1\n0\n##END=\n")
+    (tmp_path / "pulseprogram").write_text(
+        '"gpz2=cnst23*l2"\n1 100up:gp2\n"gpz2 += 2.5"\n100u gron2\n100u groff\nlo to 1 times 3\n100up:gp2\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+
+    def levels(events):
+        return [(event["gradient_command"], event["compiled_gradient_samples"][2, 1]
+                 if event["gradient_command"] == "grad_shape" else event["programmed_gradient_targets"][2, 0])
+                for event in events if event["kind"] == "gradient" and event["gradient_command"] != "grad_off"]
+
+    viewer.expand_ppg_loops = True
+    assert levels(viewer.build_full_ppg_schematic_events()) == [
+        ("grad_shape", 10), ("grad_ramp", 12.5), ("grad_shape", 12.5), ("grad_ramp", 15),
+        ("grad_shape", 15), ("grad_ramp", 17.5), ("grad_shape", 17.5),
+    ]
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+    assert levels(viewer.build_full_ppg_schematic_events()) == [
+        ("grad_shape", 15), ("grad_ramp", 17.5), ("grad_shape", 17.5),
+    ]
+
+
 @pytest.mark.parametrize("order", ["312", "321"])
 def test_ppg_topspin_mc_nests_two_phase_sensitive_dimensions(tmp_path, order):
     class Preview(ProgramExecutionView, InteractionMixin):

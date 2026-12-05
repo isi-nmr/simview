@@ -1041,6 +1041,8 @@ class InteractionMixin:
                 )
                 if "gradient_list_indices" in record:
                     event["gradient_list_indices"] = record["gradient_list_indices"]
+                if "runtime_gradient_registers" in record:
+                    event["runtime_gradient_registers"] = record["runtime_gradient_registers"]
                 if options and event["gradient_command"] in {"grad_ramp", "grad_off"}:
                     qualifiers = ("magnet_coord", "rps_coord", "xyzb0", "shims")
                     ramp_token = next(
@@ -2729,14 +2731,15 @@ class InteractionMixin:
         axis = ("Gx", "Gy", "Gz")[axis_index]
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
+        registers = event.get("runtime_gradient_registers", {})
         ramp_times = structure.get("gradient_ramp_durations", [])
         ramp_time = event.get(
             "gradient_ramp_duration", ramp_times[axis_index] if axis_index < len(ramp_times) else None,
         )
         referenced = []
         for name in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", component)):
-            if name in parameters:
-                value = parameters[name]
+            if name in registers or name in parameters:
+                value = registers[name] if name in registers else parameters[name]
                 if isinstance(value, list):
                     value = f"array[{len(value)}]"
                 referenced.append(f"{name}={value}")
@@ -2805,6 +2808,7 @@ class InteractionMixin:
         self, expression: str, axis_index: int = 0, phase_encode_index: int = 0, *,
         indexed_lists: Collection[str] = (),
         list_indices: dict[str, int] | None = None,
+        registers: dict[str, float | None] | None = None,
     ) -> float | None:
         """Resolve simple PPG gradient arithmetic from method/acqp parameters."""
         structure = getattr(self, "pulseProgramStructure", {})
@@ -2821,7 +2825,7 @@ class InteractionMixin:
             if isinstance(node, ast.Expression): return evaluate(node.body)
             if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)): return float(node.value)
             if isinstance(node, ast.Name):
-                value = parameters.get(node.id)
+                value = registers[node.id] if registers and node.id in registers else parameters.get(node.id)
                 if isinstance(value, (int, float)): return float(value)
                 if isinstance(value, list) and value:
                     if node.id in vector_lists:

@@ -148,6 +148,8 @@ TopSpin `gron0`–`gron31` apply the saved `GPX`, `GPY`, and `GPZ` levels,
 including amplitude multipliers. The levels hold across subsequent delays
 and pulses. `gron` switches levels immediately and `groff` switches them off
 immediately in a TopSpin preview. ParaVision retains its configured ramp.
+Relations such as `"gpz2=cnst23*l2"` update both rectangular and shaped
+gradients at the point where they run, including inside navigable loops.
 For indexed `mc` clauses, `FnTYPE=1` groups quadrature acquisitions by complex point.
 `FnTYPE=2` uses the saved `nuslist` or the named `NUSLIST` and shows its order as
 an independently navigable loop. `calclist` and `calphptr` set list and phase

@@ -8,7 +8,7 @@ import re
 
 from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_buffer_count
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
-from .ppg_gradients import with_gradient_list_indices
+from .ppg_gradients import GRADIENT_VALUE_REGISTER, has_gradient_register_assignments, with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
     TIMING_LITERAL, counter_references, has_pulse_list_index_assignments, integer_value, numeric_value, relation_round,
@@ -426,7 +426,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands
             or power_commands or inline_power_commands or power_assignments
-            or has_pulse_list_index_assignments(codes, structure)) and not any(
+            or has_pulse_list_index_assignments(codes, structure) or has_gradient_register_assignments(codes)) and not any(
             record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
@@ -492,7 +492,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     tracked.update(name for index, (name, _) in assignments.items()
                    if re.fullmatch(r"l\d+", name, re.I) or name in legacy_phase_tables or records[index].get("topspin_mc_phase")
                    or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer")
-                   or POWER_VALUE_REGISTER.fullmatch(name))
+                   or POWER_VALUE_REGISTER.fullmatch(name) or GRADIENT_VALUE_REGISTER.fullmatch(name))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
         additional = dependencies - tracked
@@ -509,6 +509,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     phase_offsets = {}
     rf_controls = {}
     power_registers = {name.casefold(): value for name, value in parameters.items() if POWER_VALUE_REGISTER.fullmatch(name)}
+    gradient_registers = {}
     channel_power = {}
     rf_scan_activation = 0
     cpd_programs = structure.get("cpd_program_names", {})
@@ -707,13 +708,16 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     runtime[name] = None
                 timing = {**timing, name.casefold(): runtime[name]}
                 iteration = None
-            elif POWER_VALUE_REGISTER.fullmatch(name):
-                value_watts = numeric_value(expression, parameters, aliases, values)
+            elif (power_register := POWER_VALUE_REGISTER.fullmatch(name)) or GRADIENT_VALUE_REGISTER.fullmatch(name):
+                number = numeric_value(expression, parameters, aliases, values)
                 try:
-                    runtime[name] = float(value_watts) if value_watts is not None else None
+                    runtime[name] = float(number) if number is not None else None
                 except OverflowError:
                     runtime[name] = None
-                power_registers = {**power_registers, name.casefold(): runtime[name]}
+                if power_register:
+                    power_registers = {**power_registers, name.casefold(): runtime[name]}
+                else:
+                    gradient_registers = {**gradient_registers, name: runtime[name]}
                 iteration = None
             elif name in declared_counters or re.fullmatch(r"l\d+", name, re.I):
                 if topspin and name in declared_counters:
@@ -889,6 +893,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 state["runtime_phase_overrides"] = phase_overrides.copy()
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
+            if gradient_registers:
+                state["runtime_gradient_registers"] = gradient_registers
             if commands := frequency_commands.get(index):
                 changes = []
                 for expression, options, channel in commands:
