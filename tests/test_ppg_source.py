@@ -382,6 +382,69 @@ def test_ppg_runtime_arithmetic_jump_without_a_counted_loop(tmp_path, expand):
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [1, 10]
 
 
+@pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("transfer", ["goto next", "goto dispatch\n77u\ndispatch, goto next", "7 goto 8",
+                                      'dispatch, if "l0 == 1" goto next'])
+def test_ppg_follows_forward_jumps_to_labeled_exit(tmp_path, expand, transfer):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    target = "8" if transfer.endswith(" 8") else "next,"
+    text = f'"l0 = 1"\n10u\n{transfer}\n99u\nexit\n{target} 20u\ndone, exit\n88u\nph0 = 0\n'
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10, 20]
+    assert "Unresolved" not in viewer.execution_status
+
+
+@pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("terminate", ["exit", "done, exit", "7 exit"])
+def test_ppg_stops_at_exit_without_a_loop_or_jump(tmp_path, expand, terminate):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f'10u\n{terminate}\n0.000099\nph0 = 0\n'
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10]
+
+
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_recognizes_a_labeled_loop_guard(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = '"l0 = 3"\nrepeat, 10u\n"l0 = l0 - 1"\ncheck, if "l0 > 0" goto repeat\n20u\nexit\n'
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10] * (3 if expand else 1) + [20]
+    if not expand:
+        assert next(event["count"] for event in events if event["kind"] == "loop") == 3
+
+
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_follows_a_backward_jump_with_a_changing_bound_register(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = '"l0 = 8"\nrepeat, 10u\n"l0 = l0 / 2"\ncheck, if "l0 > 1" goto repeat\n20u\nexit\n'
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10, 10, 10, 20]
+
+
 def test_ppg_runtime_condition_accepts_fractional_delay_parameters(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

@@ -5,9 +5,12 @@ from dataclasses import dataclass, field
 import re
 
 from .ppg_decoupling import rf_control_actions
-from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
+from .ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit
 from .ppg_gradients import has_gradient_register_assignments
-from .ppg_loops import ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, has_pulse_list_index_assignments, resolve_loop_count, timing_targets
+from .ppg_loops import (
+    ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, INDEX_ASSIGNMENT, UNCONDITIONAL_JUMP, has_pulse_list_index_assignments,
+    resolve_loop_count, timing_targets,
+)
 from .ppg_phases import phase_pointer_changes
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands
 from .ppg_signals import ROTOR_OPERATION
@@ -157,11 +160,9 @@ def navigable_loops(records, loops, structure, *, runtime_counts):
 def select_loop_records(records, loops, structure, aliases, selections, expanded_loops, *, follow_jumps=True):
     codes = [record["text"].partition(";")[0] for record in records]
     starts = navigable_loops(records, loops, structure, runtime_counts=follow_jumps)
-    labels = {match[1]: index for index, code in enumerate(codes)
-              if (match := re.match(r"\s*(\w+)\s*,", code))}
-    forward_jump = follow_jumps and any(
-        (jump := CONDITIONAL_JUMP.fullmatch(code.strip())) and labels.get(jump[2], -1) > index
-        for index, code in enumerate(codes)
+    program_flow = follow_jumps and (
+        any(CONDITIONAL_JUMP.fullmatch(code.strip()) or UNCONDITIONAL_JUMP.fullmatch(code.strip()) for code in codes)
+        or has_early_exit(codes)
     )
     dynamic_timing = follow_jumps and (bool(timing_targets(codes)) or has_pulse_list_index_assignments(codes, structure))
     unsupported_relation = follow_jumps and any(record.get("unsupported_relation") for record in records)
@@ -181,7 +182,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         for code in codes))
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    executed = (forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition
+    executed = (program_flow or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition
                 or independent_channels or rotor_storage or scan_tags
                 or rf_controls or rf_power or (follow_jumps and has_gradient_register_assignments(codes)))
     if not (starts or executed):

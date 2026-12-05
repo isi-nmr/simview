@@ -12,12 +12,14 @@ from .ppg_acquisition import (
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
 from .ppg_gradients import GRADIENT_VALUE_REGISTER, has_gradient_register_assignments, with_gradient_list_indices
 from .ppg_loops import (
-    ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
-    TIMING_LITERAL, counter_references, has_pulse_list_index_assignments, integer_value, numeric_value, relation_round,
+    ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, PROGRAM_EXIT,
+    QUOTED_CONDITION, TIMING_LITERAL, UNCONDITIONAL_JUMP, collect_ppg_loops, counter_instructions,
+    counter_references, has_pulse_list_index_assignments, integer_value, numeric_value, relation_round,
     timing_instructions, timing_targets,
 )
 from .ppg_phases import (
-    DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_GROUP, PhaseProgramState, current_phase_entry, direct_phase_key,
+    DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_CONTINUATION, PHASE_GROUP, PHASE_PROGRAM, PhaseProgramState,
+    current_phase_entry, direct_phase_key,
     phase_correction, phase_offset, phase_pointer_changes, phase_program_increments, phase_tables_by_name,
 )
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands, watts_power
@@ -26,8 +28,6 @@ from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
 COUNTER_TEST = re.compile(r"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)")
-QUOTED_CONDITION = r'if\s+"([^"]+)"'
-CONDITIONAL_JUMP = re.compile(QUOTED_CONDITION + r"\s+goto\s+(\w+)", re.I)
 CONDITIONAL_BLOCK = re.compile(QUOTED_CONDITION, re.I)
 COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
                "==": operator.eq, "!=": operator.ne}
@@ -341,12 +341,13 @@ def fold_linear_counter_loops(records):
                or any(name in dependencies for name, _ in counter_instructions(code))
                or any(name in pointer_dependencies for name, _, _ in timing_instructions(code))
                or any(name in pointer_dependencies for name, _ in phase_pointer_changes(code, ()))
-               or code.casefold() == "exit"
+               or PROGRAM_EXIT.fullmatch(code)
                for code in body):
             continue
         if planned is records:
             planned = list(records)
-        planned[end] = {**records[end], "text": f"lo to {guard[2]} times {count}",
+        prefix = label[0] + " " if (label := LABEL.match(codes[end])) else ""
+        planned[end] = {**records[end], "text": f"{prefix}lo to {guard['target']} times {count}",
                         "source_text": records[end]["text"], "loop_label": counter}
         if exit_index is None:
             planned[end]["counter_guard"] = close_guard
@@ -356,6 +357,23 @@ def fold_linear_counter_loops(records):
             if not nested_updates:
                 limited[end] = start, update, exit_index, close_guard, exit_guard
     return planned
+
+
+def has_early_exit(codes):
+    """Detect an exit followed by program instructions, ignoring phase tables."""
+    after_exit = False
+    phase_table = False
+    for text in codes:
+        code = text.strip()
+        if PROGRAM_EXIT.fullmatch(code):
+            after_exit = True
+            phase_table = False
+        elif after_exit and code:
+            if PHASE_PROGRAM.fullmatch(code):
+                phase_table = True
+            elif not (phase_table and PHASE_CONTINUATION.fullmatch(code)):
+                return True
+    return False
 
 
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
@@ -463,8 +481,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 left, operator_name, right = simple.groups()
                 comparison = left, COMPARISONS["".join(operator_name.split())], right
             jumps[index] = Jump(destination, condition, comparison)
-        elif match := re.fullmatch(r"goto\s+(\w+)", code, re.I):
-            target = match[1]
+        elif match := UNCONDITIONAL_JUMP.fullmatch(code):
+            target = match["target"]
             destination = labels.get(target, first_labels.get(target))
             if destination is None:
                 raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
@@ -499,6 +517,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     tagged_scans = any(record.get("scan_tag_job") for record in records)
     if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands or tagged_scans
+            or has_early_exit(codes)
             or power_commands or inline_power_commands or power_assignments
             or has_pulse_list_index_assignments(codes, structure) or has_gradient_register_assignments(codes)) and not any(
             record.get("unsupported_relation") or record.get("unsupported_topspin_mc") for record in records):
@@ -1063,7 +1082,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     iteration.records.append(index)
             else:
                 expanded.append(timed_record({**record, **state} if state else record))
-            if codes[index].casefold() == "exit":
+            if PROGRAM_EXIT.fullmatch(codes[index]):
                 return expanded, False
         finished_receiver = record.get("topspin_scan_finish")
         if finished_receiver:

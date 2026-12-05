@@ -84,6 +84,9 @@ Manual* §4.11.2.8 and TopSpin *Pulse Programming* chapters 8 and 9.
 Full PPG recognizes numeric and named labels, counted loops, supported
 parameter conditions and jumps, integer assignments with `=`, `+=`, `-=`,
 `*=`, and `/=`, and TopSpin's `iu`, `du`, and `ru` counter commands.
+In both loop views, `goto` can jump to an instruction with a numeric or
+named label, including another jump or an `exit`. The preview ends at
+the first exit it reaches.
 ParaVision's parenthesized `if` uses the initial values established
 before the first timed instruction. Quoted `if` conditions use the values
 at the point where they execute, including assignments inside a loop.

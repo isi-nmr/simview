@@ -22,7 +22,12 @@ GRADIENT_QUALIFIERS = {"magnet_coord", "object_coord", "rps_coord", "xyzb0", "sh
 SHIM_RAMP = re.compile(
     r"\b(shim_ramp|grad_ramp(?=\s*<[^>]*\bshims\b))(?:\s*<([^>]+)>)?\s*\{([^}]*)\}", re.I,
 )
-COUNTED = re.compile(rf"(?:\w+\s*,\s*)?(?:({CARRIER_DURATION})\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
+OPTIONAL_LABEL = r"(?:\w+\s*,\s*)?"
+QUOTED_CONDITION = r'if\s+"([^"]+)"'
+CONDITIONAL_JUMP = re.compile(OPTIONAL_LABEL + QUOTED_CONDITION + r"\s+goto\s+(?P<target>\w+)", re.I)
+UNCONDITIONAL_JUMP = re.compile(OPTIONAL_LABEL + r"goto\s+(?P<target>\w+)", re.I)
+PROGRAM_EXIT = re.compile(OPTIONAL_LABEL + r"exit", re.I)
+COUNTED = re.compile(rf"{OPTIONAL_LABEL}(?:({CARRIER_DURATION})\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+|\$[db][0-9])\s*([+*/-]?)=\s*(.+)"')
 COUNTER_INSTRUCTION = re.compile(r"\b([idr])u([0-9]|[12][0-9]|3[01])\b", re.I)
@@ -410,7 +415,7 @@ def resolve_backward_jump_count(
     conditions: list[str], structure: dict, aliases: dict[str, str],
 ) -> tuple[str, int | str | None]:
     """Resolve the common countdown loop with a forward exit and backward jump."""
-    direct_condition = re.match(r'if\s+"([^"]+)"\s+goto\b', codes[end], re.IGNORECASE)
+    direct_condition = CONDITIONAL_JUMP.fullmatch(codes[end])
     if direct_condition:
         countdown = re.fullmatch(r"(\w+)\s*>\s*=\s*0", direct_condition[1])
         if countdown:
@@ -434,10 +439,12 @@ def resolve_backward_jump_count(
             return condition[1], None
 
     for index in range(start + 1, end):
-        exit_jump = re.fullmatch(r'if\s+"(\w+)\s*<\s*(\d+)"\s+goto\s+(\w+)', codes[index], re.IGNORECASE)
-        if not exit_jump or not any(position > end for position in labels.get(exit_jump[3], [])):
+        exit_jump = CONDITIONAL_JUMP.fullmatch(codes[index])
+        if not exit_jump or not any(position > end for position in labels.get(exit_jump["target"], [])):
             continue
-        counter, limit = exit_jump[1], int(exit_jump[2])
+        if not (test := re.fullmatch(r"(\w+)\s*<\s*(\d+)", exit_jump[1])):
+            continue
+        counter, limit = test[1], int(test[2])
         update = re.compile(rf'"{counter}\s*=\s*{counter}\s*-\s*1"')
         if sum(bool(update.fullmatch(code)) for code in codes[index + 1:end]) != 1:
             continue
