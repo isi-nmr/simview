@@ -1866,6 +1866,30 @@ def test_full_ppg_annotates_all_bits_in_realtime_output_commands(qapp):
         plot.close()
 
 
+def test_full_ppg_annotates_numbered_nco_resets_with_channel_and_source(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = True
+    text = ("10u\nrepeat, 5u reset:f1:f2 reset4:f3\nlo to repeat times 2\n"
+            "7u reset10:f3 reset12:f4\nexit\n")
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("receiver")), {}, "receiver", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("NCO f")]
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == [
+            "NCO f1 · reset", "NCO f2 · reset", "NCO f3 · reset4",
+        ] * 2 + ["NCO f3 · reset10", "NCO f4 · reset12"]
+        assert "Copy NCO2 phase to NCO3" in markers[2].toolTip()
+        assert "Source: receiver:2" in markers[2].toolTip()
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) * 1e6 for curve in markers] == pytest.approx(
+            [10] * 3 + [15] * 3 + [20] * 2)
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(27e-6)
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize("conditional", ["if trignl1 goto acquire", "if (trignl1) goto acquire"])
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional, expand):

@@ -31,7 +31,7 @@ from .ppg_decoupling import (
 )
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
-from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, realtime_output_labels, trigger_label
+from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, nco_reset_labels, realtime_output_labels, trigger_label
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
@@ -892,6 +892,7 @@ class InteractionMixin:
                 continue
             trigger_wait = TRIGGER_WAIT.search(code) if not trigger_jump else None
             outputs = tuple(realtime_output_labels(code))
+            nco_resets = tuple(nco_reset_labels(code)) if "reset" in lowered else ()
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
             duration_token = self.get_ppg_duration_token(text)
@@ -918,7 +919,7 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif receiver_switch or receiver_phase_setups or trigger_jump or trigger_wait or outputs or shim_ramp:
+            elif receiver_switch or receiver_phase_setups or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp:
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -1007,7 +1008,7 @@ class InteractionMixin:
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
                     duration_token = None
                     event["duration"] = 0.0
-            if trigger_jump or trigger_wait or outputs:
+            if trigger_jump or trigger_wait or outputs or nco_resets:
                 if trigger_jump:
                     event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
                                         f"Branch to {trigger_jump['target']} depends on the runtime input.")
@@ -1016,6 +1017,8 @@ class InteractionMixin:
                                         "The preview excludes time spent waiting for this input.")
                 if outputs:
                     event["realtime_outputs"] = outputs
+                if nco_resets:
+                    event["nco_resets"] = nco_resets
                 if kind == "delay" and not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
@@ -2144,6 +2147,9 @@ class InteractionMixin:
             for name, value, description in event.get("realtime_outputs", ()):
                 event_times.add(physical_start)
                 annotate_timing(name, value, description, _PPG_FREQUENCY_COLOR, left, right, event)
+            for channel, command, description in event.get("nco_resets", ()):
+                event_times.add(physical_start)
+                annotate_timing(f"NCO {channel}", command, description, _RF_PHASE_COLOR, left, right, event)
             if "shim_vector" in event:
                 event_times.add(physical_start)
                 vector = event["shim_vector"]

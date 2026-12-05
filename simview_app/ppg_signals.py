@@ -37,6 +37,23 @@ RTP_COMMAND = re.compile(
     rf"|(?P<controller_macro>{'|'.join(CONTROLLER_MACROS)}))\b", re.I,
 )
 RTP_BIT_COMMAND = re.compile(RTP_BIT)
+NCO_RESET = re.compile(r"(?<![\w.])(reset(?:1[0-2]|[1-9])?)((?:\s*:\s*f[1-8]\b)+)(?!\s*:)", re.I)
+NCO_CHANNEL = re.compile(r"f[1-8]", re.I)
+NCO_RESET_ACTIONS = {
+    "reset": "Set the accumulator and NCO1–3 to 0°",
+    "reset1": "Set NCO1 to 0°",
+    "reset2": "Set NCO2 to 0°",
+    "reset3": "Set NCO3 to 0°",
+    "reset4": "Copy NCO2 phase to NCO3",
+    "reset5": "Copy NCO1 phase to NCO3",
+    "reset6": "Copy NCO1 phase to NCO2",
+    "reset7": "Copy NCO2 phase to NCO3 and NCO1 phase to NCO2",
+    "reset8": "Copy NCO1 phase to NCO2 and NCO3",
+    "reset9": "Copy accumulator phase to NCO1",
+    "reset10": "Copy accumulator phase to NCO1 and NCO2",
+    "reset11": "Copy NCO2 phase to NCO3 and accumulator phase to NCO1 and NCO2",
+}
+NCO_RESET_ACTIONS["reset12"] = NCO_RESET_ACTIONS["reset"]
 
 
 def trigger_label(command):
@@ -74,3 +91,9 @@ def realtime_output_labels(code):
         elif channel and bit == 26:
             yield (f"Receiver f{channel}", "Unblanked" if enabled else "Blanked",
                    "Control the analog receiver path.")
+
+
+def nco_reset_labels(code):
+    for command, channels in NCO_RESET.findall(code.casefold()):
+        for channel in NCO_CHANNEL.findall(channels):
+            yield channel, command, NCO_RESET_ACTIONS[command]
