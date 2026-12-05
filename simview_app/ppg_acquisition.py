@@ -33,6 +33,65 @@ TOPSPIN_PULSE = re.compile(
 )
 TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
+TOPSPIN_FILE_ACTION = re.compile(
+    r"(?<!\S)(?:(rf)\s+(#\d+|##)(?:\s+([+-]?\d+|l\d+)\b)?"
+    r"|(wr|if|df)\s+(#\d+|##)|(ifp|dfp|rfp))(?!\S)", re.I,
+)
+
+
+@dataclass(frozen=True)
+class TopSpinFileWrite:
+    slot: int
+    expno: int | None
+    first_fid: int
+    fid_count: int
+
+
+class TopSpinOutputFiles:
+    """Track SER positions in blocks of NBL records."""
+
+    def __init__(self, parameters):
+        size = parameters.get("nbl", 1)
+        self.block_size = int(size) if isinstance(size, (int, float)) and math.isfinite(size) and size >= 1 else 1
+        experiments = parameters.get("MULEXPNO", ())
+        if not isinstance(experiments, (list, tuple)):
+            experiments = ()
+        self.experiments = {slot: int(expno) for slot, expno in enumerate(experiments)
+                            if math.isfinite(expno) and expno > 0}
+        self.slots = tuple(sorted({0, *self.experiments}))
+        self.current = 0
+        self.positions = {}
+
+    def apply(self, actions, resolve_position):
+        writes = []
+        for operation, target, argument in actions:
+            if target is None:
+                if operation == "rfp":
+                    self.current = 0
+                else:
+                    self.current = (self.current + (1 if operation == "ifp" else -1)) % len(self.slots)
+                continue
+            slot = self.slots[self.current] if target == "##" else int(target[1:])
+            position = self.positions.get(slot, 0)
+            if operation == "wr":
+                if position < 0:
+                    raise ValueError(f"Negative file position for dataset #{slot}")
+                writes.append(TopSpinFileWrite(slot, self.experiments.get(slot),
+                                               position * self.block_size, self.block_size))
+            elif operation == "rf":
+                self.positions[slot] = resolve_position(argument) if argument else 0
+            else:
+                self.positions[slot] = position + (1 if operation == "if" else -1)
+        return tuple(writes)
+
+
+def topspin_file_actions(code):
+    if '"' in code or code.startswith("#"):
+        return ()
+    actions = []
+    for reset, reset_target, position, operation, target, dataset in TOPSPIN_FILE_ACTION.findall(code.casefold()):
+        actions.append((reset or operation or dataset, reset_target or target or None, position or None))
+    return tuple(actions)
 
 
 def topspin_receiver_phase(actions):
@@ -149,6 +208,12 @@ def expand_topspin_acquisition(records, parameters):
             prefix = f"{label}, " if label else ""
             prepared.append({**record, "text": prefix + token, "source_text": record["text"],
                              "topspin_wait_label": ", ".join(f"aq{receiver}" for receiver in receivers)})
+        elif actions := topspin_file_actions(code):
+            prepared.append({**record, "topspin_file_actions": actions})
+            if prepare := re.search(r"(?<!\S)(ze|zd)(?!\S)", code, re.I):
+                count = dummies if prepare[1].casefold() == "ze" else 0
+                prepared.append({**record, "text": "0u rppall", "phase_reset_offset": -count})
+                prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"'})
         elif match := topspin_pulse(code):
             label, pulse, phase, channel, channel_phase = match.groups()
             prefix = f"{label}, " if label else ""

@@ -868,6 +868,8 @@ class InteractionMixin:
                 continue
             elif is_delay(duration_token):
                 kind = "delay"
+            elif record.get("topspin_file_writes"):
+                kind = "file_write"
             elif record_index in frequency_offsets:
                 kind = "frequency"
             elif re.search(r"\bgoto\b", lowered):
@@ -883,6 +885,11 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
+            if writes := record.get("topspin_file_writes"):
+                event["topspin_file_writes"] = writes
+                if kind == "file_write":
+                    duration_token = None
+                    event["duration"] = 0.0
             if record.get("topspin_acquisition"):
                 event.update(topspin_acquisition=True, topspin_dummy=record.get("topspin_dummy", False),
                              topspin_explicit_adc=record.get("topspin_explicit_adc", False),
@@ -1826,6 +1833,13 @@ class InteractionMixin:
                 event_times.add(physical_start)
             for name, value, description, color in annotations:
                 annotate_timing(name, value, description, color, left, right, event)
+            for write in event.get("topspin_file_writes", ()):
+                dataset = f"Expno {write.expno}" if write.expno is not None else f"Dataset #{write.slot}"
+                first = write.first_fid + 1
+                fids = f"FID {first}" if write.fid_count == 1 else f"FIDs {first}–{first + write.fid_count - 1}"
+                event_times.add(physical_end)
+                annotate_timing("Write", f"{dataset} · {fids}", "Acquisition buffer transfer to disk",
+                                "#4b5563", right, right, event)
             if kind not in {"gradient", "epi_readout"}:
                 hold_end = min(right, float(display_time(next_gradient_times[index])))
                 for axis_index, states in enumerate(gradient_states):

@@ -953,6 +953,32 @@ def test_ppg_topspin_sums_live_phase_tables_and_numeric_offsets(tmp_path):
     assert [event["programmed_phase_entry"][0] for event in pulses] == [270, 292.5, 0, 22.5, 0, 22.5, 90, 112.5]
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_explicit_writes_follow_dataset_and_file_pointers(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\nrepeat, 0u\n2 1m\ngo=2 ph31\n600u wr ## if ## zd\n'
+            '0u ifp\nlo to repeat times 4\n0u rfp\n0u df #0\nwr #0\n'
+            '0u rf #1 3\n0u wr #1\n0u rf #0\n0u wr #0\nexit\nph31=0 2\n')
+    raw = {"NS": "1", "DS": "1", "NBL": "2", "MULEXPNO": "(0..15)\n7 11 @14*(0)",
+           "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+    events = viewer.build_full_ppg_schematic_events()
+    writes = [write for event in events for write in event.get("topspin_file_writes", ())]
+    assert [(write.slot, write.expno, write.first_fid, write.fid_count) for write in writes] == (
+        ([(0, 7, 0, 2), (1, 11, 0, 2), (0, 7, 2, 2), (1, 11, 2, 2)] if expand else [(0, 7, 2, 2)])
+        + [(0, 7, 2, 2), (1, 11, 6, 2), (0, 7, 0, 2)])
+    reference = next(event for event in events if "wr ##" in event["text"])
+    assert reference["duration"] == pytest.approx(600e-6)
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

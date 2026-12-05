@@ -110,6 +110,9 @@ separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
 Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.
+Explicit TopSpin `wr` commands mark the destination dataset and FID range
+on the timing row. File-pointer commands work in `NBL` blocks, and the
+`##` selector follows the saved `MULEXPNO` list.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently

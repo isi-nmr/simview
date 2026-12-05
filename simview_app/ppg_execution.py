@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import operator
 import re
 
-from .ppg_acquisition import TOPSPIN_DUMMY_COUNT
+from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
@@ -435,6 +435,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     phase_offsets = {}
     mc_phase_changes = {}
     mc_fid_positions = defaultdict(int)
+    output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
     gradient_indices = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
@@ -718,6 +719,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                         for phase, offset in mc_phase_changes.items()}}
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
+            if actions := record.get("topspin_file_actions"):
+                try:
+                    writes = output_files.apply(actions, lambda token: value(token, record))
+                except ValueError as error:
+                    raise ValueError(f"{error} at {record['source']}:{record['line']}") from error
+                if writes:
+                    state["topspin_file_writes"] = writes
+                iteration = None
             if observe:
                 if not observe(index, counted_state, None, timing, state):
                     return expanded, True
