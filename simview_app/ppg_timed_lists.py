@@ -9,7 +9,9 @@ from .ppg_jcamp import parameter_text
 
 
 TIMED_LIST_FILE = re.compile(r"define\s+list\s*<\s*(delay|pulse|power|frequency)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
-TIMED_LIST_INITIALIZER = re.compile(r"(define\s+list\s*<\s*(delay|pulse|power|frequency|phase)\s*>\s+(\w+)\s*=\s*)\{", re.I)
+TIMED_LIST_INITIALIZER = re.compile(
+    r"(define\s+list\s*<\s*(delay|pulse|power|frequency|phase|receiverGain)\s*>\s+(\w+)\s*=\s*)\{", re.I,
+)
 GRADIENT_LIST_INITIALIZER = re.compile(r"define\s+list\s*<\s*(?:gradient|grad_scalar|grad_shape|grad_vector)\s*>\s+\w+\s*=\s*\{", re.I)
 FREQUENCY_LIST_USE = re.compile(
     r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", re.I,

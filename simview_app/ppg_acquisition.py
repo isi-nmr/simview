@@ -20,6 +20,7 @@ ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 ADC_TAG_END = re.compile(rf"((?:\w+\s*,\s*)?)adc_end_infotag_?\s*\(\s*(\w+)\s*,\s*({CARRIER_DURATION})\s*\)", re.I)
 ADC_SWITCH = re.compile(r"\bswitch_(?!realtime_tables\b)(?:\s*\(\s*)?(\w+)\b", re.I)
+RECEIVER_GAIN_USE = re.compile(r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*:\s*f([1-8])\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gosc|goscnp)([1-8])?\b)(.*)", re.I)
 TOPSPIN_GO_PHASES = re.compile(r"\s*(ph\d+(?::r)?)(?:\s+(ph\d+:r))?(?=\s|$)", re.I)
@@ -335,6 +336,7 @@ class ReceiverJob:
     title: str
     complex_samples: int
     sweep_width_hz: float
+    receiver_gain: float | None = None
 
     @property
     def duration(self):
@@ -363,7 +365,12 @@ def receiver_jobs(encoded):
             continue
         if scan_size < 2 or scan_size % 2 or not math.isfinite(width) or width <= 0:
             continue
-        job = ReceiverJob(index, title, scan_size // 2, width)
+        try:
+            gain = float(fields[4])
+        except ValueError:
+            gain = None
+        job = ReceiverJob(index, title, scan_size // 2, width,
+                          gain if gain is not None and math.isfinite(gain) and gain > 0 else None)
         if not math.isfinite(job.duration):
             continue
         jobs[f"job{index}"] = job
@@ -371,6 +378,22 @@ def receiver_jobs(encoded):
             aliases.setdefault(alias, []).append(job)
     jobs.update({alias: entries[0] for alias, entries in aliases.items() if len(entries) == 1 and alias not in jobs})
     return jobs
+
+
+def receiver_gain_values(tokens):
+    if not all(re.fullmatch(NUMBER, token) for token in tokens):
+        return ()
+    values = tuple(map(float, tokens))
+    return values if all(math.isfinite(value) and value > 0 for value in values) else ()
+
+
+def receiver_gain_changes(code, lists, positions):
+    for symbol, index, channel in RECEIVER_GAIN_USE.findall(code):
+        name = symbol.casefold()
+        if name in lists:
+            values = lists[name]
+            position = int(index) if index else positions.get(name, 0)
+            yield channel, symbol, values[position % len(values)] if values else None
 
 
 def attach_receiver_gates(events, structure):

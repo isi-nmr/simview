@@ -99,6 +99,7 @@ def rendered_list_names(structure):
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
              | set(structure.get("compiled_pulse_lists", {}))
              | set(structure.get("power_program_lists", {}))
+             | set(structure.get("receiver_gain_lists", {}))
              | set(structure.get("frequency_program_lists", {}))
              | {name.casefold() for name in structure.get("shim_vector_widths", {})}
              | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
@@ -109,8 +110,8 @@ def bind_executed_pointer_positions(records, structure, aliases):
     """Resolve list positions on an already executed pulse-program trace."""
     if not records or "loop_list_indices" in records[0]:
         return records
-    uses_lists = structure.get("execute_counted_loops") and (
-        structure.get("compiled_delay_lists") or structure.get("compiled_pulse_lists") or structure.get("frequency_program_lists"))
+    uses_lists = structure.get("receiver_gain_lists") or (structure.get("execute_counted_loops") and (
+        structure.get("compiled_delay_lists") or structure.get("compiled_pulse_lists") or structure.get("frequency_program_lists")))
     if not uses_lists and not any("runtime_pointer_reset" in row for row in records):
         return records
     names, phases, gradients = rendered_list_names(structure)

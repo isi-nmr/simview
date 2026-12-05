@@ -22,8 +22,8 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import (
-    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, TOPSPIN_PULSE_PHASE, attach_receiver_gates, topspin_dwell_windows,
-    topspin_receiver_phase_segments,
+    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, TOPSPIN_PULSE_PHASE, attach_receiver_gates,
+    receiver_gain_changes, topspin_dwell_windows, topspin_receiver_phase_segments,
 )
 from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
@@ -858,6 +858,7 @@ class InteractionMixin:
                     break
                 gcon_blocks[index] = control
         epi_readout_end = -1
+        receiver_gain_lists = structure.get("receiver_gain_lists", {})
         rf_positions = rf_shape_list_positions(active_records, structure, loop_aliases)
         for record_index, (record, shape_positions) in enumerate(zip(active_records, rf_positions, strict=True)):
             list_indices = record.get("loop_list_indices")
@@ -909,6 +910,8 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             receiver_phase_setups = record.get("runtime_receiver_phase_setups", ())
+            gain_changes = (tuple(receiver_gain_changes(code, receiver_gain_lists, list_indices or {}))
+                            if receiver_gain_lists else ())
             rf_commands = rf_control_actions(codes[record_index])
             trains = rf_trains(record.get("rf_track_code", codes[record_index]), pulse_names, is_delay, pulse_lists)
             if phase_setup := record.get("runtime_phase_setup"):
@@ -930,7 +933,7 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif (receiver_switch or receiver_phase_setups or record.get("topspin_adc_delay_group")
+            elif (receiver_switch or receiver_phase_setups or gain_changes or record.get("topspin_adc_delay_group")
                   or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp or rotor_operation or control_action):
                 kind = "delay"
             elif subroutine_match:
@@ -1019,12 +1022,16 @@ class InteractionMixin:
                 name = receiver_switch[1]
                 job = structure.get("receiver_jobs", {}).get(name.casefold())
                 event["receiver_switch"] = (job.title or name) if job else name
+                if job and job.receiver_gain is not None:
+                    event["receiver_job_gain"] = job.receiver_gain
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
                     duration_token = None
                     event["duration"] = 0.0
             if control_action:
                 event["execution_control"] = control_action
-            if trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation or control_action:
+            if gain_changes:
+                event["receiver_gain_changes"] = gain_changes
+            if trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation or control_action or gain_changes:
                 if trigger_jump:
                     event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
                                         f"Branch to {trigger_jump['target']} depends on the runtime input.")
@@ -2220,7 +2227,15 @@ class InteractionMixin:
                 annotate_timing(name, value, description, color, left, right, event)
             if job := event.get("receiver_switch"):
                 event_times.add(physical_start)
-                annotate_timing("Receiver job", job, "Load receiver settings for the next acquisition.",
+                description = "Load receiver settings for the next acquisition."
+                if gain := event.get("receiver_job_gain"):
+                    description += f"\nReceiver gain · {gain:g}"
+                annotate_timing("Receiver job", job, description,
+                                _PPG_FREQUENCY_COLOR, left, right, event)
+            for channel, symbol, gain in event.get("receiver_gain_changes", ()):
+                event_times.add(physical_start)
+                annotate_timing(f"Receiver gain f{channel}", f"{gain:g}" if gain is not None else "Unresolved",
+                                f"Requested gain from {symbol}. The receiver selects the nearest supported setting.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
             if event.get("channel_join"):
                 event_times.add(physical_start)

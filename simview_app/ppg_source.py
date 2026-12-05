@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import re
 
-from .ppg_acquisition import ADC_TAG_END, TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
+from .ppg_acquisition import ADC_TAG_END, TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_gain_values, receiver_jobs
 from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
 from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text, topspin_receiver_times
@@ -298,6 +298,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories, topspin=topspin)
     delays, delay_lists, pulse_lists, frequencies = {}, {}, {}, {}
     power_lists = {}
+    receiver_gain_lists = {}
     frequency_program_lists = {}
     delay_relation_lists = {}
     initial_timing = {}
@@ -368,6 +369,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                     pulse_lists[name] = delay_values(tokens, default_unit="u")
                 elif kind.casefold() == "power":
                     power_lists[name] = power_values(tokens)
+                elif kind.casefold() == "receivergain":
+                    receiver_gain_lists[name] = receiver_gain_values(tokens)
                 elif values := frequency_values(tokens):
                     frequency_program_lists[name] = values
                 continue
@@ -459,6 +462,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             break
     timed_relation_lists = {**delay_relation_lists, **{name: values for name, values in pulse_lists.items() if values},
                             **{name: values for name, (_, values) in power_lists.items() if values},
+                            **{name: values for name, values in receiver_gain_lists.items() if values},
                             **relation_frequency_lists(records, frequency_program_lists, parameters)}
     for name, entries in timed_relation_lists.items():
         parameters.update({f"{name}.entries": entries, f"{name}.len": len(entries)})
@@ -481,6 +485,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      compiled_delay_lists=delay_lists, delay_names=delay_names,
                      compiled_pulse_lists={name.casefold(): values for name, values in pulse_lists.items()},
                      power_program_lists={name.casefold(): power for name, power in power_lists.items()},
+                     receiver_gain_lists={name.casefold(): values for name, values in receiver_gain_lists.items()},
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
                      frequency_lists_hz=frequencies,

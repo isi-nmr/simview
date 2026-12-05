@@ -117,7 +117,12 @@ including the expanded form from `MRI.include`. `ADC_START_` and `AQ_`
 each use the duration of their named job. `ADC_END_INFOTAG_` preserves
 the programmed completion delay.
 `SWITCH_` marks the receiver job selection at the start of its delay.
+The marker shows the saved acquisition job's receiver gain when available.
 ADC windows identify their job when a program has multiple receiver jobs.
+TopSpin's inline `list<receiverGain>` declarations show the requested gain
+at each logical receiver change. The preview follows the list pointer
+through loops and uses explicit indices without changing that pointer.
+The scanner rounds each request to a supported gain.
 Input waits such as `trigpe1` and `GRAD_SYNC` mark the programmed delay
 and flag time measurements as approximate. A trigger-dependent jump shows
 its input condition and destination in the schematic. TTL output changes
