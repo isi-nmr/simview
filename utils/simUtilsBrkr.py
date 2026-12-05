@@ -141,7 +141,7 @@ def read_pulse_program_structure(
                 nus_schedule = read_counter_list(list_name, (topspin, *list_directories))
         structure = evaluate_program(records, raw, name, counter_list_directories=list_directories,
                                      gradient_directories=gradient_directories, nus_schedule=nus_schedule,
-                                     timed_list_roots=list_roots + folders)
+                                     timed_list_roots=list_roots + folders, topspin=topspin is not None)
         if topspin is not None:
             structure["execute_counted_loops"] = True
         if notes:

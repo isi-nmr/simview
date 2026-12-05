@@ -197,7 +197,8 @@ def read_counter_list(filename, directories):
 
 
 def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None,
-                     counter_list_directories=(), gradient_directories=(), nus_schedule=(), timed_list_roots=()):
+                     counter_list_directories=(), gradient_directories=(), nus_schedule=(), timed_list_roots=(),
+                     topspin=False):
     import numpy as np
 
     # ParaVision uses comment concatenation in its receiver macros.
@@ -225,7 +226,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
         parameters["de"] = pre_scan_delay_us * 1e-6
     records = expand_topspin_acquisition(expand_topspin_mc(records, parameters, nus_schedule), parameters)
-    records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories)
+    records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories, topspin=topspin)
     delays, delay_lists, pulse_lists, frequencies = {}, {}, {}, {}
     power_lists = {}
     frequency_program_lists = {}

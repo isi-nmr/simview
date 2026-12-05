@@ -140,8 +140,14 @@ navigable interleave loops inside its indirect dimension and counts them within
 that dimension's saved `TD`. `FnPH` uses the saved `FnMODE`
 for QSEQ, TPPI, States, or States-TPPI. FID and quadrature loops can be
 navigated independently of scan loops. Echo and antiecho selections apply
-the corresponding `calgrad` or `calclc` value. Legacy `pN:gpM` commands
-use the saved axis amplitudes and available JCAMP gradient tables.
+the corresponding `calgrad` or `calclc` value. Legacy `:gpM` commands
+use the saved axis amplitudes and available JCAMP gradient tables. Their
+durations can be fixed (`10mp`), a pulse register, or a named pulse with a
+multiplier (`gradPulse*3.33`).
+TopSpin `gron0`–`gron31` apply the saved `GPX`, `GPY`, and `GPZ` levels,
+including amplitude multipliers. The levels hold across subsequent delays
+and pulses. `gron` switches levels immediately and `groff` switches them off
+immediately in a TopSpin preview. ParaVision retains its configured ramp.
 For indexed `mc` clauses, `FnTYPE=1` groups quadrature acquisitions by complex point.
 `FnTYPE=2` uses the saved `nuslist` or the named `NUSLIST` and shows its order as
 an independently navigable loop. `calclist` and `calphptr` set list and phase

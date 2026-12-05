@@ -644,6 +644,35 @@ def test_full_ppg_uses_explicit_ramp_time(qapp: QtWidgets.QApplication) -> None:
     plot.close()
 
 
+def test_full_ppg_topspin_rectangular_gradients_switch_and_hold(qapp, tmp_path):
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqus").write_text(
+        "##$GPX= (2..2)\n20\n##$GPY= (2..2)\n0\n##$GPZ= (2..2)\n40\n"
+    )
+    (tmp_path / "pulseprogram").write_text("300u gron2*-0.5\n1m\n100u groff\n")
+    gui = GUIapp.__new__(GUIapp)
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    events = gui.build_full_ppg_schematic_events()
+    switches = [event for event in events if event["kind"] == "gradient"]
+    assert [event["text"] for event in switches] == ["300u gron2*-0.5", "100u groff"]
+    assert [event["gradient_ramp_duration"] for event in switches] == [0, 0]
+    assert [event["duration"] for event in events] == pytest.approx([300e-6, 1e-3, 100e-6])
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        transitions = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Gz PPG expression:")
+                       and np.ptp(curve.getData()[1]) > 0]
+        assert len(transitions) == 2
+        for curve, time in zip(transitions, [0, 1.3e-3], strict=True):
+            assert [plot.cursor_time_from_x(x) for x in curve.getData()[0]] == pytest.approx([time, time])
+        assert "Resolved target(s): -20%" in transitions[0].toolTip()
+        assert "Resolved target(s): 0%" in transitions[1].toolTip()
+    finally:
+        plot.close()
+
+
 def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

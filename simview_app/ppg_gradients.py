@@ -8,13 +8,21 @@ import re
 import numpy as np
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
+from .ppg_loops import CARRIER_DURATION
+from .ppg_timed_lists import NUMBER
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
 TOPSPIN_GRADIENT_LIST = re.compile(r"define\s+list\s*<\s*gradient\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
-TOPSPIN_GRADIENT = re.compile(r"(?:(\w+)\s*,\s*)?(p\d+|\d+(?:\.\d+)?[nums]p)\s*:\s*gp(\d+)\s*(\*.*)?", re.I)
+TOPSPIN_GRADIENT = re.compile(
+    rf"(?:(\w+)\s*,\s*)?(?:({NUMBER}[nums])p|({CARRIER_DURATION}))\s*:\s*gp(\d+)\s*(\*.*)?", re.I,
+)
+TOPSPIN_RECTANGULAR_GRADIENT = re.compile(
+    rf"(?:(\w+)\s*,\s*)?(?:({CARRIER_DURATION})\s+)?(?:gron([0-9]|[12][0-9]|3[01])\s*(\*.+)?|groff)",
+    re.I,
+)
 
 
 def read_gradient_table(filename, directories):
@@ -37,7 +45,7 @@ def read_gradient_table(filename, directories):
     return []
 
 
-def prepare_topspin_gradients(records, raw, parameters, directories):
+def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=False):
     """Use JCAMP gradient tables and saved axis amplitudes in the regular shape renderer."""
     names = set()
     prepared = []
@@ -47,12 +55,21 @@ def prepare_topspin_gradients(records, raw, parameters, directories):
     loaded = set()
     for record in records:
         code = record["text"].partition(";")[0].strip()
-        if table := TOPSPIN_GRADIENT_LIST.fullmatch(code):
+        if topspin and (rectangular := TOPSPIN_RECTANGULAR_GRADIENT.fullmatch(code)):
+            label, duration, number, factor = rectangular.groups()
+            prefix = f"{label}, " if label else ""
+            instruction = "grad_off<0u>"
+            if number is not None:
+                components = ", ".join(f"gp{axis}{number}{factor or ''}" for axis in "xyz")
+                instruction = f"grad_ramp<magnet_coord,0u>{{{components}}}"
+            record = {**record, "text": f"{prefix}{duration or '0u'} {instruction}",
+                      "topspin_rectangular_gradient": record["text"]}
+        elif table := TOPSPIN_GRADIENT_LIST.fullmatch(code):
             if samples := read_gradient_table(table[2], directories):
                 parameters[table[1]] = samples
                 names.add(table[1])
         elif gradient := TOPSPIN_GRADIENT.fullmatch(code):
-            label, duration, number, factor = gradient.groups()
+            label, literal_duration, duration, number, factor = gradient.groups()
             shape = f"__simview_topspin_gp_{number}"
             index = int(number) - first_shape
             if 0 <= index < len(waveform_names) and number not in loaded:
@@ -62,9 +79,7 @@ def prepare_topspin_gradients(records, raw, parameters, directories):
             gain = factor or ""
             components = ", ".join(f"gp{axis}{number}{gain} * {shape}()" for axis in "xyz")
             prefix = f"{label}, " if label else ""
-            if duration[0].isdigit():
-                duration = duration[:-1]
-            record = {**record, "text": f"{prefix}{duration} grad_shape<magnet_coord>{{{components}}}",
+            record = {**record, "text": f"{prefix}{literal_duration or duration} grad_shape<magnet_coord>{{{components}}}",
                       "source_text": record["text"]}
         prepared.append(record)
     return prepared, names

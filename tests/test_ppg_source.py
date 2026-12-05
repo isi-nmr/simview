@@ -781,7 +781,10 @@ def test_ppg_topspin_mc_phase_sensitive_fids_follow_fnmode(tmp_path, mode, delay
     assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == phases[-1:]
 
 
-def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_path):
+@pytest.mark.parametrize("gradient_duration, expected_duration", [
+    ("p1", 20e-6), ("10mp", 10e-3), ("p1*3.33", 66.6e-6), ("gradPulse*3.33", 66.6e-6),
+])
+def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_path, gradient_duration, expected_duration):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
 
@@ -796,7 +799,8 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
     (library / "EA").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n1\n-1\n##END=\n")
     (library / "tiny").write_text("##NPOINTS=3\n##XYDATA= (X++(Y..Y))\n0\n1\n0\n##END=\n")
     (tmp_path / "pulseprogram").write_text(
-        'define list<gradient> EA=<EA>\nze\n2 1m\nd0\np1:gp0*EA\n'
+        'define list<gradient> EA=<EA>\ndefine pulse gradPulse\n"gradPulse = 20u"\n'
+        f'ze\n2 1m\nd0\n{gradient_duration}:gp0*EA\n'
         'if "l0 == 1" {\n111u\n}\ngo=2 ph31\n'
         '1m mc #0 to 2 F1EA(calgrad(EA) & calclc(l0, 1), caldel(d0, +in0) & calph(ph31, +180))\n'
         'exit\nph31=0\n'
@@ -811,6 +815,7 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
     gradients = [event for event in events if event["kind"] == "gradient"]
     assert [event["gradient_list_indices"]["EA"] for event in gradients] == [0, 1, 0, 1]
     assert [event["compiled_gradient_samples"][2, 1] for event in gradients] == [40, -40, 40, -40]
+    assert [event["duration"] for event in gradients] == pytest.approx([expected_duration] * 4)
     viewer.expand_ppg_loops = False
     loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
     viewer.ppg_loop_iterations = {loops["Echo / antiecho"]["selection_key"]: 1, loops["F1"]["selection_key"]: 1}

@@ -1054,6 +1054,8 @@ class InteractionMixin:
                         )
                 if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", text, re.IGNORECASE):
                     event["duration"] = 0.0
+                if original := record.get("topspin_rectangular_gradient"):
+                    event["text"] = original
                 event["gradient_order"] = gradient_order
                 gradient_order += 1
                 point = point_indices.get(record_index)
@@ -2173,11 +2175,16 @@ class InteractionMixin:
                     end_time = min(start_time + ramp_duration, next_gradient_times[index])
                     if end_time > start_time:
                         event_times.update((start_time, end_time))
-                    sample_times = np.linspace(start_time, start_time + ramp_duration, ramp.size)
-                    crossed_edges = physical_edges[bisect_left(physical_edges, start_time):bisect_left(physical_edges, end_time)]
-                    ramp_times = np.union1d(sample_times[sample_times < end_time], crossed_edges)
-                    ramp_times = np.append(ramp_times, end_time)
-                    ramp = np.interp(ramp_times, sample_times, ramp)
+                    if explicit_ramp == 0:
+                        ramp_times = np.array([start_time, start_time])
+                        ramp = np.array([0.0, 1.0])
+                        ramp_placeholder = shape_unavailable
+                    else:
+                        sample_times = np.linspace(start_time, start_time + ramp_duration, ramp.size)
+                        crossed_edges = physical_edges[bisect_left(physical_edges, start_time):bisect_left(physical_edges, end_time)]
+                        ramp_times = np.union1d(sample_times[sample_times < end_time], crossed_edges)
+                        ramp_times = np.append(ramp_times, end_time)
+                        ramp = np.interp(ramp_times, sample_times, ramp)
                     shape_x = display_time(ramp_times)
                     ramp_right = float(shape_x[-1])
                     gradient_ramp_ends[axis_index] = ramp_right
