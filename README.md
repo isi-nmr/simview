@@ -85,11 +85,14 @@ Full PPG recognizes numeric and named labels, counted loops, supported
 parameter conditions and jumps, integer assignments with `=`, `+=`, `-=`,
 `*=`, and `/=`, and TopSpin's `iu`, `du`, and `ru` counter commands.
 Quoted runtime conditions can combine numeric expressions, comparisons,
-modulo, `abs`, and `trunc` with `!`, `&&`, and `||`.
+modulo, `abs`, `trunc`, and `max` with `!`, `&&`, and `||`.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the
 loop closer is unambiguous.
+Backward jumps with an invariant bound and one unconditional counter step
+can be collapsed and navigated like counted loops. Early exits execute as
+explicit branches.
 The preview reports unresolved conditions and stops at its instruction limit.
 Comments, blank lines, and structural records do not consume the collapsed
 diagram's display budget.

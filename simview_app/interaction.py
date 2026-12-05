@@ -757,7 +757,8 @@ class InteractionMixin:
                         if token else None)
             return {
                 **loop, "kind": "loop", "record_index": index, "expanded": expanded,
-                "line": record["line"], "source": record.get("source", ""), "text": text,
+                "line": record["line"], "source": record.get("source", ""), "text": record.get("source_text", text),
+                "loop_label": record.get("loop_label"),
                 "duration": duration,
                 "duration_token": token if is_delay(token) else None,
             }
@@ -2085,7 +2086,7 @@ class InteractionMixin:
                     f"Source: {event['source']}:{event['line']}"
                 )
                 self.add_schematic_hover_region(plot, target_x, right, y - 0.12, y + 0.12, bracket.toolTip())
-                loop_name = {
+                loop_name = event.get("loop_label") or {
                     "PVM_EpiEchoCounter": "EPI echo pairs",
                     "PVM_EpiNShots": "EPI shots",
                     "NA": "Averages",

@@ -23,6 +23,7 @@ INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!
 MAX_INSTRUCTIONS = 4000
 MODULE_MARKER = re.compile(r";\s*exec_(begin|end)\s+([A-Za-z_]\w*)", re.I)
 POINTER_ONLY = re.compile(r"(?:\w+\s*,\s*)?(?:0u\s*)?(?:\w+\.(?:inc|dec|res|store|restore)\s*)*", re.I)
+LABEL = re.compile(r"(\w+)\s*,")
 
 
 @dataclass(frozen=True)
@@ -150,6 +151,70 @@ def fold_counter_blocks(records, parameters, counter_lists):
     return result
 
 
+def fold_linear_counter_loops(records):
+    """Expose backward guards with a single, unavoidable unit counter update."""
+    codes = [record["text"].partition(";")[0].strip() for record in records]
+    aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
+    first_labels = {}
+    for index, code in enumerate(codes):
+        if label := LABEL.match(code):
+            first_labels.setdefault(label[1], index)
+    labels = {}
+    edges = {}
+    candidates = []
+    for index, code in enumerate(codes):
+        if label := LABEL.match(code):
+            labels[label[1]] = index
+        if jump := re.search(r"\bgoto\s+(\w+)\s*$", code, re.I):
+            edges[index] = labels.get(jump[1], first_labels.get(jump[1]))
+            if (guard := CONDITIONAL_JUMP.fullmatch(code)) and edges[index] is not None and edges[index] < index:
+                candidates.append((index, edges[index], guard))
+        elif counted := COUNTED.fullmatch(code):
+            edges[index] = labels.get(counted[2])
+
+    planned = records
+    for end, start, guard in candidates:
+        comparison = COUNTER_TEST.fullmatch(guard[1].strip())
+        if not comparison:
+            continue
+        counter, operator_name, bound = comparison.groups()
+        operator_name = "".join(operator_name.split())
+        if not counter.isidentifier() or operator_name not in (">", ">=", "<", "<="):
+            continue
+        update = next((index for index in range(end - 1, start, -1) if codes[index]), start)
+        operation = "-" if operator_name.startswith(">") else "+"
+        if not re.fullmatch(rf'"\s*{counter}\s*(?:{re.escape(operation)}=\s*1|=\s*{counter}\s*{re.escape(operation)}\s*1)\s*"',
+                            codes[update]):
+            continue
+        bound_dependencies = counter_references((bound,), aliases)
+        if counter in bound_dependencies:
+            continue
+        dependencies = counter_references((counter,), aliases) | bound_dependencies
+        pointer_dependencies = {name.casefold() for name in dependencies}
+        # A jump may leave the loop or enter between its label and closer. An
+        # internal jump must still reach the update before it tests the guard.
+        if any((start <= source < end and (target is None or not start <= target <= update))
+               or (not start <= source <= end and target is not None and start < target <= end)
+               for source, target in edges.items()):
+            continue
+        if any((assignment := ASSIGNMENT.fullmatch(code)) and assignment[1] in dependencies
+               or (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in pointer_dependencies
+               or any(name in dependencies for name, _ in counter_instructions(code))
+               or any(name in pointer_dependencies for name, _ in phase_pointer_changes(code, ()))
+               or code.casefold() == "exit"
+               for code in codes[start:update]):
+            continue
+        distance = f"{counter} - ({bound})" if operation == "-" else f"({bound}) - {counter}"
+        # A strict guard needs the ceiling, and an inclusive guard runs once
+        # past an exact match. The body always runs once before testing either.
+        extra_step = "1" if operator_name.endswith("=") else f"(({distance}) % 1 != 0)"
+        if planned is records:
+            planned = list(records)
+        planned[end] = {**records[end], "text": f"lo to {guard[2]} times max(1, trunc({distance}) + {extra_step})",
+                        "source_text": records[end]["text"], "loop_label": counter}
+    return planned
+
+
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS):
     """Return the preview trace and whether it reached the instruction limit."""
@@ -159,7 +224,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     loops = collect_ppg_loops(records, structure, aliases)
     first_labels = {}
     for index, code in enumerate(codes):
-        if label := re.match(r"(\w+)\s*,", code):
+        if label := LABEL.match(code):
             first_labels.setdefault(label[1], index)
     labels = {}
     branches = {}
@@ -171,7 +236,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                   if loop["source_record_index"] != index}
 
     for index, code in enumerate(codes):
-        if label := re.match(r"(\w+)\s*,", code):
+        if label := LABEL.match(code):
             labels[label[1]] = index
         if match := COUNTED.fullmatch(code):
             delay, target, expression = match.groups()
@@ -500,6 +565,7 @@ class ProgramExecutionView:
         selected = super().select_active_ppg_records(planned, parameters, compiled_lines)
         if not live:
             return selected
+        selected = fold_linear_counter_loops(selected)
         if collapsed:
             if self.unresolved_condition is not None:
                 self.execution_status = f"Schematic preview. Unresolved condition {self.unresolved_condition}."

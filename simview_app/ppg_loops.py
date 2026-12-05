@@ -22,7 +22,7 @@ IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
-NUMERIC_FUNCTIONS = {"abs": abs, "trunc": int}
+NUMERIC_FUNCTIONS = {"abs": (abs, 1), "trunc": (int, 1), "max": (max, 2)}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
@@ -98,8 +98,11 @@ def numeric_value(expression, parameters, aliases, runtime):
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             operand = evaluate(node.operand, active)
             return -operand if isinstance(node.op, ast.USub) else operand
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
-            return Fraction(NUMERIC_FUNCTIONS[node.func.id](evaluate(node.args[0], active)))
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            function, arity = NUMERIC_FUNCTIONS[node.func.id]
+            if len(node.args) != arity:
+                raise ValueError
+            return Fraction(function(*(evaluate(argument, active) for argument in node.args)))
         else:
             raise ValueError
         if type(value) not in (int, float):

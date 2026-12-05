@@ -434,6 +434,58 @@ def test_ppg_comments_do_not_consume_the_preview_budget(tmp_path, monkeypatch):
     assert "limit" not in viewer.execution_status
 
 
+@pytest.mark.parametrize(("initial", "operation", "comparison", "bound", "count"), [
+    (3, "-=", ">=", 0, 4), (3, "-=", ">", 0, 3), (-1, "-=", ">=", 0, 1),
+    (0, "+=", "<=", 3, 4), (3, "-=", ">", 0.5, 3), (3, "-=", ">=", 0.5, 3),
+])
+def test_ppg_backward_counter_is_a_navigable_loop(tmp_path, initial, operation, comparison, bound, count):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        'define list<gradient> Step = {0, 1, 2, 3, 4}\n'
+        f'"l0 = {initial}"\nrepeat, 10u grad_ramp{{Step,0,0}}\n'
+        f'0u Step.inc\n"l0 {operation} 1"\nif "l0 {comparison} Bound" goto repeat\n'
+        '20u grad_ramp{Step,0,0}\nexit\n'
+    )
+    viewer = Preview()
+    records = program_records(text, tmp_path / "demo.ppg")
+    viewer.pulseProgramStructure = evaluate_program(records, {"Bound": str(bound)}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+
+    def positions(events):
+        return [event["gradient_list_indices"]["Step"] for event in events if event["kind"] == "gradient"]
+
+    events = viewer.build_full_ppg_schematic_events()
+    loop = next(event for event in events if event["kind"] == "loop")
+    assert loop["count"] == count
+    assert loop["text"] == f'if "l0 {comparison} Bound" goto repeat'
+    assert positions(events) == [0, count]
+    if count > 1:
+        viewer.ppg_loop_iterations = {loop["selection_key"]: count - 2}
+        assert positions(viewer.build_full_ppg_schematic_events()) == [count - 2, count]
+    viewer.expand_ppg_loops = True
+    assert positions(viewer.build_full_ppg_schematic_events()) == list(range(count + 1))
+
+
+def test_ppg_does_not_collapse_countdown_with_early_exit(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '"l0 = 3"\nrepeat, 10u\nif "l0 == 2" goto finish\n'
+        '"l0 -= 1"\nif "l0 >= 0" goto repeat\nfinish, 20u\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert not any(event.get("selection_key") for event in events)
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10, 10, 20]
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
