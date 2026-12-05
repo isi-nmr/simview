@@ -2433,6 +2433,61 @@ def test_idle_live_dti_snapshot_runs_acquisition_path(tmp_path):
     assert view.execution_status.startswith("Preview runs")
 
 
+@pytest.mark.parametrize(("mode", "setup_dim", "expected"), [
+    ("Scan_Experiment", "1", [25, 50]),
+    ("Setup_Experiment", "1", [0, 0]),
+    ("2", None, [0, 0]),
+    ("Setup_Experiment", "2", [25, 50]),
+])
+def test_ppg_setup_mode_zeros_only_marked_gradient_lists(tmp_path, mode, setup_dim, expected):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("grad_zero_for_gs <PE, Directions>\n"
+            "define list<grad_scalar> PE = {$PhaseEncoding}\n"
+            "define list<grad_vector> Directions = {0, 0.1, 0, 0, 0.2, 0}\n"
+            "line, 100u grad_ramp<magnet_coord>{100*PE, 10, 0}\n"
+            "100u grad_shape<magnet_coord>{100*Directions[]}\n"
+            "PE.inc Directions.inc\nlo to line times 2\nexit\n")
+    raw = {"ACQ_scan_type": mode, "PhaseEncoding": "( 2 )\n0.25 0.5"}
+    if setup_dim:
+        raw["ACQ_SetupDim"] = setup_dim
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "FLASH.ppg"), raw, "FLASH.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = True
+    events = view.build_full_ppg_schematic_events()
+    ramps = [event for event in events if event.get("gradient_command") == "grad_ramp"]
+    assert [view.resolve_ppg_gradient_component("100*PE", 0, list_indices=event["gradient_list_indices"])
+            for event in ramps] == expected
+    assert [view.resolve_ppg_gradient_component("10", 1, list_indices=event["gradient_list_indices"])
+            for event in ramps] == [10, 10]
+    waveforms = [event["compiled_gradient_samples"][1, 0]
+                 for event in events if event.get("gradient_command") == "grad_shape"]
+    assert waveforms == ([10, 20] if expected[0] else [0, 0])
+    assert view.pulseProgramStructure["parameters"]["PhaseEncoding"] == [.25, .5]
+
+
+@pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("mode", ["1", "Setup_Experiment", "2"])
+def test_ppg_setup_goto_previews_one_sequence_cycle(tmp_path, expand, mode):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("subroutine SetupGoTo(any label)\n{\nif (ACQ_scan_type != Scan_Experiment)\n{\ngoto label\n}\n}\n"
+            "10u\nstart, 100u\nsubr SetupGoTo(start)\n"
+            "if (ACQ_scan_type == Scan_Experiment)\n{\n200u\n}\nexit\n")
+    records = expand_subroutines(program_records(text, tmp_path / "program.ppg"))
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(records, {"ACQ_scan_type": mode}, "program.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = expand
+    events = view.build_full_ppg_schematic_events()
+    durations = [10e-6, 100e-6, 200e-6] if mode == "1" else [10e-6, 100e-6]
+    assert [event["duration"] for event in events if event["duration"]] == pytest.approx(durations)
+    assert ("one setup cycle" in view.execution_status) == (mode != "1")
+
+
 def test_executed_gradient_lists_advance_independently(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

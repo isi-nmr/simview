@@ -52,7 +52,10 @@ _PPG_PREDICATE_OPERAND = rf"{_PPG_PREDICATE_PARAMETER}|{_PPG_PREDICATE_NUMBER.pa
 _PPG_PREDICATE = re.compile(
     rf"({_PPG_PREDICATE_OPERAND})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_OPERAND}))?"
 )
-_PPG_SWITCH_VALUES = {"off": 0, "no": 0, "false": 0, "on": 1, "yes": 1, "true": 1}
+_PPG_SWITCH_VALUES = {
+    "off": 0, "no": 0, "false": 0, "on": 1, "yes": 1, "true": 1,
+    "no_experiment": 0, "scan_experiment": 1, "setup_experiment": 2,
+}
 _PPG_TIME = re.compile(rf"{_PPG_NUMBER}(?:ns?|us?|ms?|s)?", re.IGNORECASE)
 _PPG_GRADIENT_POINT = re.compile(r"\bgrad_(?:ramp|shape|off)\b", re.IGNORECASE)
 _PPG_POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)

@@ -34,6 +34,9 @@ NUMERIC_LIST_CONSTANTS = re.compile(
 )
 COUNTER_LIST_FILE = re.compile(r"define\s+list\s*<\s*loopcounter\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 GRADIENT_PARAMETER_LIST = re.compile(r"define\s+list\s*<\s*grad_(scalar|vector)\s*>\s+(\w+)", re.I)
+SETUP_ZERO_GRADIENTS = re.compile(r"grad_zero_for_gs\s*<\s*(\w+(?:\s*,\s*\w+)*)\s*>", re.I)
+SETUP_MODULE = re.compile(r";\s*exec_(begin|end)\s+SetupGoTo\b", re.I)
+SETUP_RETURN = re.compile(r"goto\s+\w+", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
@@ -221,9 +224,17 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
     normalized_records = []
+    setup_module = False
     for index, record in enumerate(combine_rf_groups(combine_list_initializers(records))):
         for statement in relation_records(record, index):
+            if marker := SETUP_MODULE.match(statement["text"].lstrip()):
+                setup_module = marker[1].casefold() == "begin"
             code, separator, comment = statement["text"].partition(";")
+            if setup_module and SETUP_RETURN.fullmatch(code.strip()):
+                # The scanner repeats this block indefinitely. Preview one pass.
+                normalized_records.append({**statement, "text": "exit", "source_text": statement["text"],
+                                           "setup_cycle_end": True})
+                continue
             joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
             normalized_records.append(statement if joined == code else {**statement, "text": joined + separator + comment})
     records = normalized_records
@@ -259,10 +270,14 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         counter_lists[name] = entries
 
     gradient_vectors = set()
+    setup_zero = set()
     uses_polarity_list = False
     delay_updates = set()
     for record in records:
         code = record["text"].partition(";")[0].strip()
+        if directive := SETUP_ZERO_GRADIENTS.fullmatch(code):
+            setup_zero.update(re.findall(r"\w+", directive[1]))
+            continue
         uses_polarity_list |= bool(re.search(r"\bplusminus\b", code))
         if declaration := GRADIENT_PARAMETER_LIST.fullmatch(code):
             kind, name = declaration.groups()
@@ -376,6 +391,13 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     if uses_polarity_list:
         parameters.setdefault("plusminus", [1., -1.])
         gradient_scalars.add("plusminus")
+    if parameters["ACQ_scan_type"] in ("Setup_Experiment", 2) and parameters.get("ACQ_SetupDim", 1) == 1:
+        for name in setup_zero:
+            values = parameters.get(name)
+            if isinstance(values, list):
+                parameters[name] = [0.] * len(values)
+            elif isinstance(values, (int, float)):
+                parameters[name] = 0.
     # ParaVision stores each logical axis as a column of the logical-to-magnet transform.
     for name in ("ACQ_GradientMatrix", "ACQ_grad_matrix"):
         values = parameters.get(name)

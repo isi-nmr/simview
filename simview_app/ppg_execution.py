@@ -1045,7 +1045,7 @@ class ProgramExecutionView:
         if live:
             records = [record for record in records
                        if record["text"].partition(";")[0].strip() or MODULE_MARKER.match(record["text"].lstrip())]
-        if live and parameters.get("ACQ_scan_type") == "No_Experiment":
+        if live and parameters.get("ACQ_scan_type") in ("No_Experiment", 0):
             # An idle editor has an assembled scan but no active acquisition.
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}
         collapsed = live and not getattr(self, "expand_ppg_loops", True)
@@ -1057,9 +1057,13 @@ class ProgramExecutionView:
         if not live:
             return selected
         selected = fold_linear_counter_loops(selected)
+        setup_cycle = any(record.get("setup_cycle_end") for record in selected)
+        setup_status = "Preview shows one setup cycle. The scanner repeats it until setup ends."
         if collapsed:
             if self.unresolved_condition is not None:
                 self.execution_status = f"Schematic preview. Unresolved condition {self.unresolved_condition}."
+            elif setup_cycle:
+                self.execution_status = setup_status + " Time measurements cover displayed iterations."
             else:
                 self.execution_status = "Time measurements cover displayed iterations. Right-click a loop label to expand it."
             return selected
@@ -1069,6 +1073,8 @@ class ProgramExecutionView:
             expanded, truncated = execute_records(selected, self.pulseProgramStructure)
             if truncated:
                 self.execution_status = f"Showing the start of the sequence. Preview limit is {MAX_INSTRUCTIONS:,} instructions."
+            elif setup_cycle:
+                self.execution_status = setup_status
             elif expanded is not selected:
                 self.execution_status = "Preview runs the counted loops with the current method values."
             else:
