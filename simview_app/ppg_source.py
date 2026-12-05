@@ -11,7 +11,7 @@ from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
 from .ppg_timed_lists import (
     TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_timed_list_initializers, delay_values,
-    frequency_values, list_tokens, timed_list_tokens,
+    frequency_values, list_tokens, relation_frequency_lists, timed_list_tokens,
 )
 from .ppg_topspin_mc import expand_topspin_mc
 
@@ -224,6 +224,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories)
     delays, delay_lists, frequencies = {}, {}, {}
     frequency_program_lists = {}
+    delay_relation_lists = {}
     initial_timing = {}
     counter_lists = {}
 
@@ -261,11 +262,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 if kind.casefold() == "delay":
                     if values := delay_values(tokens):
                         delay_lists[name.casefold()] = values
-                        parameters.update({f"{name}.entries": values, f"{name}.len": len(values),
-                                           f"{name}.max": max(values)})
+                        delay_relation_lists[name] = values
                 elif values := frequency_values(tokens):
-                    frequency_program_lists[name.casefold()] = values
-                    parameters[f"{name}.len"] = len(values.values)
+                    frequency_program_lists[name] = values
                 continue
             scale = DELAY_SCALE.fullmatch(code)
             if update := scale or DELAY_COMPENSATION.fullmatch(code):
@@ -313,6 +312,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             parameters[name] = seconds
         elif "delay" in kind and isinstance(value, list) and value:
             delay_lists[name.casefold()] = value
+            delay_relation_lists[name] = value
         elif "frequency" in kind and isinstance(value, list):
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
         elif "loopcounter" in kind and isinstance(value, (list, int, float)):
@@ -332,6 +332,11 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if isinstance(values, list) and values and len(values) % 9 == 0 and np.isfinite(values).all():
             parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()
             break
+    timed_relation_lists = {**delay_relation_lists, **relation_frequency_lists(records, frequency_program_lists, parameters)}
+    for name, entries in timed_relation_lists.items():
+        parameters.update({f"{name}.entries": entries, f"{name}.len": len(entries)})
+        if all(value is not None for value in entries):
+            parameters[f"{name}.max"] = max(entries)
     delay_names = [*delays, *delay_lists]
     if "aq" in parameters:
         delay_names.append("aq")
@@ -342,7 +347,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      compiled_delay_lists=delay_lists, delay_names=delay_names,
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
-                     frequency_lists_hz=frequencies, frequency_program_lists=frequency_program_lists,
+                     frequency_lists_hz=frequencies,
+                     frequency_program_lists={name.casefold(): values for name, values in frequency_program_lists.items()},
+                     timed_relation_lists=timed_relation_lists,
                      gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),

@@ -10,6 +10,9 @@ from .ppg_jcamp import parameter_text
 
 TIMED_LIST_FILE = re.compile(r"define\s+list\s*<\s*(delay|frequency)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 TIMED_LIST_INITIALIZER = re.compile(r"(define\s+list\s*<\s*(delay|frequency)\s*>\s+(\w+)\s*=\s*)\{", re.I)
+FREQUENCY_LIST_USE = re.compile(
+    r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", re.I,
+)
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 DELAY = re.compile(rf"({NUMBER})(ns?|us?|ms?|s)?", re.I)
 DELAY_UNITS = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "s": 1.0}
@@ -111,3 +114,24 @@ def frequency_values(tokens):
     if not all(map(math.isfinite, values)) or (fixed is not None and not math.isfinite(fixed)):
         return None
     return FrequencyList(values, reference, unit, fixed)
+
+
+def relation_frequency_lists(records, lists, parameters):
+    """Resolve unambiguous frequency-list relations in the native MHz unit."""
+    channels = {name.casefold(): set() for name in lists}
+    for record in records:
+        for symbol, _, _, channel in FREQUENCY_LIST_USE.findall(record["text"].partition(";")[0]):
+            if symbol.casefold() in channels:
+                channels[symbol.casefold()].add(channel)
+    result = {}
+    for name, table in lists.items():
+        uses = channels[name.casefold()]
+        if table.reference == "sfo" and table.unit == "hz":
+            result[name] = tuple(value * 1e-6 for value in table.values)
+        elif len(uses) == 1:
+            channel, = uses
+            offsets = [table.offset_hz(value, channel, parameters) for value in table.values]
+            result[name] = tuple(offset * 1e-6 if offset is not None else None for offset in offsets)
+        else:
+            result[name] = (None,) * len(table.values)
+    return result

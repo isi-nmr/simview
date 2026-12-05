@@ -119,6 +119,8 @@ are tracked for each buffer.
 Named delay and frequency lists can be inline or read from saved `vd` and
 `f1`–`f8` files. The preview follows list increments and converts frequency
 offsets from Hz or ppm using the channel's saved reference frequency.
+Relations can read current list entries and change `.idx` while a loop runs.
+Frequency values in relations use MHz when the channel reference is unambiguous.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently

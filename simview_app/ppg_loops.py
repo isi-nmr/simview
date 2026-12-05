@@ -10,6 +10,8 @@ import re
 
 import numpy as np
 
+from .ppg_timed_lists import FREQUENCY_LIST_USE
+
 COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+|\$[db][0-9])\s*([+*/-]?)=\s*(.+)"')
@@ -246,12 +248,14 @@ def ppg_frequency_offsets(
     saved = cursors.copy()
     offsets: dict[int, list[tuple[str, str, str, float, float]]] = {}
     for index, code in enumerate(codes):
-        for symbol, receive, channel in re.findall(r"\b(\w+)\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", code, re.IGNORECASE):
+        for symbol, explicit, receive, channel in FREQUENCY_LIST_USE.findall(code):
             name = symbol.casefold()
             if name not in lists:
                 continue
             values = lists[name]
-            if (positions := records[index].get("loop_list_indices")) is not None:
+            if explicit:
+                selected = values[[int(explicit) % len(values)]]
+            elif (positions := records[index].get("loop_list_indices")) is not None:
                 selected = values[[positions.get(name, 0) % len(values)]]
             else:
                 enclosing = [

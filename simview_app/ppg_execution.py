@@ -310,6 +310,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     pointer_loops = set()
     block_starts = {}
     jumps = {}
+    timed = timing_targets(codes)
     structured = {loop["source_record_index"] for index, loop in loops.items()
                   if loop["source_record_index"] != index}
 
@@ -362,7 +363,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 continue
             raise ValueError(f"Unresolved loop at {records[index]['source']}:{records[index]['line']}")
         elif (re.search(r"\b(?:goto|lo\s+to)\b", code, re.I) or re.match(r'if\s+"', code, re.I)
-              or re.match(r"loop\b", code, re.I) and index not in structured):
+              or re.match(r"loop\b", code, re.I) and index not in structured and code.split()[0] not in timed):
             raise ValueError(f"Unsupported jump at {records[index]['source']}:{records[index]['line']}")
 
     zero_skip = set(pointer_loops)
@@ -374,7 +375,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                      for index, jump in jumps.items() if start <= index < end):
                 zero_skip.add(end)
 
-    timed = timing_targets(codes)
     if not branches and not jumps and not timed and not topspin and not any(
             record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
@@ -396,21 +396,30 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 expression = f"{name} {operation} {operand}"
             assignments[index] = name, expression
     counter_lists = structure.get("loop_counter_lists", {})
-    counter_names = {name.casefold(): name for name, entries in counter_lists.items() if len(entries) > 1}
-    counter_positions = dict.fromkeys(counter_names, 0)
-    saved_positions = counter_positions.copy()
+    timed_lists = structure.get("timed_relation_lists", {})
+    list_entries = {**counter_lists, **timed_lists}
+    expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
+                   *(jump.condition for jump in jumps.values() if jump.condition is not None)]
+    index_assignments = {index: match.groups() for index, code in enumerate(codes)
+                         if (match := COUNTER_INDEX_ASSIGNMENT.fullmatch(code))}
+    referenced_lists = {name.casefold() for name in counter_references(
+        [*expressions, *(expression for _, expression in assignments.values()),
+         *(expression for _, expression in index_assignments.values())], aliases)}
+    referenced_lists.update(name.casefold() for name, _ in index_assignments.values())
+    list_names = {name.casefold(): name for name, entries in list_entries.items()
+                  if (name in counter_lists and len(entries) > 1) or name.casefold() in referenced_lists}
+    list_positions = dict.fromkeys(list_names, 0)
+    saved_positions = list_positions.copy()
     pointer_changes = {}
     pointer_assignments = {}
-    if counter_names:
+    if list_names:
         for index, code in enumerate(codes):
-            changes = [(name, mode) for name, mode in phase_pointer_changes(code, ()) if name in counter_names]
+            changes = [(name, mode) for name, mode in phase_pointer_changes(code, ()) if name in list_names]
             if changes:
                 pointer_changes[index] = changes
-            if (assignment := COUNTER_INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in counter_names:
-                pointer_assignments[index] = assignment.groups()
-    expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
-                   *(jump.condition for jump in jumps.values() if jump.condition is not None),
-                   *(expression for _, expression in pointer_assignments.values())]
+        pointer_assignments = {index: assignment for index, assignment in index_assignments.items()
+                               if assignment[0].casefold() in list_names}
+    expressions.extend(expression for _, expression in pointer_assignments.values())
     tracked = counter_references(expressions, aliases)
     if TOPSPIN_DUMMY_COUNT in parameters:
         tracked.add(TOPSPIN_DUMMY_COUNT)
@@ -448,12 +457,15 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             raise ValueError(f"Unresolved counter {expression} at {record['source']}:{record['line']}")
         return number
 
-    def set_counter_position(name, position):
-        parameter = counter_names[name]
-        entries = counter_lists[parameter]
+    def set_list_position(name, position):
+        parameter = list_names[name]
+        entries = list_entries[parameter]
         position %= len(entries)
-        counter_positions[name] = runtime[f"{parameter}.idx"] = position
+        list_positions[name] = runtime[f"{parameter}.idx"] = position
         runtime[parameter] = entries[position]
+
+    for name in list_names:
+        set_list_position(name, 0)
 
     def counted_state(end):
         if end in totals:
@@ -581,8 +593,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 gradient_indices = {**gradient_indices, gradient: position}
             elif pointer := record.get("topspin_mc_pointer"):
                 position = value(expression, record, values)
-                if pointer in counter_names:
-                    set_counter_position(pointer, position)
+                if pointer in list_names:
+                    set_list_position(pointer, position)
                 state = {"runtime_pointer_reset": {pointer: position}}
                 if observe:
                     if not observe(index, counted_state, None, timing, state):
@@ -700,6 +712,17 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 index = start
                 continue
             del remaining[index], totals[index]
+        elif index in pointer_assignments:
+            name, expression = pointer_assignments[index]
+            name = name.casefold()
+            set_list_position(name, value(expression, record, values))
+            if list_names[name] in timed_lists:
+                state = {"runtime_pointer_reset": {name: list_positions[name]}}
+                if observe:
+                    if not observe(index, counted_state, None, timing, state):
+                        return expanded, True
+                else:
+                    expanded.append({**record, **state})
         else:
             dummy_scan = False
             if record.get("topspin_acquisition"):
@@ -787,16 +810,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             publish_timing(name for name, _, _ in updates)
         for name, mode in pointer_changes.get(index, ()):
             if mode == "store":
-                saved_positions[name] = counter_positions[name]
+                saved_positions[name] = list_positions[name]
             elif mode == "restore":
-                set_counter_position(name, saved_positions[name])
+                set_list_position(name, saved_positions[name])
             elif mode == "res":
-                set_counter_position(name, 0)
+                set_list_position(name, 0)
             else:
-                set_counter_position(name, counter_positions[name] + (1 if mode == "inc" else -1))
-        if index in pointer_assignments:
-            name, expression = pointer_assignments[index]
-            set_counter_position(name.casefold(), value(expression, record, values))
+                set_list_position(name, list_positions[name] + (1 if mode == "inc" else -1))
         index += 1
     if not observe and not expanded:
         raise ValueError(f"No timed records reached in {MAX_INSTRUCTIONS:,} instructions")
@@ -816,8 +836,9 @@ class ProgramExecutionView:
             # An idle editor has an assembled scan but no active acquisition.
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}
         collapsed = live and not getattr(self, "expand_ppg_loops", True)
-        counter_lists = self.pulseProgramStructure.get("loop_counter_lists", ())
-        planned = fold_counter_blocks(records, parameters, counter_lists) if live else records
+        relation_lists = {*self.pulseProgramStructure.get("loop_counter_lists", ()),
+                          *self.pulseProgramStructure.get("timed_relation_lists", ())}
+        planned = fold_counter_blocks(records, parameters, relation_lists) if live else records
         selected = super().select_active_ppg_records(planned, parameters, compiled_lines)
         if not live:
             return selected

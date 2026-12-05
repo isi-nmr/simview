@@ -1072,6 +1072,32 @@ def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
     assert [event["duration"] for event in events if event["text"] == "levels"] == [0.002, 0.004, 0.008, 0.002]
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_relations_read_and_set_timed_list_entries(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('define list<delay> WaitList={1u 20u 30u}\n'
+            'define list<frequency> FreqList={100 400 900}\n'
+            'define delay LOOP\ndefine delay extra\n"LOOP = FreqList.max*1s"\n"l7=0"\nze\nrepeat, 10u\n'
+            '"WaitList.idx = l7 + 1"\n"FreqList.idx = 2 - l7"\n'
+            '"extra = WaitList + LOOP"\nLOOP\nextra\n1u FreqList:f1\n1u FreqList[1]:f1\n'
+            'gosc\n1u iu7\nlo to repeat times FreqList.len\nexit\n')
+    raw = {"NS": "1", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration"] * 1e6 for event in events if event["text"] == "extra"] == pytest.approx(
+        [920, 930, 901] if expand else [930])
+    assert [offset[3] for event in events for offset in event.get("frequency_offsets", ())] == (
+        [900, 400, 400, 400, 100, 400] if expand else [400, 400])
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
