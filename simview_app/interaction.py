@@ -37,8 +37,8 @@ from .ppg_signals import (
 )
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
-    ALIAS, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
-    resolve_loop_count,
+    ALIAS, ASSIGNMENT, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option,
+    numeric_value, ppg_frequency_offsets, resolve_loop_count,
 )
 from .ppg_phases import assign_rf_phases
 from .ppg_rf import FIXED_PULSE, rf_trains, schedule_rf_trains, watts_power
@@ -1561,6 +1561,15 @@ class InteractionMixin:
                 blocks[openings.pop()] = index
         timing_names = {match[1].casefold() for code in codes
                         if (match := re.match(r"define\s+(?:delay|pulse)\s+(\w+)", code, re.IGNORECASE))}
+        structure = getattr(self, "pulseProgramStructure", {})
+        pulse_lists = structure.get("compiled_pulse_lists", {})
+        pulse_names = set(pulse_lists)
+        pulse_names.update(match[1].casefold() for code in codes
+                           if (match := re.match(r"define\s+pulse\s+(\w+)", code, re.IGNORECASE)))
+        delay_names = timing_names | {"de", *(name.casefold() for name in structure.get("delay_names", ()))}
+        def starts_delay(token):
+            name = duration_base(token).casefold() if token else ""
+            return bool(name in delay_names or _PPG_TIME.fullmatch(name) or re.fullmatch(r"d\d+", name))
 
         def scheduling_instruction(code, local_counters):
             if not code or re.match(r"(?:[{}]|(?:define|if|else|subroutine)\b)", code, re.IGNORECASE):
@@ -1583,13 +1592,17 @@ class InteractionMixin:
             return any(scheduling_instruction(code, local_counters) for code in body)
 
         runtime_parameters = dict(parameters)
+        static_parameters = None
+        initial_aliases = {}
+        initial_temporaries = {}
         for index, (record, text) in enumerate(zip(statements, codes, strict=True)):
             if_match = re.match(r"if\s*\((.*)\)\s*$", text, re.IGNORECASE)
             if if_match:
                 expression = if_match[1]
                 evaluated = compiled_branches.get(re.sub(r"\s+", "", expression))
                 if evaluated is None:
-                    evaluated = self.evaluate_ppg_condition(expression, runtime_parameters)
+                    evaluated = self.evaluate_ppg_condition(expression, static_parameters if static_parameters is not None
+                                                            else runtime_parameters)
                 if evaluated is None and active_stack[-1]["active"] and branch_has_instructions(index):
                     self.note_unresolved_ppg_condition(expression)
                 # Unknown runtime conditions use the primary branch only;
@@ -1626,6 +1639,30 @@ class InteractionMixin:
                         selected.append(record)
                 continue
             if active_stack[-1]["active"]:
+                selected.append(record)
+                if static_parameters is None and not structure.get("topspin_source"):
+                    if (starts_delay(self.get_ppg_duration_token(text)) or ADC_SETUP.search(text)
+                            or ADC_GATE.search(text) or _PPG_GRADIENT_POINT.search(text)
+                            or rf_trains(text, pulse_names, starts_delay, pulse_lists)):
+                        static_parameters = runtime_parameters.copy()
+                    elif declaration := ALIAS.fullmatch(text):
+                        initial_aliases[declaration[1]] = declaration[2].strip()
+                    elif preamble_assignment := ASSIGNMENT.fullmatch(text):
+                        name, operator, value = preamble_assignment.groups()
+                        expression = f"{name} {operator} ({value})" if operator else value
+                        if record.get("relation_start"):
+                            initial_temporaries.clear()
+                        scope = initial_temporaries if "relation_start" in record else {}
+                        number = numeric_value(expression, runtime_parameters, initial_aliases, scope)
+                        if number is not None:
+                            try:
+                                if name.startswith("$"):
+                                    initial_temporaries[name] = int(bool(number)) if name.startswith("$b") else number
+                                else:
+                                    runtime_parameters[name] = float(number)
+                            except OverflowError:
+                                runtime_parameters.pop(name, None)
+                            continue
                 assignment = re.fullmatch(r'"(\w+)\s*=\s*([+-]?\d+|\w+)"', text)
                 if assignment:
                     name, value = assignment.groups()
@@ -1634,7 +1671,6 @@ class InteractionMixin:
                         runtime_parameters[name] = float(resolved)
                     except (ValueError, TypeError):
                         runtime_parameters.pop(name, None)
-                selected.append(record)
         return selected
 
     def note_unresolved_ppg_condition(self, expression: str) -> None:

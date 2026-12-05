@@ -84,6 +84,9 @@ Manual* §4.11.2.8 and TopSpin *Pulse Programming* chapters 8 and 9.
 Full PPG recognizes numeric and named labels, counted loops, supported
 parameter conditions and jumps, integer assignments with `=`, `+=`, `-=`,
 `*=`, and `/=`, and TopSpin's `iu`, `du`, and `ru` counter commands.
+ParaVision's parenthesized `if` uses the initial values established
+before the first timed instruction. Quoted `if` conditions use the values
+at the point where they execute, including assignments inside a loop.
 Quoted runtime conditions can combine numeric expressions, comparisons,
 and modulo with `!`, `&&`, and `||`. Numeric expressions support the
 TopSpin relation constants and deterministic math functions listed in

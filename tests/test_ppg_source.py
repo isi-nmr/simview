@@ -417,6 +417,61 @@ def test_ppg_topspin_relation_functions_drive_branches_loops_and_timing(tmp_path
     assert "Unresolved" not in viewer.execution_status
 
 
+@pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("first_instruction", ["10u", "0u", "startupDelay", "(p1 ph0):f1", "ADC_INIT_(job0,ph0,ph0)"])
+def test_ppg_paravision_static_branches_keep_the_initial_counter_values(tmp_path, expand, first_instruction):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f'''\
+define delay startupDelay
+"startupDelay = 10u"
+define loopcounter initial = {{$InitialLoops}}
+"$d0 = sqrt(initial); l0 = $d0"
+if (l0 == 3)
+{{
+    "l1 = 2"
+}}
+else
+{{
+    70u
+    "l1 = 5"
+}}
+{first_instruction}
+"l0 = 0"
+"l1 = 0"
+if (l0 == 3 && l1 == 2)
+{{
+    11u
+}}
+else
+{{
+    99u
+}}
+if "l0 == 0 && l1 == 0"
+{{
+    19u
+}}
+else
+{{
+    88u
+}}
+exit
+ph0 = 0
+'''
+    raw = {"P": "( 2 )\n0 4", "DE": "4.75", "InitialLoops": "9"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    durations = [round(event["duration"] * 1e6, 2) for event in events if event.get("duration")]
+    first_duration = {"10u": 10, "0u": None, "startupDelay": 10, "(p1 ph0):f1": 4,
+                      "ADC_INIT_(job0,ph0,ph0)": 4.75}[first_instruction]
+    assert durations == ([first_duration] if first_duration else []) + [11, 19]
+    assert "Unresolved" not in viewer.execution_status
+
+
 def test_ppg_executes_ordered_relation_assignments_with_temporary_variables(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
