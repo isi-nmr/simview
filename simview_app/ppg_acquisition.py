@@ -8,7 +8,7 @@ from .ppg_jcamp import ARRAY_HEADER
 from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
 from .ppg_loops import CARRIER_DURATION, DURATION_MULTIPLIER, TIMING_DECLARATION, duration_base, scheduled_loop_cuts
 from .ppg_signals import realtime_bits
-from .ppg_timed_lists import SCALAR_EXPRESSION
+from .ppg_timed_lists import NUMBER, SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
 ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
@@ -20,10 +20,14 @@ ADC_TAG_END = re.compile(rf"((?:\w+\s*,\s*)?)adc_end_infotag_?\s*\(\s*(\w+)\s*,\
 ADC_SWITCH = re.compile(r"\bswitch_(?!realtime_tables\b)(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gosc|goscnp)([1-8])?\b)(.*)", re.I)
+TOPSPIN_GO_PHASES = re.compile(r"\s*(ph\d+(?::r)?)(?:\s+(ph\d+:r))?(?=\s|$)", re.I)
 TOPSPIN_ADC = re.compile(
     r"(?:(\w+)\s*,\s*)?(?:\(\s*)?(?:(?!(?:goto|lo|subr|define)\b)(\S+)\s+)?adc([1-8])?\b(.*)", re.I,
 )
-TOPSPIN_ACQ_START = re.compile(r"ACQ_START([1-8])?\s*\(\s*ph\d+\s*,\s*(ph\d+)\s*\)", re.I)
+TOPSPIN_ACQ_START = re.compile(r"ACQ_START([1-8])?\s*\(\s*([A-Za-z_]\w*)\s*,\s*(ph\d+)\s*\)", re.I)
+TOPSPIN_ADC_REFERENCE = re.compile(
+    rf"\(\s*(?:(?:d\d+|{NUMBER}(?:ns?|us?|ms?|s))\s+)+([A-Za-z_]\w*):r\s*\)\s*:\s*f([1-8])\b", re.I,
+)
 TOPSPIN_AQ_CLOCKS = rf"(?:\s+{DWELL_CLOCK_COMMAND})*"
 TOPSPIN_PARALLEL_AQ = re.compile(rf"(?:(\w+)\s*,\s*)?((?:\(\s*aq[1-8]{TOPSPIN_AQ_CLOCKS}\s*\)\s*)+)", re.I)
 TOPSPIN_SINGLE_AQ = re.compile(rf"(?:(\w+)\s*,\s*)?aq([1-8]){TOPSPIN_AQ_CLOCKS}", re.I)
@@ -131,14 +135,17 @@ def topspin_adc_actions(code):
     name = label[1] if label else None
     macros = list(TOPSPIN_ACQ_START.finditer(body))
     if macros and not TOPSPIN_ACQ_START.sub("", body).strip():
-        return name, [("de", match[1], match[2].casefold()) for match in macros]
+        return name, [("de", receiver, phase.casefold(), reference.casefold())
+                      for receiver, reference, phase in (match.groups() for match in macros)]
     if body.startswith("("):
         parts = re.findall(r"\(([^()]*)\)", body)
         matches = [match for part in parts if (match := TOPSPIN_ADC.fullmatch(part.strip()))]
     else:
         matches = [match] if (match := TOPSPIN_ADC.fullmatch(body)) else []
     if matches:
-        return name, [(match[2], match[3], topspin_receiver_phase(match[4])) for match in matches]
+        references = {channel: symbol.casefold() for symbol, channel in TOPSPIN_ADC_REFERENCE.findall(body)}
+        return name, [(match[2], match[3], topspin_receiver_phase(match[4]), references.get(match[3] or "1"))
+                      for match in matches]
     return None
 
 
@@ -162,7 +169,7 @@ def topspin_dwell_setups(codes, adc_actions, controls):
             starts.discard(go[3] or go[6] or "1")
         starts.update(channel for channel, action in controls[index] if action == "start")
         if adc_actions[index]:
-            matched = {channel or "1" for _, channel, _ in adc_actions[index][1]} & starts
+            matched = {channel or "1" for _, channel, _, _ in adc_actions[index][1]} & starts
             if matched:
                 setups[index] = matched
                 starts.difference_update(matched)
@@ -226,11 +233,15 @@ def expand_topspin_acquisition(records, parameters):
             tail_controls = tuple((command, channel) for command, channel in scan_controls
                                   if command not in {"do", "hd"} and not command.startswith("cpdhd")
                                   and channel not in final_channels)
+            if phase := TOPSPIN_GO_PHASES.match(main):
+                phases = tuple(symbol.casefold() for symbol in phase.groups() if symbol)
+            else:
+                phases = (phase,) if (phase := topspin_receiver_phase(main)) else ()
             prepared.append({**record, "text": f"{prefix}de"})
             prepared.append({**record, "text": "aq_topspin", "topspin_acquisition": True,
                              "topspin_scan_group": index if looped else None,
                              "topspin_receiver": f"rx{receiver}" if receiver else "job0",
-                             "topspin_receiver_phase": topspin_receiver_phase(main),
+                             "topspin_go_phases": phases,
                              "rf_scan_controls": scan_controls, "rf_scan_start": True})
             advance_phase = (looped or single).casefold() in {"go", "gosc"}
             prepared.append({**record, "text": "3m ippall" if advance_phase else "3m", "topspin_scan_finish": True,
@@ -240,7 +251,7 @@ def expand_topspin_acquisition(records, parameters):
         elif actions := adc_actions[index]:
             label, receivers = actions
             prefix = f"{label}, " if label else ""
-            delays = {delay for delay, _, _ in receivers}
+            delays = {delay for delay, _, _, _ in receivers}
             if len(delays) != 1:
                 prepared.append({**record, "unsupported_topspin_adc": True})
                 continue
@@ -249,12 +260,12 @@ def expand_topspin_acquisition(records, parameters):
                 prepared.append({**record, "text": f"{prefix}{delay}"})
                 prefix = ""
             group = next((end for start, end in cycles if start <= index < end), None)
-            for _, receiver, phase in receivers:
+            for _, receiver, phase, reference in receivers:
                 prepared.append({**record, "text": f"{prefix}aq_topspin", "topspin_acquisition": True,
                                  "topspin_explicit_adc": True, "topspin_scan_group": group,
                                  "topspin_dwell_setup": (receiver or "1") in dwell_setups.get(index, ()),
                                  "topspin_receiver": f"rx{receiver}" if receiver else "job0",
-                                 "topspin_receiver_phase": phase})
+                                 "topspin_receiver_phase": phase, "topspin_adc_reference": reference})
                 prefix = ""
         elif match := TOPSPIN_SCAN_CYCLE.fullmatch(code):
             label, delay, looped, loop_receiver, target, single, single_receiver = match.groups()

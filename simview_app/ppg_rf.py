@@ -135,7 +135,10 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
                     name = phase[0].strip()
                     if not re.fullmatch(r"p\d+", name, re.I) and name.casefold() not in pulse_names and not is_delay(name):
                         symbol = name.casefold().removesuffix("^").rstrip()
-                        body = candidate[phase.end():].removeprefix(":r")
+                        body = candidate[phase.end():]
+                        if body[:2].casefold() == ":r":
+                            symbol += ":r"
+                            body = body[2:]
                 candidate = body.lstrip()
                 if power is None and (register := POWER_REGISTER.match(candidate)):
                     power = register[1].casefold()

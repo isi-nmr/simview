@@ -234,7 +234,17 @@ def current_phase_entry(symbol, channel, phases, cursors, offsets, overrides, *,
     return degrees % 360, position, size
 
 
-def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
+def phase_offset(parameters, name):
+    value = parameters.get(name)
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else 0.0
+
+
+def phase_correction(symbol, parameters, *, default=0.0):
+    register = re.fullmatch(r"ph(\d+):r", symbol or "")
+    return phase_offset(parameters, f"phcor{register[1]}") if register else default
+
+
+def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pulses):
     """Track phase pointers on the displayed instruction stream."""
     phases = phase_tables_by_name(tables)
     cursors = dict.fromkeys(phases, 0)
@@ -266,15 +276,40 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             for pulse in event.get("rf_pulses", (event,)):
                 symbol = pulse.get("rf_phase")
                 channel = pulse["rf_channel"]
-                entry = current_phase_entry(symbol, channel, phases, cursors, offsets, overrides, aliases=aliases,
+                entry = current_phase_entry(symbol.removesuffix(":r") if symbol else None,
+                                            channel, phases, cursors, offsets, overrides, aliases=aliases,
                                             direct_values=record.get("runtime_direct_phases"))
                 if not symbol and (inherited := record.get("runtime_channel_phases", {}).get(channel)):
                     pulse["rf_phase"], entry = inherited
                 if entry is not None:
-                    pulse["programmed_phase_entry"] = entry
-        if event and (symbol := event.get("adc_phase_symbol")) and (entry := current_phase_entry(
-                symbol, 0, phases, cursors, offsets, overrides, aliases=aliases)):
-            event["adc_setup_phase"] = (symbol, entry[0])
+                    degrees, position, size = entry
+                    correction = phase_correction(symbol, parameters)
+                    pulse["programmed_phase_entry"] = ((degrees + correction) % 360, position, size)
+        if event:
+            go_phases = record.get("topspin_go_phases", ())
+            receiver_phases = go_phases
+            if not receiver_phases and (symbol := event.get("adc_phase_symbol")):
+                receiver_phases = (symbol,)
+            if receiver_phases:
+                entries = [current_phase_entry(symbol.removesuffix(":r"), 0, phases, cursors, offsets, overrides,
+                                               aliases=aliases) for symbol in receiver_phases]
+                if all(entry is not None for entry in entries):
+                    # In the standard go form PH_ref applies when there is no
+                    # separate corrected reference program. ph31:r uses PHCOR31.
+                    offset = 0.0
+                    if go_phases:
+                        offset = (phase_correction(go_phases[-1], parameters)
+                                  if len(go_phases) == 2 or go_phases[0] == "ph31:r"
+                                  else phase_offset(parameters, "PH_ref"))
+                    elif reference := record.get("topspin_adc_reference"):
+                        if reference_entry := current_phase_entry(reference, 0, phases, cursors, offsets, overrides,
+                                                                 aliases=aliases):
+                            corrected = f"{reference}:r"
+                            correction = phase_correction(corrected, parameters, default=phase_offset(parameters, "PH_ref"))
+                            offset = reference_entry[0] + correction
+                            receiver_phases = (*receiver_phases, corrected)
+                    event["adc_setup_phase"] = (" ".join(receiver_phases),
+                                                (sum(entry[0] for entry in entries) + offset) % 360)
         code = record["text"].partition(";")[0]
         changes = []
         for symbol, operation in phase_pointer_changes(code, legacy_registers):

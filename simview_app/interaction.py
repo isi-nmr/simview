@@ -1159,6 +1159,7 @@ class InteractionMixin:
             events.append(event)
         assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
                          aliases=structure.get("rf_phase_aliases", {}),
+                         parameters=structure.get("parameters", {}),
                          resolve_pulses=structure.get("execute_counted_loops", False))
         attach_receiver_gates(events, structure)
         return self.annotate_ppg_gradient_variants(

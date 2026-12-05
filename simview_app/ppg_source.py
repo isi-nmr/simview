@@ -216,7 +216,7 @@ def bind_acquisition_registers(parameters, raw):
         ("D", "d", 1.0, 0), ("P", "p", 1e-6, 0), ("L", "l", 1.0, 0),
         ("IN", "in", 1.0, 0), ("INP", "inp", 1e-6, 0), ("CNST", "cnst", 1.0, 0),
         ("PCPD", "pcpd", 1e-6, 0), ("INF", "inf", 1e-6, 1),
-        ("GPX", "gpx", 1.0, 0), ("GPY", "gpy", 1.0, 0), ("GPZ", "gpz", 1.0, 0),
+        ("GPX", "gpx", 1.0, 0), ("GPY", "gpy", 1.0, 0), ("GPZ", "gpz", 1.0, 0), ("PHCOR", "phcor", 1.0, 0),
         ("PLW", "plw", 1.0, 0), ("SPW", "spw", 1.0, 0), ("SPOFFS", "spoffs", 1.0, 0),
         ("ACQ_gradient_amplitude", "g", 1.0, 0),
     ):

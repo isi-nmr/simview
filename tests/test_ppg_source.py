@@ -1646,6 +1646,57 @@ def test_ppg_fixed_rf_durations_keep_power_and_channel_modifiers(tmp_path):
     assert [pulse["programmed_phase_entry"][0] for pulse in pulses[3:6]] == [90] * 3
 
 
+def test_ppg_topspin_rf_applies_phcor_to_only_the_corrected_pulse(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$P= (1..1)\n20\n##$PHCOR= (7..8)\n0 2\n##$PH_ref= 15\n")
+    (tmp_path / "pulseprogram").write_text(
+        "(p1 ph8^:r):f2\n(p1 ph8:r):f2\n(p1 ph8):f2\nexit\nph8=0 1 2 3\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    entries = [event["programmed_phase_entry"] for event in viewer.build_full_ppg_schematic_events()
+               if event["kind"] == "rf"]
+    assert entries == [(2, 1, 4), (92, 2, 4), (90, 2, 4)]
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("ph31", 195), ("ph31:r", 185), ("ph30:r", 105), ("ph31 ph30:r", 273),
+])
+def test_ppg_topspin_go_resolves_receiver_reference_phase(tmp_path, expression, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$TD= 4\n##$DW= 10\n##$DE= 1\n##$NS= 1\n"
+                                   "##$PHCOR= (30..31)\n3 5\n##$PH_ref= 15\n")
+    (tmp_path / "pulseprogram").write_text(f"start, 10u\ngo=start {expression}\nexit\nph30=1\nph31=2\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    acquisition, = [event for event in events if event.get("adc_gate")]
+    assert acquisition["adc_phase"] == (expression, expected)
+
+
+@pytest.mark.parametrize("expanded", [True, False])
+@pytest.mark.parametrize(("reference", "expected"), [("ph30", 273), ("refList", 240)])
+def test_ppg_topspin_explicit_adc_reads_the_reference_phase(tmp_path, expanded, reference, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$TD= 4\n##$DW= 10\n##$DE= 4\n##$NS= 1\n"
+                                   "##$PHCOR= (30..31)\n3 5\n##$PH_ref= 15\n")
+    setup = f"(de adc ph31 syrec) (1u 1u {reference}:r):f1" if expanded else f"ACQ_START({reference}, ph31)"
+    (tmp_path / "pulseprogram").write_text(
+        f"define list<phase> refList={{45}}\n{setup}\naq DWELL_GEN\neoscnp\nexit\nph30=1\nph31=2\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    acquisition, = [event for event in viewer.build_full_ppg_schematic_events() if event.get("adc_gate")]
+    assert acquisition["adc_phase"] == (f"ph31 {reference.casefold()}:r", expected)
+
+
 def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
