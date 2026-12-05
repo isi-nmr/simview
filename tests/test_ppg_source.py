@@ -431,6 +431,50 @@ def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_p
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2000, 22] * 2
 
 
+def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        'repeat, d1 id1\n(p1 ph0):f1\n1u ipu1\nlo to repeat times 3\n'
+        'd1 dd1\n1u dpu1\n(p1 ph0):f1\nd1 rd1 rpu1\nd1\n(p1 ph0):f1\nexit\n'
+    )
+    raw = {"D": "(0..1)\n0 0.000005", "P": "(0..1)\n0 20", "IN": "(0..1)\n0 0.000002", "INP": "(0..1)\n0 3"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+
+    def durations(events):
+        return [round(event["duration"] * 1e6) for event in events if event.get("duration")]
+
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert durations(events) == [5, 20, 1, 11, 1, 26, 9, 5, 20]
+    loop = next(event for event in events if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+    assert durations(viewer.build_full_ppg_schematic_events()) == [9, 26, 1, 11, 1, 26, 9, 5, 20]
+    viewer.expand_ppg_loops = True
+    assert durations(viewer.build_full_ppg_schematic_events()) == [5, 20, 1, 7, 23, 1, 9, 26, 1, 11, 1, 26, 9, 5, 20]
+
+
+def test_ppg_fast_forwards_duration_increments_in_a_collapsed_loop(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = 'repeat, d1 id1 ipu1\n(p1 ph0):f1\nlo to repeat times 10000\nd1\nexit\n'
+    raw = {"D": "(0..1)\n0 0.000005", "P": "(0..1)\n0 20", "IN": "(0..1)\n0 0.000002", "INP": "(0..1)\n0 3"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 9999}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [20003, 30020, 20005]
+    assert "execution limit" not in viewer.execution_status
+
+
 @pytest.mark.parametrize(("expression", "expected"), [
     ("trunc(-114, 10)", -110), ("round(-1.3, 0.2)", -1.4),
     ("tdmax(2, 9, 3)", 2), ("kronecker_delta(2, 3)", 0),

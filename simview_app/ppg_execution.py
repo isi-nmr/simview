@@ -8,7 +8,7 @@ import re
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
-    counter_references, integer_value, numeric_value, timing_targets,
+    counter_references, integer_value, numeric_value, timing_instructions, timing_targets,
 )
 from .ppg_phases import phase_pointer_changes
 
@@ -267,6 +267,7 @@ def fold_linear_counter_loops(records):
         if any((assignment := ASSIGNMENT.fullmatch(code)) and assignment[1] in dependencies
                or (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in pointer_dependencies
                or any(name in dependencies for name, _ in counter_instructions(code))
+               or any(name in pointer_dependencies for name, _, _ in timing_instructions(code))
                or any(name in pointer_dependencies for name, _ in phase_pointer_changes(code, ()))
                or code.casefold() == "exit"
                for code in body):
@@ -375,6 +376,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     timing = {name.casefold(): parameters.get(name) for name in timed}
     register_updates = {index: updates for index, code in enumerate(codes)
                         if (updates := tuple(counter_instructions(code)))}
+    timing_updates = {index: updates for index, code in enumerate(codes)
+                      if (updates := tuple(timing_instructions(code)))}
     assignments = {}
     for index, code in enumerate(codes):
         if match := ASSIGNMENT.fullmatch(code):
@@ -389,6 +392,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                    *(jump.condition for jump in jumps.values() if jump.condition is not None)]
     tracked = counter_references(expressions, aliases)
     tracked.update(timed)
+    tracked.update(counter_references((increment for updates in timing_updates.values()
+                                       for _, increment, operation in updates if operation != "r"), aliases))
     tracked.update(name for name, _ in assignments.values() if re.fullmatch(r"l\d+", name, re.I))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
@@ -450,6 +455,18 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     def timed_record(record):
         return {**record, "runtime_timing": timing} if timing else record
+
+    def publish_timing(names):
+        nonlocal timing
+        updates = {}
+        for name in names:
+            value = runtime[name]
+            try:
+                updates[name.casefold()] = float(value) if value is not None else None
+            except OverflowError:
+                updates[name.casefold()] = None
+        if updates:
+            timing = {**timing, **updates}
 
     def track_count(end, expression, count):
         if iteration is None:
@@ -607,6 +624,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             repeat_pointers(iteration.records, skipped)
                             for name, change in iteration.counters.items():
                                 runtime[name] += skipped * change
+                            publish_timing(timed.intersection(iteration.counters))
                             remaining[index] -= skipped
                     iteration = None
                 if iteration is None and limit > 1 and remaining[index]:
@@ -638,6 +656,24 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 runtime[name] = value(name, record) + change
                 if iteration:
                     iteration.counters[name] = iteration.counters.get(name, 0) + change
+        if updates := timing_updates.get(index):
+            for name, increment, operation in updates:
+                if operation == "r":
+                    runtime[name] = numeric_value(name, parameters, {}, {})
+                    iteration = None
+                    continue
+                before = numeric_value(name, parameters, aliases, runtime)
+                delta = numeric_value(increment, parameters, aliases, runtime)
+                if before is None or delta is None:
+                    runtime[name] = None
+                    iteration = None
+                    continue
+                change = delta if operation == "i" else -delta
+                runtime[name] = before + change
+                if iteration:
+                    iteration.counters[name] = iteration.counters.get(name, 0) + change
+                    iteration.count_dependencies.update(counter_references((increment,), aliases))
+            publish_timing(name for name, _, _ in updates)
         for name, mode in pointer_changes.get(index, ()):
             if mode == "store":
                 saved_positions[name] = counter_positions[name]

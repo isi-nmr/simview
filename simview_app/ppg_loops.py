@@ -14,6 +14,8 @@ COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+|\$[db][0-9])\s*([+*/-]?)=\s*(.+)"')
 COUNTER_INSTRUCTION = re.compile(r"\b([idr])u([0-9]|[12][0-9]|3[01])\b", re.I)
+TIMING_INSTRUCTION = re.compile(r"(?:^|\s)([idr])(d|pu)([0-9]|[1-5][0-9]|6[0-3])(?=\s|$)", re.I)
+TIMING_ACTIONS = re.compile(r"(?!(?:define|goto|if|lo|subr)\b)[\w.+-]+(?:\[\d+\])?\s+(.+)", re.I)
 TIMING_DECLARATION = re.compile(r"define\s+(?:delay|pulse)\s+(\w+)\b", re.I)
 TIMING_REGISTER = re.compile(r"[dp]\d+", re.I)
 TIMING_LITERAL = re.compile(r"(?<![\w.])((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(ns?|us?|ms?|s)\b", re.I)
@@ -69,10 +71,22 @@ def counter_instructions(code):
             yield f"l{index}", operation.casefold()
 
 
+def timing_instructions(code):
+    # These commands follow a delay and take effect after that delay.
+    body = re.sub(r"^\w+\s*,\s*", "", code)
+    if '"' not in body and (actions := TIMING_ACTIONS.fullmatch(body)):
+        for operation, register, index in TIMING_INSTRUCTION.findall(actions[1]):
+            if register.casefold() == "d":
+                yield f"d{index}", f"in{index}", operation.casefold()
+            else:
+                yield f"p{index}", f"inp{index}", operation.casefold()
+
+
 def timing_targets(codes):
     declared = {match[1].casefold() for code in codes if (match := TIMING_DECLARATION.match(code.strip()))}
-    return {match[1] for code in codes if (match := ASSIGNMENT.fullmatch(code.strip()))
-            and (match[1].casefold() in declared or TIMING_REGISTER.fullmatch(match[1]))}
+    assigned = {match[1] for code in codes if (match := ASSIGNMENT.fullmatch(code.strip()))
+                and (match[1].casefold() in declared or TIMING_REGISTER.fullmatch(match[1]))}
+    return assigned | {name for code in codes for name, _, _ in timing_instructions(code)}
 
 
 def counter_references(expressions, aliases):
