@@ -17,6 +17,7 @@ SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
+VECTOR_USE = re.compile(r"\b([A-Za-z_]\w*)\s*\[\s*\]")
 GRADIENT_LIST_FILE = re.compile(r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 GRADIENT_FUNCTION_LIST = re.compile(r"define\s+list\s*<\s*grad_(scalar|shape)\s*,\s*(\d{1,7})\s*>\s+(\w+)", re.I)
 TOPSPIN_GRADIENT = re.compile(
@@ -210,8 +211,9 @@ def with_gradient_list_indices(records, parameters, names):
     return result
 
 
-def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None):
-    """Evaluate scalar terms and sampled shape calls for the three displayed axes."""
+def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None,
+                     vector_lists=()):
+    """Evaluate axis expressions or one vector expression with a sample axis."""
     match = SHAPED_GRADIENT.search(text.partition(";")[0])
     if not match:
         return None
@@ -219,7 +221,8 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
     components = match[2].split(",")
     if len(components) == 4 and "xyzb0" in qualifiers:
         components = components[:3]
-    if len(components) != 3:
+    vector_expression = len(components) == 1 and VECTOR_USE.search(components[0]) is not None
+    if not vector_expression and len(components) != 3:
         return None
     list_indices = list_indices or {}
     dimensions = dimensions or {}
@@ -248,6 +251,17 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
             if isinstance(samples, list) and samples:
                 return np.asarray(samples, dtype=float)
         if isinstance(node, ast.Subscript):
+            if (vector_expression and isinstance(node.value, ast.Name)
+                    and isinstance(node.slice, ast.Tuple) and not node.slice.elts):
+                name = node.value.id
+                values = parameters.get(name)
+                if name not in vector_lists or not isinstance(values, list) or not values or len(values) % 3:
+                    raise ValueError("Unresolved gradient vector list")
+                rows = len(values) // 3
+                row = list_indices[name] % rows if name in list_indices else iteration
+                if not 0 <= row < rows:
+                    raise ValueError("Gradient vector index out of bounds")
+                return np.asarray(values[3 * row:3 * row + 3], dtype=float)[:, None]
             return indexed_parameter(node, parameters, dimensions, evaluate)
         if isinstance(node, ast.UnaryOp):
             if isinstance(node.op, (ast.UAdd, ast.USub)):
@@ -259,8 +273,14 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
 
     try:
         with np.errstate(divide="raise", invalid="raise", over="raise"):
-            values = [np.atleast_1d(evaluate(ast.parse(part.strip(), mode="eval").body)) for part in components]
-            samples = np.stack(np.broadcast_arrays(*values))
+            if vector_expression:
+                # An empty tuple preserves the empty PPG subscript in the Python AST.
+                expression = VECTOR_USE.sub(r"\1[()]", components[0].strip())
+                value = np.atleast_1d(evaluate(ast.parse(expression, mode="eval").body))
+                samples = np.broadcast_to(value, (3, value.shape[-1]))
+            else:
+                values = [np.atleast_1d(evaluate(ast.parse(part.strip(), mode="eval").body)) for part in components]
+                samples = np.stack(np.broadcast_arrays(*values))
     except (FloatingPointError, IndexError, SyntaxError, ValueError, ZeroDivisionError):
         return None
     return samples if np.isfinite(samples).all() else None
@@ -291,13 +311,14 @@ class ProgramGradientView:
         if not self.pulseProgramStructure.get("source_program"):
             return events
         parameters = self.pulseProgramStructure["parameters"]
+        vector_lists = self.pulseProgramStructure.get("gradient_vector_lists", ())
         for event in events:
             if track := event.get("parallel_gradient"):
                 registers = track.get("runtime_gradient_registers")
                 track["compiled_gradient_samples"] = gradient_samples(
                     track["gradient_instruction"], ChainMap(registers, parameters) if registers else parameters,
                     dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
-                    list_indices=track.get("gradient_list_indices"),
+                    list_indices=track.get("gradient_list_indices"), vector_lists=vector_lists,
                 )
             command = event.get("gradient_command")
             if command in ("grad_ramp", "grad_off", "groff") and BARE_TRANSITION.match(event["text"]):
@@ -333,7 +354,7 @@ class ProgramGradientView:
             waveforms = [
                 gradient_samples(event["text"], event_parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
                                  iteration=index, indexed_lists=lists,
-                                 list_indices=pointers)
+                                 list_indices=pointers, vector_lists=vector_lists)
                 for index in indices
             ]
             if all(waveform is not None for waveform in waveforms):
@@ -344,7 +365,9 @@ class ProgramGradientView:
                         continue
                 else:
                     waveform = waveforms[0]
-                active = [component not in {"0", "0.", "0.0"} for component in event["gradient_components"][:3]]
+                components = event["gradient_components"]
+                active = ([bool(np.any(axis)) for axis in waveform] if len(components) == 1 else
+                          [component not in {"0", "0.", "0.0"} for component in components[:3]])
                 if matrix is not None:
                     waveform = np.einsum("ab,b...->a...", matrix, waveform)
                     active = (np.abs(matrix) > 1e-12) @ active
@@ -386,8 +409,10 @@ class ProgramGradientView:
             if record.get("runtime_gradient_registers"):
                 return result
             pointers = record.get("gradient_list_indices")
-            waveform = gradient_samples(code, parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
-                                        list_indices=pointers)
+            waveform = gradient_samples(
+                code, parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                list_indices=pointers, vector_lists=self.pulseProgramStructure.get("gradient_vector_lists", ()),
+            )
             if waveform is None:
                 return result
             qualifiers = (SHAPED_GRADIENT.search(code)[1] or "").split(",")

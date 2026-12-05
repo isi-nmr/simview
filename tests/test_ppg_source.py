@@ -925,6 +925,35 @@ def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
     assert event["gradient_shape_duration"] == pytest.approx(30e-6)
 
 
+@pytest.mark.parametrize("qualifier, expected", [
+    ("magnet_coord", [[[10, 40], [5, 20], [0, 0]], [[0, 0], [-10, -40], [2.5, 10]]]),
+    ("rps_coord", [[[5, 20], [0, 0], [-10, -40]], [[-10, -40], [-2.5, -10], [0, 0]]]),
+])
+def test_ppg_applies_sampled_shape_to_selected_gradient_vector(tmp_path, qualifier, expected):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ('define list<grad_vector> vec = {$GradVec}\n'
+            f'shot, 100u grad_shape<{qualifier}>{{g0 * GradShape1() * vec[]}}\n'
+            'vec.inc\nlo to shot times 3\n')
+    raw = {"GradVec": "( 2, 3 )\n1 0.5 0 0 -1 0.25", "GradShape1": "( 2 )\n0.25 1",
+           "ACQ_gradient_amplitude": "( 1 )\n40", "ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), raw, "program")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+
+    def waveforms():
+        return [event["compiled_gradient_samples"].tolist() for event in viewer.build_full_ppg_schematic_events()
+                if event["kind"] == "gradient"]
+
+    viewer.expand_ppg_loops = True
+    assert waveforms() == [*expected, expected[0]]
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    assert waveforms() == expected[1:]
+
+
 def test_ppg_multiline_inline_gradient_vectors(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

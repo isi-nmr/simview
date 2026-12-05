@@ -137,6 +137,8 @@ tables can load from local JCAMP files. Built-in `step`, `sin`, `cos`,
 `sinp`, `sin90`, `cos90`, and alternating polarity declarations generate
 the requested sample count. TopSpin also supports `r1d`–`r3d` ramps.
 The preview uses the ParaVision and TopSpin sample grids for `sinp`.
+In `grad_shape{shape() * vec[]}`, the same samples scale the three axes of
+the selected gradient vector. Logical vectors follow the gradient matrix.
 In `1u grad_shape<100u>{...}`, the next pulse-program instruction begins
 after `1u` while the gradient samples span `100u`. The waveform holds its
 final value until another gradient command takes over.
