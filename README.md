@@ -125,6 +125,9 @@ the programmed completion delay.
 `SWITCH_` marks the receiver job selection at the start of its delay.
 The marker shows the saved acquisition job's receiver gain when available.
 ADC windows identify their job when a program has multiple receiver jobs.
+Job titles resolve to their saved table rows even when the jobs are
+reordered. When present, `ACQ_jobs_size` limits the preview to the
+declared rows. Jobs with no logical channel are inactive.
 ParaVision delay declarations and relations can read indexed numeric
 fields from `ACQ_jobs` and `ACQ_RxFilterInfo`. Filter wait values retain
 their stored microseconds, so the pulse program can convert them to

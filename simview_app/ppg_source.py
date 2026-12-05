@@ -495,7 +495,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      gradient_vector_lists=gradient_vectors, source_program=True, topspin_source=topspin,
                      gradient_scalar_lists=gradient_scalars,
                      shim_vector_widths=shim_vector_widths,
-                     receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_names,
+                     receiver_jobs=receiver_jobs(raw),
+                     receiver_job_table_present="ACQ_jobs" in raw or "ACQ_jobs_size" in raw,
+                     cpd_program_names=cpd_names,
                      cpd_program_sources=cpd_sources, cpd_frequency_lists=cpd_frequencies,
                      cpd_shape_names=cpd_shape_names(raw) if cpd_sources else {},
                      rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))

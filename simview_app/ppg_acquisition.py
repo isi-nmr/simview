@@ -382,10 +382,21 @@ def receiver_rows(encoded, pattern):
     return rows if len(rows) == int(header[1]) else []
 
 
+def receiver_job_rows(raw):
+    rows = receiver_rows(raw.get("ACQ_jobs", ""), JOB_RECORD)
+    declared = parameter_text(raw.get("ACQ_jobs_size", str(len(rows)))).strip()
+    if not re.fullmatch(r"[0-9]+", declared):
+        return []
+    count = int(declared)
+    return rows[:count] if count <= len(rows) else []
+
+
 def receiver_numeric_fields(raw):
     """Expose the numeric columns of PV360 receiver records to PPG expressions."""
-    jobs = receiver_rows(raw.get("ACQ_jobs", ""), JOB_RECORD)
+    jobs = receiver_job_rows(raw)
     filters = receiver_rows(raw.get("ACQ_RxFilterInfo", ""), FILTER_INFO_RECORD)
+    if "ACQ_jobs" in raw or "ACQ_jobs_size" in raw:
+        filters = filters[:len(jobs)]
     columns = {}
     for table, rows, fields in (
         ("ACQ_jobs", (row for row, _ in jobs), JOB_FIELDS),
@@ -410,20 +421,21 @@ def receiver_numeric_fields(raw):
     return columns
 
 
-def receiver_jobs(encoded):
-    """Read the PV360 ACQ_jobs rows while retaining hardware job indices."""
+def receiver_jobs(raw):
+    """Resolve active PV360 receiver jobs by title, retaining their hardware indices."""
     jobs = {}
     aliases = {}
-    for index, (numbers, title) in enumerate(receiver_rows(encoded, JOB_RECORD)):
+    for index, (numbers, title) in enumerate(receiver_job_rows(raw)):
         fields = numbers.split(",")
         if len(fields) != 8:
             continue
         try:
             scan_size = int(fields[0])
             width = float(fields[5])
+            channel = int(fields[7])
         except ValueError:
             continue
-        if scan_size < 2 or scan_size % 2 or not math.isfinite(width) or width <= 0:
+        if channel <= 0 or scan_size < 2 or scan_size % 2 or not math.isfinite(width) or width <= 0:
             continue
         try:
             gain = float(fields[4])
@@ -436,7 +448,11 @@ def receiver_jobs(encoded):
         jobs[f"job{index}"] = job
         if alias := title.casefold():
             aliases.setdefault(alias, []).append(job)
-    jobs.update({alias: entries[0] for alias, entries in aliases.items() if len(entries) == 1 and alias not in jobs})
+    for title, entries in aliases.items():
+        if len(entries) == 1:
+            jobs[title] = entries[0]
+        else:
+            jobs.pop(title, None)
     return jobs
 
 
@@ -462,7 +478,8 @@ def attach_receiver_gates(events, structure):
     multiple_jobs = len({job.index for job in jobs.values()}) > 1
     parameters = structure.get("parameters", {})
     nominal_ms = parameters.get("PVM_SpecAcquisitionTime", parameters.get("PVM_AcquisitionTime"))
-    nominal_duration = (nominal_ms * 1e-3 if isinstance(nominal_ms, (int, float))
+    nominal_duration = (nominal_ms * 1e-3 if not structure.get("receiver_job_table_present")
+                        and isinstance(nominal_ms, (int, float))
                         and math.isfinite(nominal_ms) and nominal_ms > 0 else None)
 
     def job_key(token):

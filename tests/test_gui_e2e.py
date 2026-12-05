@@ -2007,6 +2007,34 @@ def test_full_ppg_marks_receiver_job_switches_at_the_start_of_the_delay(qapp, to
         plot.close()
 
 
+def test_full_ppg_uses_acquisition_job_titles_and_ignores_unused_rows(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    text = ("5u SWITCH_(Navigator)\nAQ_(Navigator) ADC_START_(Navigator)\n"
+            "5u SWITCH_(job0)\nAQ_(job0) ADC_START_(job0)\nexit\n")
+    raw = {"ACQ_jobs_size": "3",
+           "ACQ_jobs": "( 4 )\n(300, 1, 0, 0, 45.2, 1000000, 0, 1, <Navigator>)\n"
+                       "(400, 1, 0, 0, 20, 1000000, 0, 0, <Disabled>)\n"
+                       "(200, 1, 0, 0, 22, 1000000, 0, 2, <job0>)\n"
+                       "(700, 1, 0, 0, 85, 1000000, 0, 2, <Navigator>)",
+           "ACQ_RxFilterInfo": "( 4 )\n(0, 10, 8, 19, 31) (0, 0, 0, 0, 0) (0, 10, 12, 19, 31) (0, 10, 40, 19, 31)"}
+    structure = evaluate_program(program_records(text, Path("Acquisition.ppg")), raw, "Acquisition.ppg")
+    gui.pulseProgramStructure = structure
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        gates = [curve.toolTip() for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert gates == ["ADC · 150 µs · Navigator", "ADC · 100 µs · job0"]
+        jobs = structure["receiver_jobs"]
+        assert jobs["navigator"].index == 0
+        assert jobs["job0"].index == 2
+        assert "disabled" not in jobs and "job1" not in jobs and "job3" not in jobs
+        assert structure["parameters"]["ACQ_RxFilterInfo.waitTime"] == [8, 0, 12]
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(260)
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_uses_topspin_receiver_gain_list_positions(qapp, expand):
     gui = GUIapp.__new__(GUIapp)

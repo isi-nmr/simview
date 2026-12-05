@@ -2714,13 +2714,33 @@ def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     (tmp_path / "pulseprogram.precomp").write_text("aq_job0 dwgen_job0\n")
     (tmp_path / "method").touch()
     (tmp_path / "acqp").write_text(
-        "##$ACQ_jobs=( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n"
-        "##$ACQ_RxFilterInfo=( 1 )\n(76.08, 0, 8, 19.87, 31)\n##END=\n"
+        "##$ACQ_jobs_size=1\n##$ACQ_jobs=( 2 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n"
+        "(300, 1, 0, 0, 0, 2000000, 0, 1, <Unused>)\n"
+        "##$ACQ_RxFilterInfo=( 2 )\n(76.08, 0, 8, 19.87, 31) (0, 12, 16, 19.87, 31)\n##END=\n"
     )
     structure = read_pulse_program_structure(str(tmp_path), "demo.ppg")
     assert structure["receiver_jobs"]["job0"].duration == pytest.approx(100e-6)
+    assert "job1" not in structure["receiver_jobs"] and "unused" not in structure["receiver_jobs"]
     assert structure["parameters"]["ACQ_RxFilterInfo.waitTime"] == [8.]
     assert structure["parameters"]["ACQ_jobs.swh"] == [1e6]
+
+
+@pytest.mark.parametrize("declared_count", [None, "0"])
+def test_ppg_uses_nominal_receiver_time_only_without_a_job_table(tmp_path, declared_count):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    raw = {"PVM_AcquisitionTime": "0.15"}
+    if declared_count is not None:
+        raw["ACQ_jobs_size"] = declared_count
+    records = program_records("10u ADC_START_(job0)\nexit\n", tmp_path / "demo.ppg")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, raw, "demo.ppg")
+    acquisition, = viewer.build_full_ppg_schematic_events()
+    if declared_count is None:
+        assert acquisition["adc_gate"] == pytest.approx(150e-6)
+    else:
+        assert acquisition["adc_gate"] is None
 
 
 @pytest.mark.parametrize("enabled", [True, False])

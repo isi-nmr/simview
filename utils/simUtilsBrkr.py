@@ -236,9 +236,9 @@ def read_pulse_program_structure(
             acquisition = read_parameters(folder / "acqp")
         except OSError:
             continue
-        saved_jobs = receiver_jobs(acquisition.get("ACQ_jobs", ""))
-        if saved_jobs:
+        if "ACQ_jobs" in acquisition or "ACQ_jobs_size" in acquisition:
             saved_acquisition = acquisition
+            saved_jobs = receiver_jobs(acquisition)
             parameters.update(receiver_numeric_fields(acquisition))
             break
     records = list(scan_tag_commands(records, saved_acquisition))
@@ -365,6 +365,7 @@ def read_pulse_program_structure(
         },
         "frequency_lists_hz": _read_compiled_frequency_lists(text),
         "receiver_jobs": saved_jobs,
+        "receiver_job_table_present": "ACQ_jobs" in saved_acquisition or "ACQ_jobs_size" in saved_acquisition,
         "adc_gate_durations": _read_compiled_dwell_times(text),
         "gradient_ramps": gradient_ramps,
         "gradient_vectors": _read_shaped_gradient_vectors(gcon_sections, gradient_factors),
