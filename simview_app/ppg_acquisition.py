@@ -28,6 +28,8 @@ SCAN_TAG_COUNTERS = ("info0", "info1", "info2", "info3")
 ADC_SWITCH = re.compile(r"\bswitch_(?!realtime_tables\b)(?:\s*\(\s*)?(\w+)\b", re.I)
 RECEIVER_GAIN_USE = re.compile(r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*:\s*f([1-8])\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
+ADC_INIT_REFERENCE = re.compile(r"\badc_init_\s*\(\s*\w+\s*,\s*\w+\s*,\s*(\w+)\s*\)", re.I)
+ADC_EXPANDED_REFERENCE = re.compile(r"\b(\w+)\s*:\s*r\s*\)\s*:\s*f_(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gosc|goscnp)([1-8])?\b)(.*)", re.I)
 TOPSPIN_GO_PHASES = re.compile(r"\s*(ph\d+(?::r)?)(?:\s+(ph\d+:r))?(?=\s|$)", re.I)
 TOPSPIN_RECPH = re.compile(r"\brecph([1-8])?\s+(ph\d+)\b(?!\s*:)", re.I)
@@ -472,6 +474,16 @@ def receiver_gain_changes(code, lists, positions):
             yield channel, symbol, values[position % len(values)] if values else None
 
 
+def receiver_reference_symbol(code):
+    if source := ADC_INIT_REFERENCE.search(code):
+        return source[1].casefold()
+    if setup := ADC_SETUP.search(code):
+        job = setup[1].casefold()
+        return next((symbol.casefold() for symbol, target in ADC_EXPANDED_REFERENCE.findall(code)
+                     if target.casefold() == job), None)
+    return None
+
+
 def attach_receiver_gates(events, structure):
     """Attach the selected receiver gate to each active acquisition instruction."""
     jobs = structure.get("receiver_jobs", {})
@@ -535,6 +547,8 @@ def attach_receiver_gates(events, structure):
                     event["adc_job_title"] = job.title or token
                 if (setup := pending.pop(key, None)) is not None:
                     event["adc_phase"] = setup.get("adc_setup_phase")
+                    if reference := setup.get("adc_synth_reference"):
+                        event["adc_synth_reference"] = reference
             if acquisition:
                 wait = duration if job_key(acquisition[1]) == key else job_duration(acquisition[1])
                 if wait is not None:

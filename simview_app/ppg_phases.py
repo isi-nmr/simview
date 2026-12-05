@@ -5,7 +5,7 @@ import re
 
 from .ppg_acquisition import (
     ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM, TOPSPIN_PULSE_PHASE,
-    topspin_receiver_channel,
+    receiver_reference_symbol, topspin_receiver_channel,
 )
 from .ppg_timed_lists import SCALAR_EXPRESSION, timed_list_tokens
 
@@ -297,12 +297,14 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
     saved_cursors = cursors.copy()
     legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
     by_record = {event["record_index"]: event for event in events}
-    if resolve_pulses:
-        for event in events:
-            if event["kind"] in {"acquisition", "gradient"} and (
-                receiver := ADC_SETUP_PHASE.search(event["text"].partition(";")[0])
-            ):
-                event["adc_phase_symbol"] = receiver[1].casefold()
+    for event in events:
+        if event["kind"] not in {"acquisition", "gradient"}:
+            continue
+        code = event["text"].partition(";")[0]
+        if receiver := ADC_SETUP_PHASE.search(code):
+            event["adc_phase_symbol"] = receiver[1].casefold()
+            if reference := receiver_reference_symbol(code):
+                event["adc_synth_reference_symbol"] = reference
 
     markers = []
     packed_end = -1
@@ -334,6 +336,9 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
         if event and (latched_phase := record.get("runtime_receiver_cycle_phase")):
             event["adc_cycle_phase"] = event["adc_setup_phase"] = latched_phase
         elif event:
+            if reference := event.get("adc_synth_reference_symbol"):
+                entry = current_phase_entry(reference, 0, phases, cursors, offsets, overrides, aliases=aliases)
+                event["adc_synth_reference"] = reference, entry[0] if entry is not None else None
             go_phases = record.get("topspin_go_phases", ())
             receiver_phases = go_phases
             if not receiver_phases and (symbol := event.get("adc_phase_symbol")):

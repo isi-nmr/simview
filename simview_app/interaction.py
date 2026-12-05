@@ -2236,8 +2236,13 @@ class InteractionMixin:
                         caption += f" · Buffer {memory_buffer}"
                     if phase is not None and adc_lane != "ADC":
                         caption += f" · {phase[1]:g}° ({phase[0]})"
+                    details = None
+                    if reference := event.get("adc_synth_reference"):
+                        symbol, degrees = reference
+                        angle = f"{degrees:g}°" if degrees is not None else "Unresolved"
+                        details = f"Synthesizer reference phase · {angle} ({symbol})"
                     self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption,
-                                               channel=adc_lane, base=lanes[adc_lane])
+                                               channel=adc_lane, base=lanes[adc_lane], details=details)
             elif event.get("adc_start"):
                 event_times.add(physical_start)
                 if adc_lane in lanes:
@@ -3174,11 +3179,11 @@ class InteractionMixin:
 
     @staticmethod
     def render_ppg_adc_window(plot: pg.PlotWidget, left: float, right: float, caption: str,
-                              *, channel="ADC", base=0.0) -> None:
+                              *, channel="ADC", base=0.0, details=None) -> None:
         curve = plot.plot([left, right], [base + .28, base + .28], pen=pg.mkPen(_ADC_COLOR, width=3),
                           fillLevel=base + .06, brush=pg.mkBrush(70, 120, 210, 110))
         cursor_samples(curve, channel, [left, right], "Acquiring")
-        curve.setToolTip(caption)
+        curve.setToolTip(f"{caption}\n{details}" if details else caption)
         item = pg.TextItem(caption, color=_ADC_COLOR, anchor=(.5, 1.0))
         item.setPos((left + right) * .5, base + .38)
         plot.addItem(item)

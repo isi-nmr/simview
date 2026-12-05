@@ -2007,6 +2007,37 @@ def test_full_ppg_marks_receiver_job_switches_at_the_start_of_the_delay(qapp, to
         plot.close()
 
 
+@pytest.mark.parametrize(("setup", "execute_loops"), [
+    ("ADC_INIT_(Navigator,ph0,ph1)", True),
+    ("(rde1 de1 adc_Navigator ph0 syrec_Navigator) (1u 1u ph1:r):f_Navigator", True),
+    ("(rde1 de1 adc_Navigator ph0 syrec_Navigator) (1u 1u ph1:r):f_Navigator", False),
+])
+def test_full_ppg_displays_separate_paravision_receiver_reference_phase(qapp, setup, execute_loops):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = True
+    text = f"start, {setup}\nAQ_(Navigator) ADC_START_(Navigator)\n1u ipp1\n"
+    if execute_loops:
+        text += "lo to start times 2\n"
+    text += "exit\nph0 = 0\nph1 = 1 3\n"
+    raw = {"ACQ_jobs": "( 1 )\n(300, 1, 0, 0, 45.2, 1000000, 0, 1, <Navigator>)", "DE": "4.75"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("Navigator.ppg")), raw, "Navigator.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = execute_loops
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        gates = [curve.toolTip().splitlines() for curve in plot.listDataItems()
+                 if curve.toolTip().startswith("ADC ·")]
+        reference_angles = (90, 270) if execute_loops else (90,)
+        assert gates == [["ADC · 150 µs", f"Synthesizer reference phase · {angle}° (ph1)"] for angle in reference_angles]
+        phases = [curve.toolTip().splitlines()[0] for curve in plot.listDataItems()
+                  if curve.toolTip().startswith("Rx Navigator phase")]
+        assert phases == ["Rx Navigator phase · 0°"] * len(reference_angles)
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(155.75 * len(reference_angles))
+    finally:
+        plot.close()
+
+
 def test_full_ppg_uses_acquisition_job_titles_and_ignores_unused_rows(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []
