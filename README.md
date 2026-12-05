@@ -139,6 +139,11 @@ the requested sample count. TopSpin also supports `r1d`–`r3d` ramps.
 The preview uses the ParaVision and TopSpin sample grids for `sinp`.
 In `grad_shape{shape() * vec[]}`, the same samples scale the three axes of
 the selected gradient vector. Logical vectors follow the gradient matrix.
+Declarations without an initializer can bind same-name method arrays. The
+preview follows their list positions in collapsed and expanded loops.
+An explicit `rps_coord` in an `xyzb0` command rotates its three gradient
+components using `ACQ_GradientMatrix`. The fourth, B0 component is separate
+from the three plotted gradient axes.
 In `1u grad_shape<100u>{...}`, the next pulse-program instruction begins
 after `1u` while the gradient samples span `100u`. The waveform holds its
 final value until another gradient command takes over.

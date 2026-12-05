@@ -33,6 +33,7 @@ NUMERIC_LIST_CONSTANTS = re.compile(
     r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape|grad_vector|loopcounter)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
 )
 COUNTER_LIST_FILE = re.compile(r"define\s+list\s*<\s*loopcounter\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
+GRADIENT_PARAMETER_LIST = re.compile(r"define\s+list\s*<\s*grad_(scalar|vector)\s*>\s+(\w+)", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
@@ -263,6 +264,15 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     for record in records:
         code = record["text"].partition(";")[0].strip()
         uses_polarity_list |= bool(re.search(r"\bplusminus\b", code))
+        if declaration := GRADIENT_PARAMETER_LIST.fullmatch(code):
+            kind, name = declaration.groups()
+            values = parameters.get(name)
+            if isinstance(values, list) and values:
+                if kind.casefold() == "scalar":
+                    gradient_scalars.add(name)
+                elif len(values) % 3 == 0:
+                    gradient_vectors.add(name)
+            continue
         if list_file := COUNTER_LIST_FILE.fullmatch(code):
             name, filename = list_file.groups()
             if filename.startswith("$"):
@@ -367,7 +377,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         parameters.setdefault("plusminus", [1., -1.])
         gradient_scalars.add("plusminus")
     # ParaVision stores each logical axis as a column of the logical-to-magnet transform.
-    for name in ("ACQ_grad_matrix", "ACQ_GradientMatrix"):
+    for name in ("ACQ_GradientMatrix", "ACQ_grad_matrix"):
         values = parameters.get(name)
         if isinstance(values, list) and values and len(values) % 9 == 0 and np.isfinite(values).all():
             parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()

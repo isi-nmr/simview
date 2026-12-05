@@ -288,7 +288,8 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
 
 def gradient_matrix(parameters, list_indices, options):
     matrices = parameters.get("grad_matrix")
-    if not matrices or set(options) & {"magnet_coord", "xyzb0", "shims"}:
+    options = set(options)
+    if not matrices or options & {"magnet_coord", "shims"} or ("xyzb0" in options and "rps_coord" not in options):
         return None
     index = (list_indices or {}).get("grad_matrix", 0) % len(matrices)
     matrix = np.asarray(matrices[index])

@@ -929,14 +929,16 @@ def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
     ("magnet_coord", [[[10, 40], [5, 20], [0, 0]], [[0, 0], [-10, -40], [2.5, 10]]]),
     ("rps_coord", [[[5, 20], [0, 0], [-10, -40]], [[-10, -40], [-2.5, -10], [0, 0]]]),
 ])
-def test_ppg_applies_sampled_shape_to_selected_gradient_vector(tmp_path, qualifier, expected):
+@pytest.mark.parametrize("declaration", ["define list<grad_vector> vec = {$GradVec}", "define list<grad_vector> vec"])
+def test_ppg_applies_sampled_shape_to_selected_gradient_vector(tmp_path, qualifier, expected, declaration):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
 
-    text = ('define list<grad_vector> vec = {$GradVec}\n'
+    text = (f'{declaration}\n'
             f'shot, 100u grad_shape<{qualifier}>{{g0 * GradShape1() * vec[]}}\n'
             'vec.inc\nlo to shot times 3\n')
-    raw = {"GradVec": "( 2, 3 )\n1 0.5 0 0 -1 0.25", "GradShape1": "( 2 )\n0.25 1",
+    parameter = "GradVec" if "$GradVec" in declaration else "vec"
+    raw = {parameter: "( 2, 3 )\n1 0.5 0 0 -1 0.25", "GradShape1": "( 2 )\n0.25 1",
            "ACQ_gradient_amplitude": "( 1 )\n40", "ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0"}
     viewer = Preview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), raw, "program")
@@ -2379,6 +2381,34 @@ def test_source_gradient_shapes_follow_the_builtin_plusminus_list(tmp_path):
     view.ppg_loop_iterations = {loop["selection_key"]: 1}
     events = view.build_full_ppg_schematic_events()
     assert events[0]["compiled_gradient_samples"][2].tolist() == [-10., -20.]
+
+
+def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleaves(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("define list<grad_scalar> PVM_TrajInt1r\n"
+            "define list<grad_shape> shape = {0.5, 1}\n"
+            "readout, 100u grad_shape<xyzb0, rps_coord>{PVM_TrajInt1r*shape(),0,0,500*shape()}\n"
+            "100u grad_shape<xyzb0, magnet_coord>{PVM_TrajInt1r*shape(),0,0,500*shape()}\n"
+            "100u grad_shape<xyzb0>{PVM_TrajInt1r*shape(),0,0,500*shape()}\n"
+            "PVM_TrajInt1r.inc\nlo to readout times 2\n")
+    raw = {"PVM_TrajInt1r": "( 2 )\n20 40", "ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0",
+           "ACQ_grad_matrix": "( 1, 3, 3 )\n1 0 0 0 1 0 0 0 1"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "trajectory.ppg"), raw, "trajectory.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+
+    def endpoints():
+        return [event["compiled_gradient_samples"][:, -1].tolist() for event in viewer.build_full_ppg_schematic_events()
+                if event["kind"] == "gradient"]
+
+    viewer.expand_ppg_loops = True
+    assert endpoints() == [[0, 0, -20], [20, 0, 0], [20, 0, 0], [0, 0, -40], [40, 0, 0], [40, 0, 0]]
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    assert endpoints() == [[0, 0, -40], [40, 0, 0], [40, 0, 0]]
 
 
 def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
