@@ -22,7 +22,7 @@ IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
-NUMERIC_FUNCTIONS = {"abs": (abs, 1), "trunc": (int, 1), "max": (max, 2)}
+NUMERIC_FUNCTIONS = {"abs": (abs, 1), "trunc": (int, 1), "max": (max, 2), "min": (min, 2)}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,

@@ -486,6 +486,46 @@ def test_ppg_does_not_collapse_countdown_with_early_exit(tmp_path):
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10, 10, 20]
 
 
+@pytest.mark.parametrize(("shots", "total"), [(4, 7), (10000, 10003)])
+def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypatch, shots, total):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        'define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6, 7}\n'
+        f'define loopcounter Total = {{{total}}}\n'
+        '"total = 0"\nsegment, 1u\n"shot = 0"\n'
+        'acq, 10u grad_ramp{Phase,0,0}\n0u Phase.inc\n'
+        '"total += 1"\nif "total >= Total" goto done\n'
+        f'"shot += 1"\nif "shot < {shots}" goto acq\n'
+        'lo to segment times 2\n'
+        'done, 30u grad_ramp{Phase,0,0}\nexit\n'
+    )
+    viewer = Preview()
+    records = program_records(text, tmp_path / "demo.ppg")
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 150)
+
+    def gradient_indices(events):
+        return [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"]
+
+    events = viewer.build_full_ppg_schematic_events()
+    initial = next(event for event in events if event.get("target") == "acq")
+    assert initial["count"] == shots
+    assert "execution limit" not in viewer.execution_status
+    outer = next(event for event in events if event.get("target") == "segment")
+    viewer.ppg_loop_iterations = {outer["selection_key"]: 1, initial["selection_key"]: shots - 1}
+    events = viewer.build_full_ppg_schematic_events()
+    last = next(event for event in events if event.get("target") == "acq")
+    assert (last["count"], last["iteration"]) == (3, 2)
+    assert gradient_indices(events) == [total - 1, total]
+    if shots == 4:
+        viewer.expand_ppg_loops = True
+        assert gradient_indices(viewer.build_full_ppg_schematic_events()) == list(range(total + 1))
+
+
 @pytest.mark.parametrize(("initial_bound", "update_bound", "last_phase", "final_phase"), [
     (0, "", 10000, 10001),
     (9997, '"Bound -= 2"\n', 10001, 10003),

@@ -151,8 +151,34 @@ def fold_counter_blocks(records, parameters, counter_lists):
     return result
 
 
+def unit_counter_guard(expression, update, *, exits=False):
+    comparison = COUNTER_TEST.fullmatch(expression.strip())
+    if not comparison:
+        return None
+    counter, operator_name, bound = comparison.groups()
+    operator_name = "".join(operator_name.split())
+    if not counter.isidentifier() or operator_name not in (">", ">=", "<", "<="):
+        return None
+    if exits:
+        operator_name = INVERSE_COMPARISON[operator_name]
+    operation = "-" if operator_name.startswith(">") else "+"
+    step = re.escape(operation)
+    if re.fullmatch(rf'"\s*{counter}\s*(?:{step}=\s*1|=\s*{counter}\s*{step}\s*1)\s*"', update):
+        return counter, operator_name, bound, -1 if operation == "-" else 1
+    return None
+
+
+def unit_counter_count(guard):
+    counter, operator_name, bound, step = guard
+    distance = f"{counter} - ({bound})" if step < 0 else f"({bound}) - {counter}"
+    # A strict guard needs the ceiling, and an inclusive guard runs once
+    # past an exact match. The body always runs once before either test.
+    extra_step = "1" if operator_name.endswith("=") else f"(({distance}) % 1 != 0)"
+    return f"max(1, trunc({distance}) + {extra_step})"
+
+
 def fold_linear_counter_loops(records):
-    """Expose backward guards with a single, unavoidable unit counter update."""
+    """Expose unit-counter back edges, including a separate limit in the tail."""
     codes = [record["text"].partition(";")[0].strip() for record in records]
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
     first_labels = {}
@@ -174,26 +200,32 @@ def fold_linear_counter_loops(records):
 
     planned = records
     for end, start, guard in candidates:
-        comparison = COUNTER_TEST.fullmatch(guard[1].strip())
-        if not comparison:
+        tail = [index for index in range(start + 1, end) if codes[index]]
+        if not tail or not (close_guard := unit_counter_guard(guard[1], codes[tail[-1]])):
             continue
-        counter, operator_name, bound = comparison.groups()
-        operator_name = "".join(operator_name.split())
-        if not counter.isidentifier() or operator_name not in (">", ">=", "<", "<="):
+        counter, _, bound, _ = close_guard
+        dependencies = counter_references((bound,), aliases)
+        if counter in dependencies:
             continue
-        update = next((index for index in range(end - 1, start, -1) if codes[index]), start)
-        operation = "-" if operator_name.startswith(">") else "+"
-        if not re.fullmatch(rf'"\s*{counter}\s*(?:{re.escape(operation)}=\s*1|=\s*{counter}\s*{re.escape(operation)}\s*1)\s*"',
-                            codes[update]):
-            continue
-        bound_dependencies = counter_references((bound,), aliases)
-        if counter in bound_dependencies:
-            continue
-        dependencies = counter_references((counter,), aliases) | bound_dependencies
+        dependencies.update(counter_references((counter,), aliases))
+        update = tail[-1]
+        exit_index = None
+        count = unit_counter_count(close_guard)
+        exit_target = edges.get(tail[-2]) if len(tail) >= 3 else None
+        if (exit_target is not None and exit_target > end
+                and (exit_jump := CONDITIONAL_JUMP.fullmatch(codes[tail[-2]]))
+                and (exit_guard := unit_counter_guard(exit_jump[1], codes[tail[-3]], exits=True))):
+            exit_counter, _, exit_bound, _ = exit_guard
+            exit_dependencies = counter_references((exit_bound,), aliases)
+            if {counter, exit_counter} & exit_dependencies or exit_counter in dependencies:
+                continue
+            dependencies.update(counter_references((exit_counter,), aliases) | exit_dependencies)
+            update, exit_index = tail[-3:-1]
+            count = f"min({count}, {unit_counter_count(exit_guard)})"
         pointer_dependencies = {name.casefold() for name in dependencies}
         # A jump may leave the loop or enter between its label and closer. An
         # internal jump must still reach the update before it tests the guard.
-        if any((start <= source < end and (target is None or not start <= target <= update))
+        if any((start <= source < end and source != exit_index and (target is None or not start <= target <= update))
                or (not start <= source <= end and target is not None and start < target <= end)
                for source, target in edges.items()):
             continue
@@ -204,15 +236,14 @@ def fold_linear_counter_loops(records):
                or code.casefold() == "exit"
                for code in codes[start:update]):
             continue
-        distance = f"{counter} - ({bound})" if operation == "-" else f"({bound}) - {counter}"
-        # A strict guard needs the ceiling, and an inclusive guard runs once
-        # past an exact match. The body always runs once before testing either.
-        extra_step = "1" if operator_name.endswith("=") else f"(({distance}) % 1 != 0)"
         if planned is records:
             planned = list(records)
-        planned[end] = {**records[end], "text": f"lo to {guard[2]} times max(1, trunc({distance}) + {extra_step})",
-                        "source_text": records[end]["text"], "loop_label": counter,
-                        "counter_guard": (counter, operator_name, bound, -1 if operation == "-" else 1)}
+        planned[end] = {**records[end], "text": f"lo to {guard[2]} times {count}",
+                        "source_text": records[end]["text"], "loop_label": counter}
+        if exit_index is None:
+            planned[end]["counter_guard"] = close_guard
+        else:
+            planned[exit_index] = {**records[exit_index], "loop_exit": end}
     return planned
 
 
@@ -456,7 +487,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if outcome is None:
                     raise ValueError(f"Unresolved condition {jump.condition} at {record['source']}:{record['line']}")
                 take_jump = bool(outcome)
-                if iteration:
+                # This loop's entry count already includes its own early exit.
+                if iteration and record.get("loop_exit") != iteration.end:
                     if jump.comparison is None:
                         iteration = None
                     else:
@@ -468,6 +500,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             right_value = numeric_value(right, parameters, aliases, runtime)
                             iteration.guards.append((left, left_value, compare, right, right_value))
             if take_jump:
+                if (end := record.get("loop_exit")) is not None:
+                    # The final shot skips the normal closer but still ends
+                    # the loop at this point in the displayed sequence.
+                    current, count = counted_state(end)
+                    if count is None or current + 1 != count:
+                        raise ValueError(f"Unexpected early loop exit at {record['source']}:{record['line']}")
+                    if observe and not observe(end, counted_state, None, timing):
+                        return expanded, True
                 destination = jump.destination
                 for end in tuple(remaining):
                     start = branches[end][0]
