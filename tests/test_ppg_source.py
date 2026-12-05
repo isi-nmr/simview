@@ -1186,6 +1186,51 @@ def test_ppg_topspin_sequential_and_aligned_rf_trains(tmp_path):
         [(1, 0, 0), (1, 10, 90), (1, 30, 0)], [(1, 40, 0), (2, 35, 90)], [(1, 10, 0), (2, 0, 90)]]
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_decoupling_stays_active_across_scans_and_hidden_iterations(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('"l0=0"\nze\nrepeat, 10u\nif "l0 == 0" {\n(20u cw ph1):f2\n}\n'
+            '10u iu0\np1 ph1\ngosc ph31 cpd3:f3 finally do:f3\n10u cpdngs4:f4\n'
+            'lo to repeat times 2\n10u do:f2\n11u\nexit\nph1=0\nph31=0\n')
+    raw = {"NS": "1", "CPDPRG": "(0..8)\n<> <> <> <garp> <> <> <> <> <>", "P": "(1..1)\n20",
+           "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = viewer.build_full_ppg_schematic_events()
+    active = lambda event: tuple((state.channel, state.command, state.program) for state in event.get("rf_active", ()))
+    assert [active(event) for event in events if event["kind"] == "rf"] == [((2, "cw", None),)] * (2 if expand else 1)
+    assert [active(event) for event in events if event.get("adc_gate")] == [
+        ((2, "cw", None), (3, "cpd3", "garp"))] * (2 if expand else 1)
+    assert all(active(event) == ((2, "cw", None),) for event in events if "cpdngs4" in event["text"])
+    assert all(not active(event) for event in events if event["text"] in {"10u do:f2", "11u"})
+    if expand:
+        opening = next(event for event in events if event["text"] == "(20u cw ph1):f2")
+        assert opening["duration"] == pytest.approx(20e-6)
+
+
+def test_ppg_topspin_scan_decoupling_stops_at_its_programmed_boundary(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\n1m (cpds1 ph1):f2 (cpds2 ph1):f3\n10u do:f2 do:f3\n'
+            'gosc cpd3:f4 cpdhd4:f5\n20u\nexit\nph1=0\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"),
+                                                    {"NS": "1", "TD": "8", "SW_h": "1000", "DE": "10"}, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    channels = [tuple(control.channel for control in event.get("rf_active", ())) for event in events]
+    assert channels[1:7] == [(2, 3), (), (), (4, 5), (4,), ()]
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

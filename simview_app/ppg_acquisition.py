@@ -5,6 +5,7 @@ import math
 import re
 
 from .ppg_jcamp import ARRAY_HEADER
+from .ppg_decoupling import rf_control_actions
 from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
@@ -175,13 +176,22 @@ def expand_topspin_acquisition(records, parameters):
             label, looped, loop_receiver, target, single, single_receiver, actions = match.groups()
             receiver = loop_receiver or single_receiver
             prefix = f"{label}, " if label else ""
+            main, *finally_parts = re.split(r"\bfinally\b", actions, maxsplit=1, flags=re.I)
+            scan_controls = rf_control_actions(main)
+            final_controls = rf_control_actions(finally_parts[0]) if finally_parts else ()
+            final_channels = {channel for _, channel in final_controls}
+            tail_controls = tuple((command, channel) for command, channel in scan_controls
+                                  if command not in {"do", "hd"} and not command.startswith("cpdhd")
+                                  and channel not in final_channels)
             prepared.append({**record, "text": f"{prefix}de"})
             prepared.append({**record, "text": "aq_topspin", "topspin_acquisition": True,
                              "topspin_scan_group": index if looped else None,
                              "topspin_receiver": f"rx{receiver}" if receiver else "job0",
-                             "topspin_receiver_phase": topspin_receiver_phase(actions)})
+                             "topspin_receiver_phase": topspin_receiver_phase(main),
+                             "rf_scan_controls": scan_controls, "rf_scan_start": True})
             advance_phase = (looped or single).casefold() in {"go", "gosc"}
-            prepared.append({**record, "text": "3m ippall" if advance_phase else "3m", "topspin_scan_finish": True})
+            prepared.append({**record, "text": "3m ippall" if advance_phase else "3m", "topspin_scan_finish": True,
+                             "rf_scan_controls": tail_controls, "rf_final_controls": final_controls})
             if looped:
                 prepared.append(topspin_scan_closer(record, target, index))
         elif actions := adc_actions[index]:

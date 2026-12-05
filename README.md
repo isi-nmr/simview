@@ -130,6 +130,9 @@ receive a phase during a delay, which a later pulse can inherit.
 Parenthesized RF trains preserve serial pulses and delays on each channel.
 Parallel trains use their global or reference-track alignment and advance
 the diagram by the full duration of the group.
+Continuous-wave and CPD decoupling appear as sustained RF intervals labeled
+with their channel and configured CPD program. Acquisition-coupled intervals
+end at the scan boundary or at an explicit `finally do` command.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently

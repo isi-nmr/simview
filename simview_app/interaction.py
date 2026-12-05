@@ -22,6 +22,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates
+from .ppg_decoupling import rf_control_actions, rf_control_delay, rf_control_intervals
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
@@ -856,7 +857,7 @@ class InteractionMixin:
             label = label_match.group(1) if label_match else None
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
-            rf_control = re.search(r"\b(cpd[s]?\d+|do)\s*:\s*f(\d+)\b", codes[record_index], re.IGNORECASE)
+            rf_commands = rf_control_actions(codes[record_index])
             trains = rf_trains(codes[record_index], pulse_names, is_delay) if "(" in text else []
             if phase_setup := record.get("runtime_phase_setup"):
                 duration_token, _ = phase_setup
@@ -867,7 +868,7 @@ class InteractionMixin:
                 kind = "rf"
             elif any(command.search(codes[record_index]) for command in (ACQUIRE, ADC_GATE, ADC_END, ADC_SETUP)):
                 kind = "acquisition"
-            elif rf_control:
+            elif rf_commands:
                 kind = "rf_control"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -893,6 +894,8 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
+            if "rf_active" in record:
+                event["rf_active"] = record["rf_active"]
             if phase_setup:
                 event["phase_setup"] = phase_setup[1]
             if writes := record.get("topspin_file_writes"):
@@ -958,7 +961,9 @@ class InteractionMixin:
                     event["duration"] = max(pulse["duration"] or 0.0 for pulse in pulses) or None
                     duration_token = None
             elif kind == "rf_control":
-                event.update(rf_command=rf_control[1].casefold(), rf_channel=int(rf_control[2]))
+                command, channel = rf_commands[0]
+                event.update(rf_command=command, rf_channel=channel)
+                duration_token = duration_token or rf_control_delay(codes[record_index])
                 if not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
@@ -1775,6 +1780,17 @@ class InteractionMixin:
         plot.setXRange(0.0, total_width, padding=0.015)
         for value in sorted(set(lanes.values())):
             plot.plot([0.0, total_width], [value, value], pen=pg.mkPen("#777777"))
+        if (rf_lane := lanes.get("RF")) is not None:
+            for control, start, end in rf_control_intervals(scheduled):
+                actual_channel = control.channel
+                y = rf_lane - 0.10 - 0.035 * (actual_channel - 1)
+                x = display_time([start, end])
+                title = f"{control.command.upper()} · f{actual_channel}"
+                if control.program:
+                    title += f" · {control.program}"
+                trace = plot.plot(x, [y, y], pen=pg.mkPen("#a855f7", width=2, style=Qt.PenStyle.DashLine))
+                trace.setToolTip(f"{title}\nDuration: {self.format_ppg_duration(end - start)}")
+                cursor_samples(trace, title, x, "Active", channel="RF")
 
         loop_row_ends: list[float] = []
         timing_labels: list[tuple[float, float, TimingCaption, bool]] = []

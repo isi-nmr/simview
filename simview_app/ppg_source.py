@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
+from .ppg_decoupling import cpd_program_names
 from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
@@ -355,7 +356,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      timed_relation_lists=timed_relation_lists,
                      gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
-                     receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
+                     receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_program_names(raw),
                      rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
                                (gradient_ramp_us, 1e-6, "scanner RAMPTM")):

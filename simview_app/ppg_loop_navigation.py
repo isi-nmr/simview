@@ -360,10 +360,10 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                     append_record(index, state, text=delay, timing=timing)
             else:
                 append_record(index, state, text=delay, timing=timing)
+            if len(output) > previous_size:
                 if execution_state:
                     output[-1].update(execution_state)
                     output[-1]["gradient_list_indices"].update(execution_state.get("runtime_gradient_indices", {}))
-            if len(output) > previous_size:
                 displayed_instructions += cost
         if changes[index]:
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})

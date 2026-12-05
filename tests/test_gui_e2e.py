@@ -644,6 +644,26 @@ def test_full_ppg_uses_explicit_ramp_time(qapp: QtWidgets.QApplication) -> None:
     plot.close()
 
 
+def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.QApplication) -> None:
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = {
+        "records": [{"source": "demo", "line": line, "text": text}
+                    for line, text in enumerate(("0u cw:f2", "100u", "20u", "0u do:f2", "50u"), 1)],
+        "parameters": {},
+        "execute_counted_loops": True,
+    }
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        trace, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("CW · f2")]
+        assert plot.cursor_time_from_x(trace.getData()[0]).tolist() == pytest.approx([0, 120e-6])
+    finally:
+        plot.close()
+
+
 def test_full_ppg_keeps_centered_rf_pulses_on_both_channels(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

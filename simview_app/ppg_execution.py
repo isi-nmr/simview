@@ -6,6 +6,7 @@ import operator
 import re
 
 from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_buffer_count
+from .ppg_decoupling import apply_rf_controls, rf_control_actions
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
@@ -47,6 +48,7 @@ class LoopRepeat:
     other_loops: dict
     pending: dict
     memory_buffer: int
+    rf_controls: dict
     records: list = field(default_factory=list)
     counters: dict = field(default_factory=dict)
     guards: list = field(default_factory=list)
@@ -305,9 +307,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     frequency_commands = {}
     phase_commands = {}
     absolute_phases = {}
+    rf_commands = {}
     for index, code in enumerate(codes):
         if '"' in code:
             continue
+        if commands := rf_control_actions(code) or records[index].get("rf_final_controls"):
+            rf_commands[index] = commands
         changes = [match for match in DIRECT_FREQUENCY.findall(code) if match[0].strip().casefold() not in frequency_names]
         if changes:
             frequency_commands[index] = changes
@@ -406,7 +411,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                      for index, jump in jumps.items() if start <= index < end):
                 zero_skip.add(end)
 
-    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases) and not any(
+    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands) and not any(
             record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
@@ -479,6 +484,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     runtime = {}
     temporaries = {}
     phase_offsets = {}
+    rf_controls = {}
+    cpd_programs = structure.get("cpd_program_names", {})
     mc_phase_changes = {}
     phase_overrides = {}
     relation_phases = legacy_phase_tables.keys() & tracked
@@ -742,19 +749,20 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 totals[index] = count
                 remaining[index] = count - 1
             if observe:
-                if not observe(index, counted_state, delay, timing):
+                state = {"rf_active": tuple(rf_controls.values())} if rf_controls else None
+                if not observe(index, counted_state, delay, timing, state):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)
             elif delay:
-                expanded.append(timed_record({**record, "text": delay}))
+                expanded.append(timed_record({**record, "text": delay, "rf_active": tuple(rf_controls.values())}))
             if can_skip and (iteration is None or iteration.end == index):
                 limit = min(remaining[index], skip_limit(index, *counted_state(index)))
                 if iteration:
                     # The repeated path must leave enclosing and nested loop
                     # state unchanged. Its own remaining count advances here.
                     if (limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals
-                            and iteration.memory_buffer == memory_buffer):
+                            and iteration.memory_buffer == memory_buffer and iteration.rf_controls == rf_controls):
                         skipped = iteration.safe_repeats(limit)
                         if skipped:
                             repeat_pointers(iteration.records, skipped)
@@ -764,7 +772,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             remaining[index] -= skipped
                     iteration = None
                 if iteration is None and limit > 1 and remaining[index]:
-                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(), memory_buffer)
+                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(), memory_buffer, rf_controls)
             if remaining[index]:
                 remaining[index] -= 1
                 index = start
@@ -788,6 +796,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
             state = {}
+            rf_controls = apply_rf_controls(rf_controls, rf_commands.get(index), cpd_programs)
+            scan_controls = record.get("rf_scan_controls")
+            if scan_controls and record.get("rf_scan_start"):
+                affected = {channel for _, channel in scan_controls}
+                rf_controls = {channel: control for channel, control in rf_controls.items() if channel not in affected}
+            active = apply_rf_controls(rf_controls, scan_controls, cpd_programs)
+            if active:
+                state["rf_active"] = tuple(active[channel] for channel in sorted(active))
             if record.get("topspin_acquisition") and buffer_count > 1:
                 state["adc_memory_buffer"] = memory_buffer + 1
             if dummy_scan:
