@@ -21,7 +21,7 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
-from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PHASE_EXPRESSION, attach_receiver_gates
+from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
@@ -902,7 +902,7 @@ class InteractionMixin:
             if kind == "rf":
                 pulses = []
                 for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", codes[record_index], re.IGNORECASE):
-                    fields = re.match(rf"\s*(\w+)\s*(?::\s*(\w+)\s*|(sp\w*)\s+)?({TOPSPIN_PHASE_EXPRESSION}|\w+)?",
+                    fields = re.match(rf"\s*(\w+)\s*(?::\s*(\w+)\s*|(sp\w*)\s+)?({TOPSPIN_PULSE_PHASE}|\w+)?",
                                       body, re.IGNORECASE)
                     if fields:
                         pulse_token, shape, shape_list, phase = fields.groups()

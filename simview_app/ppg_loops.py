@@ -203,8 +203,10 @@ def ppg_frequency_offsets(
     program_lists = structure.get("frequency_program_lists", {})
     if program_lists:
         lists = {**lists, **{name: np.asarray(table.values) for name, table in program_lists.items()}}
+    offsets = {index: list(changes) for index, record in enumerate(records)
+               if (changes := record.get("runtime_frequency_offsets"))}
     if not lists:
-        return {}
+        return offsets
 
     codes = [str(record["text"]).partition(";")[0] for record in records]
     operations = []
@@ -246,7 +248,6 @@ def ppg_frequency_offsets(
 
     cursors = dict.fromkeys(lists, 0)
     saved = cursors.copy()
-    offsets: dict[int, list[tuple[str, str, str, float, float]]] = {}
     for index, code in enumerate(codes):
         for symbol, explicit, receive, channel in FREQUENCY_LIST_USE.findall(code):
             name = symbol.casefold()

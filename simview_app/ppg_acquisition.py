@@ -5,6 +5,7 @@ import math
 import re
 
 from .ppg_jcamp import ARRAY_HEADER
+from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
 ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
@@ -27,9 +28,11 @@ TOPSPIN_SCAN_CYCLE = re.compile(
 TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
 TOPSPIN_PHASE_TERM = r"ph\d+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 TOPSPIN_PHASE_EXPRESSION = rf"ph\d+(?:\s*[+-]\s*(?:{TOPSPIN_PHASE_TERM}))*"
+TOPSPIN_DIRECT_PHASE = rf"ph\s*=\s*({SCALAR_EXPRESSION})"
+TOPSPIN_PULSE_PHASE = rf"(?:{TOPSPIN_PHASE_EXPRESSION}|ph\s*=\s*(?:{SCALAR_EXPRESSION}))"
 TOPSPIN_PULSE = re.compile(
-    rf"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+({TOPSPIN_PHASE_EXPRESSION}))?"
-    rf"(?:\s*:\s*f(\d+)(?:\s+({TOPSPIN_PHASE_EXPRESSION}))?)?", re.I,
+    rf"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+({TOPSPIN_PULSE_PHASE}))?"
+    rf"(?:\s*:\s*f(\d+)(?:\s+({TOPSPIN_PULSE_PHASE}))?)?", re.I,
 )
 TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"

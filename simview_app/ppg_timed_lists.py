@@ -14,6 +14,10 @@ FREQUENCY_LIST_USE = re.compile(
     r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", re.I,
 )
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+SCALAR_EXPRESSION = r"[+-]?\s*[\w.]+(?:\s*[+*/-]\s*[+-]?\s*[\w.]+)*"
+DIRECT_FREQUENCY = re.compile(
+    rf"\bfq\s*=\s*({SCALAR_EXPRESSION})\s*(?:\(\s*([^()]*)\))?\s*:\s*f([1-8])\b", re.I,
+)
 DELAY = re.compile(rf"({NUMBER})(ns?|us?|ms?|s)?", re.I)
 DELAY_UNITS = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "s": 1.0}
 
@@ -26,14 +30,17 @@ class FrequencyList:
     fixed_mhz: float | None = None
 
     def offset_hz(self, value, channel, parameters):
-        if self.reference == "sfo" and self.unit == "hz":
-            return float(value)
-        default = parameters.get(f"sfo{channel}")
-        base = (default if self.reference == "sfo" else self.fixed_mhz if self.reference == "fixed"
-                else parameters.get(f"bf{channel}"))
-        if not all(isinstance(item, (int, float)) and math.isfinite(item) for item in (base, default)):
-            return None
-        return (base - default) * 1e6 + value * (base if self.unit == "ppm" else 1)
+        return frequency_offset_hz(value, channel, parameters, self.reference, self.unit, self.fixed_mhz)
+
+
+def frequency_offset_hz(value, channel, parameters, reference="sfo", unit="hz", fixed_mhz=None):
+    if reference == "sfo" and unit == "hz":
+        return float(value)
+    default = parameters.get(f"sfo{channel}")
+    base = default if reference == "sfo" else fixed_mhz if reference == "fixed" else parameters.get(f"bf{channel}")
+    if not all(isinstance(item, (int, float)) and math.isfinite(item) for item in (base, default)):
+        return None
+    return (base - default) * 1e6 + value * (base if unit == "ppm" else 1)
 
 
 def combine_timed_list_initializers(records):

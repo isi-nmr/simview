@@ -11,7 +11,8 @@ from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
     counter_references, integer_value, numeric_value, relation_round, timing_instructions, timing_targets,
 )
-from .ppg_phases import phase_pointer_changes
+from .ppg_phases import DIRECT_PHASE, PHASE_ARITHMETIC, direct_phase_key, phase_pointer_changes, phase_program_increments
+from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
 COUNTER_TEST = re.compile(r"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)")
@@ -297,6 +298,22 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                          if (match := re.match(r"define\s+loopcounter\s+(\w+)\b", code, re.I))}
     topspin = any(record.get("topspin_acquisition") for record in records)
     parameters = {**structure["parameters"], **structure.get("loop_values", {})}
+    frequency_names = set(structure.get("frequency_program_lists", ())) | set(structure.get("frequency_lists_hz", ()))
+    frequency_commands = {}
+    phase_commands = {}
+    absolute_phases = {}
+    for index, code in enumerate(codes):
+        if '"' in code:
+            continue
+        changes = [match for match in DIRECT_FREQUENCY.findall(code) if match[0].strip().casefold() not in frequency_names]
+        if changes:
+            frequency_commands[index] = changes
+        if phases := DIRECT_PHASE.findall(code):
+            absolute_phases[index] = phases
+        if topspin and not records[index].get("topspin_mc_phase_change"):
+            if commands := PHASE_ARITHMETIC.findall(code):
+                phase_commands[index] = commands
+    phase_increments = phase_program_increments(codes) if phase_commands else {}
     loops = collect_ppg_loops(records, structure, aliases)
     topspin_loops = {record["topspin_scan_end"]: index for index, record in enumerate(records) if "topspin_scan_end" in record}
     mc_loops = {record["topspin_mc_end"]: index for index, record in enumerate(records) if "topspin_mc_end" in record}
@@ -375,7 +392,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                      for index, jump in jumps.items() if start <= index < end):
                 zero_skip.add(end)
 
-    if not branches and not jumps and not timed and not topspin and not any(
+    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases) and not any(
             record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
@@ -399,7 +416,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     timed_lists = structure.get("timed_relation_lists", {})
     list_entries = {**counter_lists, **timed_lists}
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
-                   *(jump.condition for jump in jumps.values() if jump.condition is not None)]
+                   *(jump.condition for jump in jumps.values() if jump.condition is not None),
+                   *(expression for changes in frequency_commands.values() for expression, _, _ in changes),
+                   *(expression for phases in absolute_phases.values() for expression in phases),
+                   *(argument for commands in phase_commands.values() for _, _, _, _, argument in commands if argument)]
     index_assignments = {index: match.groups() for index, code in enumerate(codes)
                          if (match := COUNTER_INDEX_ASSIGNMENT.fullmatch(code))}
     referenced_lists = {name.casefold() for name in counter_references(
@@ -744,6 +764,22 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                         for phase, offset in mc_phase_changes.items()}}
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
+            if commands := frequency_commands.get(index):
+                changes = []
+                for expression, options, channel in commands:
+                    flags = set(options.casefold().split())
+                    frequency = numeric_value(expression, parameters, aliases, values)
+                    if frequency is None or flags - {"sfo", "bf", "hz", "ppm", "receive"}:
+                        continue
+                    offset = frequency_offset_hz(frequency, channel, parameters,
+                                                 "bf" if "bf" in flags else "sfo", "ppm" if "ppm" in flags else "hz")
+                    if offset is not None:
+                        changes.append(("Rx" if "receive" in flags else "Tx", f"f{channel}", expression, offset, offset))
+                state["runtime_frequency_offsets"] = changes
+            if phases := absolute_phases.get(index):
+                state["runtime_direct_phases"] = {
+                    direct_phase_key(expression): float(phase % 360) for expression in phases
+                    if (phase := numeric_value(expression, parameters, aliases, values)) is not None}
             if actions := record.get("topspin_file_actions"):
                 try:
                     writes = output_files.apply(actions, lambda token: value(token, record))
@@ -777,6 +813,19 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if phase_change := record.get("topspin_mc_phase_change"):
             phase, step = phase_change
             mc_phase_changes[phase] = 0 if step is None else (mc_phase_changes.get(phase, 0) + step) % 360
+            iteration = None
+        if commands := phase_commands.get(index):
+            for operation, register, multiplier, delta_sign, expression in commands:
+                phase = f"ph{register}"
+                operation = operation.casefold()
+                if operation == "r" or delta_sign:
+                    degrees = numeric_value(expression, parameters, aliases, values) if delta_sign else 0
+                    if degrees is not None:
+                        phase_offsets = {name: offset for name, offset in phase_offsets.items() if name != phase}
+                        mc_phase_changes[phase] = float((degrees if delta_sign != "-" else -degrees) % 360)
+                else:
+                    step = phase_increments.get(phase, 90) * int(multiplier or 1)
+                    mc_phase_changes[phase] = (mc_phase_changes.get(phase, 0) + (step if operation == "i" else -step)) % 360
             iteration = None
         for name, operation in register_updates.get(index, ()):
             if operation == "r":

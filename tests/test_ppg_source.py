@@ -1098,6 +1098,29 @@ def test_ppg_topspin_relations_read_and_set_timed_list_entries(tmp_path, expand)
         [900, 400, 400, 400, 100, 400] if expand else [400, 400])
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_direct_frequency_and_runtime_phase_commands(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('"cnst1=0"\nze\nrepeat, 10u\n"cnst1=cnst1+10"\n20u fq=cnst1(bf ppm):f2\n'
+            'p1:f1 ph=cnst1+5\n1u ip1+cnst1\np1 ph1\n1u ip1*2\np1 ph1\n1u rp1\np1 ph1\n'
+            '1u fq=0:f2\ngosc\nlo to repeat times 2\nexit\nph1=(8) 2\n')
+    raw = {"NS": "1", "BF2": "100", "SFO2": "100.001", "P": "(1..1)\n20", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = viewer.build_full_ppg_schematic_events()
+    offsets = [offset[3] for event in events for offset in event.get("frequency_offsets", ())]
+    assert offsets == pytest.approx([0, 0, 1000, 0] if expand else [1000, 0], abs=1e-8)
+    phases = [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"]
+    assert phases == ([15, 100, 190, 90, 25, 110, 200, 90] if expand else [25, 110, 200, 90])
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

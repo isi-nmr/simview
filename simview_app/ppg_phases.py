@@ -3,7 +3,8 @@
 import math
 import re
 
-from .ppg_acquisition import ADC_SETUP_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM
+from .ppg_acquisition import ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM
+from .ppg_timed_lists import SCALAR_EXPRESSION
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
 PHASE_CONTINUATION = re.compile(r"[\s\d.+\-eE{}*^]+")
@@ -134,6 +135,28 @@ def phase_pointer_changes(code, legacy_registers):
 
 PHASE_EXPRESSION = re.compile(TOPSPIN_PHASE_EXPRESSION, re.I)
 PHASE_OFFSET = re.compile(rf"([+-])\s*({TOPSPIN_PHASE_TERM})", re.I)
+DIRECT_PHASE = re.compile(rf"\b{TOPSPIN_DIRECT_PHASE}", re.I)
+PHASE_ARITHMETIC = re.compile(rf"(?<!\S)([idr])p(\d+)(?:\s*\*\s*(\d+)|\s*([+-])\s*({SCALAR_EXPRESSION}))?(?=\s|$)", re.I)
+
+
+def phase_program_increments(codes):
+    increments = {}
+    for code in codes:
+        if not (definition := PHASE_PROGRAM.fullmatch(code)):
+            continue
+        if base := re.match(r"\(\s*(\d+)\s*\)", definition[2]):
+            divisor = int(base[1])
+            if divisor > 0:
+                increments[definition[1].casefold()] = 360 / divisor
+        elif floating := re.match(rf"\(\s*float\s*,\s*({NUMBER})\s*\)", definition[2], re.I):
+            step = float(floating[1])
+            if math.isfinite(step):
+                increments[definition[1].casefold()] = step
+    return increments
+
+
+def direct_phase_key(expression):
+    return re.sub(r"\s+", "", expression).casefold()
 
 
 def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
@@ -143,7 +166,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
         if len(values):
             phases.setdefault(name, {})[channel] = values
     cursors = dict.fromkeys(phases, 0)
-    if not cursors:
+    if not cursors and not any(record.get("runtime_direct_phases") for record in records):
         return
     saved_cursors = cursors.copy()
     legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
@@ -201,7 +224,13 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             packed_end = event["end_record_index"]
         if resolve_pulses and event and event["kind"] == "rf":
             for pulse in event.get("rf_pulses", (event,)):
-                if entry := programmed_entry(pulse.get("rf_phase"), pulse["rf_channel"], offsets):
+                symbol = pulse.get("rf_phase")
+                if symbol and (direct := DIRECT_PHASE.fullmatch(symbol)):
+                    phase = record.get("runtime_direct_phases", {}).get(direct_phase_key(direct[1]))
+                    entry = (phase, 1, 1) if phase is not None else None
+                else:
+                    entry = programmed_entry(symbol, pulse["rf_channel"], offsets)
+                if entry is not None:
                     pulse["programmed_phase_entry"] = entry
         if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0, offsets)):
             event["adc_setup_phase"] = (symbol, entry[0])
@@ -255,8 +284,11 @@ class ProgramPhaseView:
         name = event["rf_phase"]
         canonical = structure.get("rf_phase_aliases", {}).get(name, name)
         structure["rf_phase_lists"] = {(canonical, 0): [degrees]}
-        self.phase_entry_description = ("combined phase-cycle entries" if PHASE_OFFSET.search(name)
-                                        else f"phase-cycle entry {position} of {size}")
+        if DIRECT_PHASE.fullmatch(name):
+            self.phase_entry_description = "programmed phase"
+        else:
+            self.phase_entry_description = ("combined phase-cycle entries" if PHASE_OFFSET.search(name)
+                                            else f"phase-cycle entry {position} of {size}")
         try:
             return super().render_ppg_rf_pulse(plot, event, left, right, caption, recorded, placeholder_pen, **lanes)
         finally:
