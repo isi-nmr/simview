@@ -1,12 +1,19 @@
 import pytest
 
 from simview_app.interaction import InteractionMixin
-from simview_app.ppg_execution import ProgramExecutionView, execute_records
+from simview_app.ppg_execution import ProgramExecutionView, execute_records, independent_channel_blocks
 from simview_app.ppg_gradients import ProgramGradientView
 from simview_app.ppg_loops import numeric_value
 from simview_app.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
+
+
+def test_ppg_truncated_parallel_block_keeps_the_visible_branches_without_a_join():
+    codes = ["exec_on_chan:f1", "10u", "exec_wait", "exec_on_other", "20u"]
+    tracks, joins = independent_channel_blocks(codes)
+    assert tracks == {1: (0, 0), 4: (0, 3)}
+    assert not joins
 
 
 @pytest.mark.parametrize(("enabled", "expected"), [("1", 1), ("On", 1), ("0", 0), ("Off", 0)])

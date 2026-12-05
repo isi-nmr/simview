@@ -29,7 +29,7 @@ from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
     rf_control_delay, rf_control_intervals,
 )
-from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
+from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
 from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, nco_reset_labels, realtime_output_labels, trigger_label
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
@@ -819,6 +819,7 @@ class InteractionMixin:
         # commands with one readout event. Hardware groff uses no table point.
         point_targets = structure.get("ramped_gradient_targets", ())
         codes = [record["text"].partition(";")[0].strip() for record in active_records]
+        channel_tracks, channel_joins = independent_channel_blocks(codes)
         shim_commands = [SHIM_RAMP.search(code) for code in codes]
         polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.IGNORECASE) for code in codes)
         point_records = [
@@ -857,6 +858,10 @@ class InteractionMixin:
         for record_index, (record, shape_positions) in enumerate(zip(active_records, rf_positions, strict=True)):
             list_indices = record.get("loop_list_indices")
             if record_index <= epi_readout_end:
+                continue
+            if record_index in channel_joins:
+                events.append({**record, "kind": "flow", "duration": 0.0, "record_index": record_index,
+                               "channel_join": True})
                 continue
             if record_index in epi_readouts:
                 end_index, readout = epi_readouts[record_index]
@@ -1192,6 +1197,10 @@ class InteractionMixin:
                          aliases=structure.get("rf_phase_aliases", {}),
                          parameters=structure.get("parameters", {}),
                          resolve_pulses=structure.get("execute_counted_loops", False))
+        if channel_tracks:
+            for event in events:
+                if track := channel_tracks.get(event["record_index"]):
+                    event["channel_track"] = track
         attach_receiver_gates(events, structure)
         return self.annotate_ppg_gradient_variants(
             events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
@@ -1883,7 +1892,24 @@ class InteractionMixin:
         parallel_controls = {event["gcon_control"] for event in events if "gcon_control" in event}
         parallel_clock: dict[int, float] = {}
         parallel_adc = {}
+        channel_group = None
+        channel_ends: dict[int, float] = {}
+        channel_group_end = 0.0
+
+        def finish_channel_group():
+            elapsed = channel_group_end - physical_edges[-1]
+            if elapsed > 0:
+                physical_edges.append(channel_group_end)
+                display_edges.append(display_edges[-1] + elapsed / _PPG_SECONDS_PER_UNIT)
+
         for event in events:
+            group, track = event.get("channel_track", (None, None))
+            if group != channel_group:
+                if channel_group is not None:
+                    finish_channel_group()
+                channel_group = group
+                channel_ends.clear()
+                channel_group_end = physical_edges[-1]
             kind = event["kind"]
             token = event.get("duration_token")
             duration = event.get("duration")
@@ -1895,9 +1921,9 @@ class InteractionMixin:
                     delay_lengths.setdefault(token.casefold(), duration)
             if isinstance(duration, (int, float)) and duration > 0:
                 linear_width = duration / _PPG_SECONDS_PER_UNIT
-                if idle_delay and delay_scale == "uniform":
+                if idle_delay and group is None and delay_scale == "uniform":
                     event_width = 8.0
-                elif idle_delay and delay_scale == "compressed":
+                elif idle_delay and group is None and delay_scale == "compressed":
                     event_width = max(0.08, 8.0 * linear_width / (8.0 + linear_width))
                 else:
                     event_width = linear_width
@@ -1908,8 +1934,8 @@ class InteractionMixin:
             elapsed = duration if duration and duration > 0 else event_width * _PPG_SECONDS_PER_UNIT
             control = event.get("gcon_control")
             if receiver_delay := event.get("topspin_adc_delay"):
-                group, token = receiver_delay
-                anchor, offsets = parallel_adc.get(group, (physical_edges[-1], {}))
+                adc_group, token = receiver_delay
+                anchor, offsets = parallel_adc.get(adc_group, (physical_edges[-1], {}))
                 offset = offsets.get(token)
                 start = end = anchor + (offset or 0.0)
                 if offset is None:
@@ -1919,6 +1945,11 @@ class InteractionMixin:
             elif control in parallel_clock:
                 start = parallel_clock[control]
                 parallel_clock[control] = end = start + elapsed
+            elif track is not None:
+                start = channel_ends.get(track, physical_edges[-1])
+                channel_ends[track] = end = start + elapsed
+                if is_control:
+                    parallel_clock[event["record_index"]] = start
             else:
                 start = physical_edges[-1]
                 end = start + elapsed
@@ -1927,16 +1958,21 @@ class InteractionMixin:
                 if is_control:
                     parallel_clock[event["record_index"]] = start
             if adc_setup := event.get("topspin_adc_setup"):
-                group, offsets = adc_setup
-                parallel_adc[group] = start, offsets
+                adc_group, offsets = adc_setup
+                parallel_adc[adc_group] = start, offsets
+            if track is not None:
+                channel_group_end = max(channel_group_end, end)
             scheduled.append((event, start, end))
+        if channel_group is not None:
+            finish_channel_group()
         dwell_windows = topspin_dwell_windows(scheduled, structure.get("parameters", {}))
         reference_updates = any(event.get("adc_reference_updates") for event, _, _ in scheduled)
         if reference_updates:
             scheduled = topspin_receiver_phase_segments(scheduled, dwell_windows)
         else:
             scheduled.extend(dwell_windows)
-        if parallel_clock or parallel_adc or dwell_windows or reference_updates:
+        if parallel_clock or parallel_adc or dwell_windows or reference_updates or any(
+                event.get("channel_track") for event, _, _ in scheduled):
             scheduled.sort(key=lambda row: row[1])
         # A nonblocking ADC gate can remain active after the final instruction.
         adc_end = max((start + gate for event, start, _ in scheduled
@@ -1964,6 +2000,7 @@ class InteractionMixin:
             or ("parallel_gradient" in event and event["parallel_gradient"]["duration"] is None)
             or ("gradient_shape_token" in event and event["gradient_shape_duration"] is None)
             or event.get("adc_setup_time_unavailable")
+            or event.get("channel_track") or event.get("channel_join")
             or (event.get("shim_ramp_token") and event["shim_ramp_duration"] is None)
             or "trigger" in event
             for event in events
@@ -2159,6 +2196,10 @@ class InteractionMixin:
             if job := event.get("receiver_switch"):
                 event_times.add(physical_start)
                 annotate_timing("Receiver job", job, "Load receiver settings for the next acquisition.",
+                                _PPG_FREQUENCY_COLOR, left, right, event)
+            if event.get("channel_join"):
+                event_times.add(physical_start)
+                annotate_timing("Channel synchronization", "Resume", "All branches reach the barrier. Firmware latency is unavailable.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
             for channel, symbol, degrees in event.get("receiver_phase_setups", ()):
                 event_times.add(physical_start)

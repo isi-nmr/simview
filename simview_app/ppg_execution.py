@@ -32,8 +32,47 @@ COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": oper
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 MAX_INSTRUCTIONS = 4000
 MODULE_MARKER = re.compile(r";\s*exec_(begin|end)\s+([A-Za-z_]\w*)", re.I)
+CHANNEL_SELECTOR = re.compile(r"exec_on_chan((?:\s*:\s*(?:f[1-8]|g1|t1))+)", re.I)
 POINTER_ONLY = re.compile(r"(?:\w+\s*,\s*)?(?:0u\s*)?(?:\w+\.(?:inc|dec|res|store|restore)\s*)*", re.I)
 LABEL = re.compile(r"(\w+)\s*,")
+
+
+def independent_channel_blocks(codes):
+    """Group active hardware channel branches that share an exec_wait barrier."""
+    tracks = {}
+    joins = set()
+    branches = []
+    claimed = set()
+    opening = None
+
+    def finish_group(*, joined=True):
+        if branches:
+            group = branches[0][0]
+            for start, wait in branches:
+                tracks.update((index, (group, start)) for index in range(start + 1, wait))
+            if joined:
+                joins.add(branches[-1][1])
+            branches.clear()
+        claimed.clear()
+
+    for index, code in enumerate(codes):
+        command = code.casefold()
+        selector = CHANNEL_SELECTOR.fullmatch(command) if command.startswith("exec_on_chan") else None
+        if selector or command == "exec_on_other":
+            channels = set(re.findall(r"\w+", selector[1])) if selector else {"other"}
+            if opening is not None or "other" in claimed or claimed.intersection(channels):
+                finish_group()
+            claimed.update(channels)
+            opening = index
+        elif command == "exec_wait" and opening is not None:
+            branches.append((opening, index))
+            opening = None
+        elif command and opening is None:
+            finish_group()
+    if opening is not None:
+        branches.append((opening, len(codes)))
+    finish_group(joined=opening is None)
+    return tracks, joins
 
 
 @dataclass(frozen=True)

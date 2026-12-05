@@ -1962,6 +1962,65 @@ def test_full_ppg_annotates_numbered_nco_resets_with_channel_and_source(qapp):
         plot.close()
 
 
+@pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("scale", ["proportional", "uniform"])
+def test_full_ppg_independent_channels_wait_for_the_longest_branch(qapp, monkeypatch, expand, scale):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_loop_iterations = {}
+    gui.ppg_expanded_loops = {}
+    text = ("10u\nexec_on_chan:t1:f1\nrepeat, (p1 ph1):f1\n5u\nlo to repeat times 2\nexec_wait\n"
+            "exec_on_chan:f2\n(p2 ph2):f2\nexec_wait\n"
+            "exec_on_other\n20u\nexec_wait\n15u\nexit\nph1=0\nph2=1\n")
+    raw = {"P": "(1..2)\n6 14"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("parallel")), raw, "parallel", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    starts = {1: [], 2: []}
+    render_rf = GUIapp.render_ppg_rf_pulse
+
+    def record_rf(view, plot, event, left, right, *args, **kwargs):
+        starts[event["rf_channel"]].append(plot.cursor_time_from_x(left) * 1e6)
+        return render_rf(view, plot, event, left, right, *args, **kwargs)
+
+    monkeypatch.setattr(GUIapp, "render_ppg_rf_pulse", record_rf)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale=scale)
+        assert starts[1] == pytest.approx([10, 21] if expand else [10])
+        assert starts[2] == pytest.approx([10])
+        marker, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Channel synchronization")]
+        assert plot.cursor_time_from_x(marker.getData()[0][0]) == pytest.approx((32 if expand else 30) * 1e-6)
+        assert plot.cursor_time_from_x(1e6) == pytest.approx((47 if expand else 45) * 1e-6)
+        assert plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
+def test_full_ppg_independent_channels_restart_together_inside_an_outer_loop(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    text = ("repeat, 3u\nexec_on_chan:t1:f1\n(4u adc1 ph1 syrec1)\n12u\nexec_wait\n"
+            "exec_on_chan:f2\n(p2 ph1):f2\nexec_wait\n7u\nlo to repeat times 2\nexit\nph1=0\n")
+    raw = {"P": "(2..2)\n20", "TD": "2", "DW": "5"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("parallel")), raw, "parallel", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        gates = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert np.asarray([plot.cursor_time_from_x(curve.cursor_samples[1]) * 1e6 for curve in gates]) == pytest.approx(
+            np.asarray([(7, 17), (37, 47)]))
+        joins = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Channel synchronization")]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) * 1e6 for curve in joins] == pytest.approx([23, 53])
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(60e-6)
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize("conditional", ["if trignl1 goto acquire", "if (trignl1) goto acquire"])
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional, expand):
