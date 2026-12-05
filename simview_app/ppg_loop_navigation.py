@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import re
 
 from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
-from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count
+from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count, timing_targets
 from .ppg_phases import phase_pointer_changes
 
 MAX_CONDITIONAL_STEPS = 250_000
@@ -113,7 +113,8 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         (jump := CONDITIONAL_JUMP.fullmatch(code.strip())) and labels.get(jump[2], -1) > index
         for index, code in enumerate(codes)
     )
-    if not starts and not forward_jump:
+    dynamic_timing = follow_jumps and bool(timing_targets(codes))
+    if not starts and not forward_jump and not dynamic_timing:
         return records, loops, (), False
 
     gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
@@ -149,16 +150,18 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     displayed_loops = {}
     locations = {}
 
-    def append_record(index, state, *, text=None):
+    def append_record(index, state, *, text=None, timing=None):
         positions = {name: state.get((name, "current"), 0) for name in names}
         result.append({**records[index], "original_record_index": index, "loop_list_indices": positions,
                        "gradient_list_indices": {name: positions[name.casefold()] for name in gradient_names},
                        "saved_phase_indices": {name: state.get((name, "saved"), 0) for name in phases}})
         if text is not None:
             result[-1]["text"] = text
+        if timing:
+            result[-1]["runtime_timing"] = timing
 
     dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
-    if follow_jumps and (dynamic_counts or forward_jump):
+    if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing):
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded,
                 changes, append_record, result, displayed_loops)
@@ -262,7 +265,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
         state.update({slot: state.get(source, 0) + offset
                       for slot, (source, offset) in repeat(update, count).items()})
 
-    def observe(index, counted_state, delay=None):
+    def observe(index, counted_state, delay, timing):
         if len(output) >= MAX_INSTRUCTIONS:
             return False
         visible = True
@@ -281,7 +284,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                 unfolded = key in expanded
                 if not unfolded or iteration + 1 == count:
                     position = len(output)
-                    append_record(index, state, text=records[loop["source_record_index"]]["text"])
+                    append_record(index, state, text=records[loop["source_record_index"]]["text"], timing=timing)
                     displayed_loops[position] = {
                         **loop, "source_record_index": position, "start_record_index": openings.pop(index),
                         "count": count, "iteration": iteration, "unfolded": unfolded,
@@ -289,9 +292,9 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                     if count > 1:
                         displayed_loops[position]["selection_key"] = key
                 elif delay:
-                    append_record(index, state, text=delay)
+                    append_record(index, state, text=delay, timing=timing)
             else:
-                append_record(index, state, text=delay)
+                append_record(index, state, text=delay, timing=timing)
         if changes[index]:
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})
         return True

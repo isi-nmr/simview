@@ -14,6 +14,10 @@ COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+)\s*([+*/-]?)=\s*(.+)"')
 COUNTER_INSTRUCTION = re.compile(r"\b([idr])u([0-9]|[12][0-9]|3[01])\b", re.I)
+TIMING_DECLARATION = re.compile(r"define\s+(?:delay|pulse)\s+(\w+)\b", re.I)
+TIMING_REGISTER = re.compile(r"[dp]\d+", re.I)
+TIMING_LITERAL = re.compile(r"(?<![\w.])((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(ns?|us?|ms?|s)\b", re.I)
+TIMING_UNITS = {"n": "1e-9", "u": "1e-6", "m": "1e-3", "s": "1"}
 IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
@@ -29,6 +33,12 @@ def counter_instructions(code):
     if '"' not in code:
         for operation, index in COUNTER_INSTRUCTION.findall(code):
             yield f"l{index}", operation.casefold()
+
+
+def timing_targets(codes):
+    declared = {match[1].casefold() for code in codes if (match := TIMING_DECLARATION.match(code.strip()))}
+    return {match[1] for code in codes if (match := ASSIGNMENT.fullmatch(code.strip()))
+            and (match[1].casefold() in declared or TIMING_REGISTER.fullmatch(match[1]))}
 
 
 def counter_references(expressions, aliases):
@@ -49,6 +59,7 @@ def counter_references(expressions, aliases):
 def numeric_expression(expression):
     if "~" in expression:
         raise ValueError("Unsupported bitwise operator")
+    expression = TIMING_LITERAL.sub(lambda match: f"({match[1]}*{TIMING_UNITS[match[2][0].casefold()]})", expression)
     # Python's unary ~ has the precedence of the PPG logical ! operator.
     expression = re.sub(r"!(?!=)", "~", expression)
     expression = re.sub(r"([<>])\s+=", r"\1=", expression)

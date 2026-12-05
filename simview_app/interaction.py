@@ -752,7 +752,8 @@ class InteractionMixin:
             record = active_records[loop["source_record_index"]]
             text = str(record["text"])
             token = self.get_ppg_duration_token(text)
-            duration = (self.resolve_ppg_duration(token, delay_aliases, list_indices=record.get("loop_list_indices"))
+            duration = (self.resolve_ppg_duration(token, delay_aliases, list_indices=record.get("loop_list_indices"),
+                                                  runtime_timing=record.get("runtime_timing"))
                         if token else None)
             return {
                 **loop, "kind": "loop", "record_index": index, "expanded": expanded,
@@ -893,7 +894,8 @@ class InteractionMixin:
                         shape_name = shape.casefold() if shape else None
                         pulses.append({
                             **event, "duration_token": pulse_token,
-                            "duration": self.resolve_ppg_duration(pulse_token, delay_aliases, list_indices=list_indices),
+                            "duration": self.resolve_ppg_duration(pulse_token, delay_aliases, list_indices=list_indices,
+                                                                 runtime_timing=record.get("runtime_timing")),
                             "rf_shape": shape_name, "rf_channel": int(channel),
                             "rf_shape_index": shape_positions.get(shape_name, 0),
                             "rf_phase": phase.casefold() if phase else None,
@@ -921,7 +923,8 @@ class InteractionMixin:
                         )
             if duration_token:
                 event["duration_token"] = duration_token
-                resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases, list_indices=list_indices)
+                resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases, list_indices=list_indices,
+                                                              runtime_timing=record.get("runtime_timing"))
                 if resolved_duration is not None:
                     event["duration"] = resolved_duration
                 if re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
@@ -950,7 +953,7 @@ class InteractionMixin:
                     if ramp_token:
                         event["gradient_ramp_token"] = ramp_token
                         event["gradient_ramp_duration"] = self.resolve_ppg_duration(
-                            ramp_token, delay_aliases, list_indices=list_indices,
+                            ramp_token, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"),
                         )
                 if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", text, re.IGNORECASE):
                     event["duration"] = 0.0
@@ -1049,7 +1052,8 @@ class InteractionMixin:
         if not starts.size or not ends.size:
             return end_index, None
         delay_token = self.get_ppg_duration_token(str(record["text"]))
-        end_delay = self.resolve_ppg_duration(delay_token, delay_aliases) if delay_token else None
+        end_delay = (self.resolve_ppg_duration(delay_token, delay_aliases, runtime_timing=record.get("runtime_timing"))
+                     if delay_token else None)
         windows = [
             (float(window["start"]), float(window["end"]))
             for window in self.get_acquisition_window_details()
@@ -2599,6 +2603,7 @@ class InteractionMixin:
 
     def resolve_ppg_duration(
         self, token: str, aliases: dict[str, str] | None = None, *, list_indices: dict | None = None,
+        runtime_timing: dict | None = None,
     ) -> float | None:
         """Resolve a PPG delay token to seconds using the output D array."""
         structure = getattr(self, "pulseProgramStructure", {})
@@ -2606,6 +2611,7 @@ class InteractionMixin:
         compiled_delays = structure.get("compiled_delays", {})
         delay_lists = structure.get("compiled_delay_lists", {})
         list_indices = list_indices or {}
+        runtime_timing = runtime_timing or {}
         aliases = {name.casefold(): value for name, value in (aliases or {}).items()}
         resolving = set()
 
@@ -2624,6 +2630,11 @@ class InteractionMixin:
             if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)): return float(node.value)
             if isinstance(node, ast.Name):
                 name = node.id.casefold()
+                if name in runtime_timing:
+                    value = runtime_timing[name]
+                    if value is None:
+                        raise ValueError
+                    return value
                 if name in compiled_delays:
                     return float(compiled_delays[name])
                 if name in delay_lists and delay_lists[name]:

@@ -7,7 +7,7 @@ import re
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
-    counter_references, integer_value, numeric_value,
+    counter_references, integer_value, numeric_value, timing_targets,
 )
 from .ppg_phases import phase_pointer_changes
 
@@ -218,8 +218,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
               or re.match(r"loop\b", code, re.I) and index not in structured):
             raise ValueError(f"Unsupported jump at {records[index]['source']}:{records[index]['line']}")
 
-    if not branches and not jumps:
+    timed = timing_targets(codes)
+    if not branches and not jumps and not timed:
         return records, False
+    parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
+    timing = {name.casefold(): parameters.get(name) for name in timed}
     register_updates = {index: updates for index, code in enumerate(codes)
                         if (updates := tuple(counter_instructions(code)))}
     assignments = {}
@@ -235,6 +238,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
                    *(jump.condition for jump in jumps.values() if jump.condition is not None)]
     tracked = counter_references(expressions, aliases)
+    tracked.update(timed)
     tracked.update(name for name, _ in assignments.values() if re.fullmatch(r"l\d+", name, re.I))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
@@ -292,6 +296,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         return {key: (left, totals[key]) for key, left in remaining.items() if key != end}
 
     can_skip = observe is not None and skip_limit is not None and repeat_pointers is not None and not counter_lists
+
+    def timed_record(record):
+        return {**record, "runtime_timing": timing} if timing else record
+
     iteration = None
     index = 0
     for _ in range(instruction_limit):
@@ -321,7 +329,16 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             continue
         if index in assignments:
             name, expression = assignments[index]
-            runtime[name] = value(expression, record)
+            if name in timed:
+                seconds = numeric_value(expression, parameters, aliases, runtime)
+                try:
+                    runtime[name] = float(seconds) if seconds is not None else None
+                except OverflowError:
+                    runtime[name] = None
+                timing = {**timing, name.casefold(): runtime[name]}
+                iteration = None
+            else:
+                runtime[name] = value(expression, record)
             if iteration:
                 step = re.fullmatch(rf"{name}\s*([+-])\s*(\d+)", expression)
                 if step:
@@ -372,12 +389,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 remaining[index] = count - 1
                 pending_totals.pop(index, None)
             if observe:
-                if not observe(index, counted_state, delay):
+                if not observe(index, counted_state, delay, timing):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)
             elif delay:
-                expanded.append({**record, "text": delay})
+                expanded.append(timed_record({**record, "text": delay}))
             if can_skip and (iteration is None or iteration.end == index):
                 limit = min(remaining[index], skip_limit(index, *counted_state(index)))
                 if iteration:
@@ -400,12 +417,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             del remaining[index], totals[index]
         else:
             if observe:
-                if not observe(index, counted_state):
+                if not observe(index, counted_state, None, timing):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)
             else:
-                expanded.append(record)
+                expanded.append(timed_record(record))
             if codes[index].casefold() == "exit":
                 return expanded, False
         for name, operation in register_updates.get(index, ()):

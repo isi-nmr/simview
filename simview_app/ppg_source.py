@@ -172,6 +172,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
         parameters["de"] = pre_scan_delay_us * 1e-6
     delays, delay_lists, frequencies = {}, {}, {}
+    initial_timing = {}
     counter_lists = {}
 
     def bind_counter_list(name, values):
@@ -231,6 +232,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if kind in ("delay", "pulse") and isinstance(value, (int, float)):
             seconds = value * (1e-6 if kind == "pulse" else 1)
             delays[name.casefold()] = seconds
+            initial_timing[name] = seconds
             parameters[name] = seconds
         elif "delay" in kind and isinstance(value, list) and value:
             delay_lists[name.casefold()] = value
@@ -255,6 +257,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             break
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
+                     initial_timing=initial_timing,
                      compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(min(entries) != max(entries) for entries in counter_lists.values()),

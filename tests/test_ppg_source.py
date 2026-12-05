@@ -313,6 +313,50 @@ def test_ppg_runtime_condition_accepts_fractional_delay_parameters(tmp_path):
     assert [event["text"] for event in events if event.get("duration")] == ["10u"]
 
 
+def test_ppg_runtime_delay_and_rf_duration_follow_selected_iteration(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        'define delay prepared = {$Recovery}\n"prepared = prepared * 2"\n'
+        '"l5 = 0"\nrepeat, 1u\n"l5 += 1"\n'
+        'if "l5 % 2 == 0" {\n"d5 = prepared + 1m"\n"p5 = 20u"\n'
+        '} else {\n"d5 = prepared + 2ms"\n"p5 = 30u"\n}\n'
+        'd5\n(p5 ph0):f1\nlo to repeat times 3\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"Recovery": "0.001"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+
+    def durations(events):
+        return [round(event["duration"] * 1e6) for event in events if event.get("duration")]
+
+    events = viewer.build_full_ppg_schematic_events()
+    key = next(event["selection_key"] for event in events if event["kind"] == "loop")
+    assert durations(events) == [1, 4000, 30]
+    viewer.ppg_loop_iterations = {key: 1}
+    assert durations(viewer.build_full_ppg_schematic_events()) == [1, 3000, 20]
+    viewer.expand_ppg_loops = True
+    assert durations(viewer.build_full_ppg_schematic_events()) == [1, 4000, 30, 1, 3000, 20, 1, 4000, 30]
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_ppg_runtime_delay_assignment_without_branches(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = 'd1\n"d1 += 1u"\nd1\nexit\n'
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"D": "(2)\n0 0.000002"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2, 3]
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
