@@ -1481,7 +1481,8 @@ def test_ppg_multiline_inline_gradient_vectors(tmp_path):
     assert actual == [[10, 20, 30], [0, 0, 50], [50, 20, .32]]
 
 
-def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp_path):
+@pytest.mark.parametrize("library_name", ["gp", "gp.dexam", "gp.dimag", "gp.dsolids"])
+def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp_path, library_name):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
 
@@ -1489,7 +1490,7 @@ def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp
         "##$GPX= (2..2)\n0\n##$GPY= (2..2)\n0\n##$GPZ= (2..2)\n7\n##$GPNAM= (2..2)\n<tiny>\n"
         "##$CNST= (23..23)\n2.5\n##$L= (2..2)\n4\n"
     )
-    library = tmp_path / "lists" / "gp"
+    library = tmp_path / "lists" / library_name
     library.mkdir(parents=True)
     (library / "tiny").write_text("##NPOINTS=3\n##XYDATA= (X++(Y..Y))\n0\n1\n0\n##END=\n")
     (tmp_path / "pulseprogram").write_text(
@@ -1514,6 +1515,34 @@ def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp
     assert levels(viewer.build_full_ppg_schematic_events()) == [
         ("grad_shape", 15), ("grad_ramp", 17.5), ("grad_shape", 17.5),
     ]
+
+
+def test_ppg_topspin_reads_saved_rf_shapes_from_experiment_and_imported_libraries(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    experiment = tmp_path / "experiment"
+    local_shapes = experiment / "lists/wave.tomo"
+    local_shapes.mkdir(parents=True)
+    (experiment / "acqus").write_text("##$P= (1..1)\n20\n##$SPNAM= (2..2)\n<local>\n##$SPNAM4= <shared>\n")
+    (experiment / "pulseprogram").write_text("(p1:sp2 ph1):f1\n(p1:sp4 ph1):f1\nexit\nph1=0\n")
+    (local_shapes / "local").write_text("##XYPOINTS=(XY..XY)\n50, 90\n100, 180\n##END=\n")
+    imported = tmp_path / "imported"
+    programs = imported / "pp"
+    programs.mkdir(parents=True)
+    (imported / "wave.hwt").mkdir()
+    (imported / "wave.hwt/shared").write_text("##XYPOINTS=(XY..XY)\n20, 45\n100, 90\n##END=\n")
+    (imported / "wave.hwt/local").write_text("##XYPOINTS=(XY..XY)\n20, 45\n100, 90\n##END=\n")
+    viewer = Preview()
+    structure = viewer.pulseProgramStructure = read_pulse_program_structure(
+        str(experiment), None, topspin_include_directories=(programs,))
+    pulses = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
+    assert [pulse["rf_shape"] for pulse in pulses] == ["sp2", "sp4"]
+    shapes = [compiled_rf_shape(pulse, structure) for pulse in pulses]
+    assert all(shapes)
+    assert [shape["amplitude"].tolist() for _, shape in shapes] == [[.5, 1.], [.2, 1.]]
+    assert [shape["phase"].tolist() for _, shape in shapes] == [[90., 180.], [45., 90.]]
+    assert [pulse["duration"] for pulse in pulses] == pytest.approx([20e-6, 20e-6])
 
 
 @pytest.mark.parametrize("order", ["312", "321"])

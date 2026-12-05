@@ -488,6 +488,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             field = f"FQ{index}LIST"
             if field in raw and (table := frequency_values(timed_list_tokens("frequency", f"${field}", raw, timed_list_roots))):
                 cpd_frequencies[f"fq{index}"] = table
+    saved_shape_names = cpd_shape_names(raw) if topspin or cpd_sources else {}
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
                      initial_timing=initial_timing,
@@ -507,7 +508,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      receiver_job_table_present="ACQ_jobs" in raw or "ACQ_jobs_size" in raw,
                      cpd_program_names=cpd_names,
                      cpd_program_sources=cpd_sources, cpd_frequency_lists=cpd_frequencies,
-                     cpd_shape_names=cpd_shape_names(raw) if cpd_sources else {},
+                     cpd_shape_names=saved_shape_names if cpd_sources else {},
+                     topspin_rf_shape_names=saved_shape_names if topspin else {},
                      rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
                                (gradient_ramp_us, 1e-6, "scanner RAMPTM")):
@@ -545,8 +547,9 @@ def add_program_waveforms(structure, tables, waveforms, *, regenerated=(), shape
     import numpy as np
 
     cpd_names = structure.get("cpd_shape_names", {})
+    topspin_names = structure.get("topspin_rf_shape_names", {})
     waveforms = dict(waveforms)
-    for name in set(cpd_names.values()).difference(waveforms):
+    for name in (set(cpd_names.values()) | set(topspin_names.values())).difference(waveforms):
         if (points := read_program_waveform(name, {}, shape_libraries)) is not None:
             waveforms[name] = points
     samples = {}
@@ -571,6 +574,9 @@ def add_program_waveforms(structure, tables, waveforms, *, regenerated=(), shape
         (f"sp{index}", 0): [shape] for index, row in enumerate(tables.get("ACQ_RfShapes", ()))
         if (shape := envelope(row, 1)) is not None
     }
+    for selector, name in topspin_names.items():
+        if (selector, 0) not in structure["rf_shapes"] and (shape := envelope({"waveform": name}, 1)) is not None:
+            structure["rf_shapes"][selector, 0] = [shape]
     schedules = {}
     for record in structure["records"]:
         if match := SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip()):
@@ -614,6 +620,7 @@ def add_saved_program_waveforms(structure, raw, libraries, regenerated_waveforms
                 ]
     names = {row["waveform"] for table in tables.values() for row in table if row["waveform"]}
     names.update(structure.get("cpd_shape_names", {}).values())
+    names.update(structure.get("topspin_rf_shape_names", {}).values())
     for name in names:
         if (samples := read_program_waveform(name, raw, libraries)) is not None:
             waveforms[name] = samples

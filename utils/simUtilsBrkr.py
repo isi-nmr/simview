@@ -14,6 +14,9 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     LET = None
 
+GRADIENT_SHAPE_LIBRARIES = ("gp", "gp.dexam", "gp.dimag", "gp.dsolids")
+RF_SHAPE_LIBRARIES = ("wave", "wave.tomo", "wave.dexam", "wave.hwt", "wave.imag", "wave.isolids")
+
 
 def _get_bruker_pw_reference_watts() -> float:
     raw = os.getenv("SIMVIEW_BRUKER_PW_REF_W", "1.0").strip()
@@ -130,12 +133,11 @@ def read_pulse_program_structure(
                 if path.is_file():
                     raw.update(read_parameters(path))
         name = Path(pulse_program or parameter_text(raw.get("PULPROG", "")) or source.name).name
-        list_roots = tuple(dict.fromkeys((
-            *(folder / "lists" for folder in reversed(folders)),
-            *(root for directory in topspin_include_directories for root in (directory, directory.parent)),
-        )))
+        local_lists = tuple(folder / "lists" for folder in reversed(folders))
+        imported_lists = tuple(root for directory in topspin_include_directories for root in (directory, directory.parent))
+        list_roots = tuple(dict.fromkeys((*local_lists, *imported_lists)))
         list_directories = tuple(root / "vc" for root in list_roots)
-        gradient_directories = tuple(root / "gp" for root in list_roots)
+        gradient_directories = tuple(root / library for root in list_roots for library in GRADIENT_SHAPE_LIBRARIES)
         nus_schedule = ()
         if topspin is not None:
             if (topspin / "nuslist").is_file():
@@ -150,8 +152,11 @@ def read_pulse_program_structure(
             structure["execute_counted_loops"] = True
         if notes:
             structure["source_preprocessing_notes"] = notes
-        add_saved_program_waveforms(structure, raw, tuple(folder / "lists/wave" for folder in reversed(folders))
-                                   + rf_shape_libraries)
+        rf_libraries = tuple(dict.fromkeys((
+            *(root / library for root in local_lists for library in RF_SHAPE_LIBRARIES), *rf_shape_libraries,
+            *(root / library for root in imported_lists for library in RF_SHAPE_LIBRARIES),
+        )))
+        add_saved_program_waveforms(structure, raw, rf_libraries)
         return structure
     main_source = Path(pulse_program or "").name
     precomp_match = re.search(r"^pulse program:\s*(.+?)\s*$", text, re.MULTILINE)
