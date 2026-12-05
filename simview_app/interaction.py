@@ -1805,7 +1805,8 @@ class InteractionMixin:
                 key = control.program, control.channel
                 if key not in cpd_cycles:
                     cpd_cycles[key] = resolve_cpd_cycle(
-                        cpd_sources[control.program], structure["parameters"], control.channel)
+                        cpd_sources[control.program], structure["parameters"], control.channel,
+                        frequency_lists=structure.get("cpd_frequency_lists"))
                 if cycle := cpd_cycles[key]:
                     spans = list(cpd_pulse_spans(cycle, end - start, limit=min(pulse_budget, 128)))
                     pulse_budget -= len(spans)
@@ -2434,6 +2435,15 @@ class InteractionMixin:
             trace = plot.plot(x, np.column_stack((y - .18, y, y, y - .18, gap)).ravel(),
                               pen=pen, connect="finite")
             trace.setToolTip(caption)
+            settings = []
+            for name, attribute, unit in (("CPD power", "power_watts", " W"),
+                                          ("CPD carrier offset", "frequency_offset_hz", " Hz")):
+                values = np.asarray([getattr(pulse, attribute) for _, _, pulse in spans], dtype=float)
+                if np.any(np.isfinite(values)):
+                    settings.append((name, np.column_stack((values, gap)).ravel(), unit))
+            if settings:
+                (name, values, unit), *additional = settings
+                cursor_samples(trace, name, edges.ravel(), values, unit, channel="RF", additional=additional)
         if phase_lane is not None:
             phase = np.asarray([pulse.phase for _, _, pulse in spans])
             y = phase_lane + _RF_PHASE_HEIGHT * phase / 360

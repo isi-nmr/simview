@@ -1248,7 +1248,33 @@ def test_ppg_topspin_loads_and_resolves_cpd_pulses_for_the_selected_channel(tmp_
     resumed = list(cpd_pulse_spans(cycle, 20e-6, elapsed=45e-6))
     assert [(round(left * 1e6), round(right * 1e6)) for left, right, _ in resumed] == [(0, 17), (19, 20)]
     assert len(list(cpd_pulse_spans(cycle, 300.0, limit=7))) == 7
-    assert resolve_cpd_cycle("1 pcpd:0\npl=pl2\njump to 1\n", structure["parameters"], 2) is None
+    assert resolve_cpd_cycle("bilev \"l5=nsdone%4+1\"\n1 pcpd:0\njump to 1\n",
+                             structure["parameters"], 2) is None
+
+
+def test_ppg_topspin_cpd_power_and_frequency_settings_follow_source_lines(tmp_path):
+    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
+
+    for kind in ("cpd", "f1"):
+        (tmp_path / "lists" / kind).mkdir(parents=True)
+    (tmp_path / "lists/cpd/demo").write_text(
+        "0.5u fq=cnst21 pl=pl2\n1 pcpd:0\n2 pcpd:90 fq=fq1\n"
+        "lo to 2 times 2\npcpd:sp3:180 pl=sp3 fq=fq1\n"
+        "pcpd:270 pl=10[Watt] fq=-125\njump to 1\n")
+    (tmp_path / "lists/f1/offsets").write_text("O 100.001\n50\n100\n")
+    (tmp_path / "acqus").write_text(
+        "##$CPDPRG2= <demo>\n##$FQ1LIST= <offsets>\n##$SFO2= 100\n"
+        "##$PCPD2= 10\n##$CNST= (21..21)\n250\n"
+        "##$PLW= (2..2)\n4\n##$SPW= (3..3)\n9\n")
+    (tmp_path / "pulseprogram").write_text("0u cpds2:f2\n75u\n0u do:f2\nexit\n")
+    structure = read_pulse_program_structure(str(tmp_path), None)
+    cycle = resolve_cpd_cycle(structure["cpd_program_sources"]["demo"], structure["parameters"], 2,
+                              frequency_lists=structure["cpd_frequency_lists"])
+    pulses = [pulse for _, _, pulse in cpd_pulse_spans(cycle, 75e-6)]
+    assert [pulse.phase for pulse in pulses] == [0, 90, 90, 180, 270, 0, 90, 90]
+    assert [pulse.power_watts for pulse in pulses] == [4, 4, 4, 9, 10, 10, 10, 10]
+    assert [pulse.frequency_offset_hz for pulse in pulses] == pytest.approx(
+        [250, 1050, 1050, 1100, -125, -125, 1050, 1050])
 
 
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):

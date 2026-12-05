@@ -1,6 +1,6 @@
 """Continuous-wave and composite decoupling state for pulse-program previews."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import re
@@ -20,6 +20,8 @@ CPD_TIME = re.compile(
 CPD_LABEL = re.compile(r"^(?:(\d+)\s+|(\w+)\s*,\s*)")
 CPD_LOOP = re.compile(r"lo\s+to\s+(\w+)\s+times\s+(\w+)", re.I)
 CPD_JUMP = re.compile(r"(?:jump|go)\s+to\s+(\w+)", re.I)
+CPD_SETTING = re.compile(r"(?<!\S)(pl|fq)\s*=\s*(\S+)", re.I)
+CPD_POWER = re.compile(rf"({NUMBER})(?:\[w(?:att)?\])?", re.I)
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,8 @@ class CpdPulse:
     duration: float
     phase: float | None
     shape: str | None
+    power_watts: float | None = None
+    frequency_offset_hz: float | None = None
 
 
 @dataclass(frozen=True)
@@ -110,10 +114,47 @@ def cpd_timed_instruction(code, parameters, channel):
     return CpdPulse(duration, degrees % 360 if pulse else None, shape.casefold() if shape else None)
 
 
-def resolve_cpd_cycle(source, parameters, channel):
+def cpd_line_settings(code, parameters, channel, frequency_lists, list_positions):
+    settings = {}
+    first = len(code)
+    previous_end = None
+    for match in CPD_SETTING.finditer(code):
+        if previous_end is not None and code[previous_end:match.start()].strip():
+            return None
+        first = min(first, match.start())
+        previous_end = match.end()
+        key, value = match.groups()
+        if key == "pl":
+            if re.fullmatch(r"(?:pl|sp)\d+", value):
+                watts = parameters.get(f"{value[:2]}w{value[2:]}")
+            elif literal := CPD_POWER.fullmatch(value):
+                watts = float(literal[1])
+            else:
+                return None
+            settings["power_watts"] = watts if isinstance(watts, (int, float)) and 0 <= watts < math.inf else None
+        else:
+            if re.fullmatch(r"fq[1-8]", value):
+                index = list_positions.get(value, 0)
+                list_positions[value] = index + 1
+                table = frequency_lists.get(value)
+                offset = table.offset_hz(table.values[index], channel, parameters) if table and index < len(table.values) else None
+            elif re.fullmatch(r"cnst\d+", value):
+                offset = parameters.get(value)
+            elif re.fullmatch(NUMBER, value):
+                offset = float(value)
+            else:
+                return None
+            settings["frequency_offset_hz"] = offset if isinstance(offset, (int, float)) and math.isfinite(offset) else None
+    if previous_end is not None and code[previous_end:].strip():
+        return None
+    return code[:first].rstrip(), settings
+
+
+def resolve_cpd_cycle(source, parameters, channel, *, frequency_lists=None):
     """Resolve the timed instructions of a static CPD program."""
     labels = {}
     instructions = []
+    list_positions = {}
     for line in source.splitlines():
         code = line.partition(";")[0].strip().casefold()
         if not code:
@@ -122,23 +163,28 @@ def resolve_cpd_cycle(source, parameters, channel):
             labels[label[1] or label[2]] = len(instructions)
             code = code[label.end():].strip()
         if code:
-            instructions.append(code)
+            instruction = cpd_line_settings(code, parameters, channel, frequency_lists or {}, list_positions)
+            if instruction is None:
+                return None
+            instructions.append(instruction)
 
     pulses = []
     seen = {}
     remaining = {}
+    transmitter = {"power_watts": None, "frequency_offset_hz": None}
     index = 0
     for _ in range(10_000):
         if index == len(instructions):
             return CpdCycle(tuple(pulses), ()) if any(p.duration for p in pulses) else None
-        state = index, tuple(sorted(remaining.items()))
+        code, settings = instructions[index]
+        transmitter.update(settings)
+        state = index, tuple(sorted(remaining.items())), tuple(transmitter.values())
         if state in seen:
             first = seen[state]
             if not any(p.duration for p in pulses[first:]):
                 return None
             return CpdCycle(tuple(pulses[:first]), tuple(pulses[first:]))
         seen[state] = len(pulses)
-        code = instructions[index]
         if loop := CPD_LOOP.fullmatch(code):
             count = parameters.get(loop[2])
             if loop[2].isdecimal():
@@ -160,8 +206,8 @@ def resolve_cpd_cycle(source, parameters, channel):
             continue
         elif (pulse := cpd_timed_instruction(code, parameters, channel)) is not None:
             if pulse.duration:
-                pulses.append(pulse)
-        else:
+                pulses.append(replace(pulse, **transmitter) if pulse.phase is not None else pulse)
+        elif code:
             return None
         index += 1
     return None

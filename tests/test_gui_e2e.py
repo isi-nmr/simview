@@ -665,6 +665,8 @@ def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.
 
 
 def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp: QtWidgets.QApplication) -> None:
+    from simview_app.schematic_cursor import waveform_values_at
+
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []
     gui.rfPulseCalibrations = []
@@ -674,7 +676,9 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp: QtWidget
                     for line, text in enumerate(("0u cpds2:f2", "15u", "0u cpds2:f2", "5u", "0u do:f2"), 1)],
         "parameters": {"pcpd2": 10e-6},
         "cpd_program_names": {2: "cycle"},
-        "cpd_program_sources": {"cycle": "1 pcpd:0\npcpd:sp2:180\njump to 1\n"},
+        "cpd_program_sources": {
+            "cycle": "1 pcpd:0 pl=4 fq=-200\npcpd:sp2:180 pl=9 fq=200\njump to 1\n",
+        },
         "execute_counted_loops": True,
     }
     plot = pg.PlotWidget()
@@ -688,6 +692,11 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp: QtWidget
         assert "Shape selectors: sp2" in first.toolTip()
         assert plot.cursor_time_from_x(restarted.cursor_samples[1]) == pytest.approx([15e-6, 20e-6])
         assert restarted.cursor_samples[2][0] == 0
+        x = plot.cursor_x_from_time(12e-6)
+        channel, values, _ = waveform_values_at(plot, x, plot.cursor_lanes["RF"] + 0.22)
+        assert channel == "RF"
+        assert values["CPD power"] == "9 W"
+        assert values["CPD carrier offset"] == "200 Hz"
     finally:
         plot.close()
 

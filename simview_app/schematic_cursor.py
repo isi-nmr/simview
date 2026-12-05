@@ -9,9 +9,11 @@ from PyQt6.QtCore import QEvent, QObject, Qt
 from PyQt6.QtWidgets import QLabel
 
 
-def cursor_samples(curve, name, positions, values, units="", *, step=True, channel=None):
+def cursor_samples(curve, name, positions, values, units="", *, step=True, channel=None, additional=()):
     curve.cursor_channel = name if channel is None else channel
     curve.cursor_samples = (name, np.asarray(positions), values, units, step)
+    if additional:
+        curve.cursor_additional_samples = additional
 
 
 def sample_at(x, positions, values, step):
@@ -52,18 +54,19 @@ def waveform_values_at(plot, x, y):
         name, positions, samples, units, step = reading
         if not len(positions) or not positions[0] <= x <= positions[-1]:
             continue
-        if isinstance(samples, str):
-            text = samples
-        else:
-            value = sample_at(x, positions, samples, step)
-            if not isfinite(value):
-                continue
-            text = f"{value:.5g}{units}"
+        readings = []
+        for field, values, unit in ((name, samples, units), *getattr(curve, "cursor_additional_samples", ())):
+            if isinstance(values, str):
+                readings.append((field, values, curve.toolTip()))
+            elif isfinite(value := sample_at(x, positions, values, step)):
+                readings.append((field, f"{value:.5g}{unit}", curve.toolTip()))
+        if not readings:
+            continue
         if combined:
             plotted_x, plotted_y = curve.getData()
             distance = abs(y - sample_at(x, plotted_x, plotted_y, step))
             distances[channel] = min(distances.get(channel, float("inf")), distance)
-        matches.setdefault(channel, []).append((name, text, curve.toolTip()))
+        matches.setdefault(channel, []).extend(readings)
 
     channel = min(distances, key=distances.get) if distances else channels[0]
     values = {}

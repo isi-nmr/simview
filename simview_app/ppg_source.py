@@ -348,6 +348,13 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         delay_names.append("aq")
     delay_names.extend(name for name in parameters if name.startswith(TOPSPIN_AQ_TOKEN))
     cpd_names = cpd_program_names(raw)
+    cpd_sources = cpd_program_sources(cpd_names.values(), timed_list_roots)
+    cpd_frequencies = {}
+    if cpd_sources:
+        for index in range(1, 9):
+            field = f"FQ{index}LIST"
+            if field in raw and (table := frequency_values(timed_list_tokens("frequency", f"${field}", raw, timed_list_roots))):
+                cpd_frequencies[f"fq{index}"] = table
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
                      initial_timing=initial_timing,
@@ -360,7 +367,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_names,
-                     cpd_program_sources=cpd_program_sources(cpd_names.values(), timed_list_roots),
+                     cpd_program_sources=cpd_sources, cpd_frequency_lists=cpd_frequencies,
                      rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
                                (gradient_ramp_us, 1e-6, "scanner RAMPTM")):
