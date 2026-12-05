@@ -1068,6 +1068,8 @@ class InteractionMixin:
                     event["duration"] = 0.0
                 if original := record.get("topspin_rectangular_gradient"):
                     event["text"] = original
+                if record.get("topspin_shaped_gradient"):
+                    event["topspin_shaped_gradient"] = True
                 event["gradient_order"] = gradient_order
                 gradient_order += 1
                 point = point_indices.get(record_index)
@@ -2097,6 +2099,9 @@ class InteractionMixin:
                 waveform = event.get("compiled_gradient_samples")
                 explicit_shape = "gradient_shape_duration" in event
                 shape_duration = event.get("gradient_shape_duration", duration)
+                # TopSpin :gp shapes release the gradient at the end of their delay.
+                release_shape = (event.get("topspin_shaped_gradient")
+                                 and physical_end + 1e-12 < next_gradient_times[index])
                 if waveform is not None and shape_duration is not None and shape_duration > 0:
                     sample_count = waveform.shape[-1]
                     if waveform.ndim == 3:
@@ -2122,6 +2127,8 @@ class InteractionMixin:
                     gradient_ramp_ends = [shape_right] * 3
                     if explicit_shape:
                         draw_gradient_hold(shape_right, min(right, float(display_time(next_gradient_times[index]))))
+                    if release_shape:
+                        gradient_states = [[0.0], [0.0], [0.0]]
                     continue
                 profiles = self.pulseProgramStructure.get("recorded_gradient_profiles", {})
                 profile = profiles.get(event.get("internal_line"))
@@ -2295,6 +2302,8 @@ class InteractionMixin:
                         plot, left, max(end for end, _ in tooltips), lane - .48, lane + .48,
                         "\n\n".join(tooltip for _, tooltip in tooltips),
                     )
+                if release_shape:
+                    gradient_states = [[0.0], [0.0], [0.0]]
             elif kind == "epi_readout":
                 for window_start, window_end in event["acquisition_windows"]:
                     event_times.update((physical_start + (window_start - event["start"]),

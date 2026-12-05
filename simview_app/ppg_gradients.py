@@ -158,6 +158,8 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
             prefix = f"{label}, " if label else ""
             record = {**record, "text": f"{prefix}{duration} {instruction}",
                       "source_text": record["text"]}
+            if topspin:
+                record["topspin_shaped_gradient"] = True
         elif topspin and re.search(r":\s*gp\d", code, re.I):
             tracks = [(group, gradient) for group in RF_GROUP.finditer(code) if group[3] is None
                       and (gradient := TOPSPIN_GRADIENT.fullmatch(group[2].strip()))]

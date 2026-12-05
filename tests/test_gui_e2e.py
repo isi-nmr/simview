@@ -707,6 +707,38 @@ def test_full_ppg_topspin_rectangular_gradients_switch_and_hold(qapp, tmp_path):
         plot.close()
 
 
+def test_full_ppg_topspin_shaped_gradient_releases_during_delay(qapp, tmp_path):
+    from simview_app.schematic_cursor import waveform_values_at
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqus").write_text(
+        "##$GPX= (0..0)\n0\n##$GPY= (0..0)\n0\n##$GPZ= (0..0)\n40\n##$GPNAM= (0..0)\n<tiny>\n"
+    )
+    library = tmp_path / "lists" / "gp"
+    library.mkdir(parents=True)
+    (library / "tiny").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n0.5\n1\n##END=\n")
+    (tmp_path / "pulseprogram").write_text("100up:gp0\n100up:gp0\n50u\nexit\n")
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+
+        def gradient_at(time_us):
+            x = plot.cursor_x_from_time(time_us * 1e-6)
+            return waveform_values_at(plot, x, plot.cursor_lanes["Gz"] + .1)[1]
+
+        assert gradient_at(75) == {"Gz": "40%"}
+        assert gradient_at(125) == {"Gz": "20%"}
+        assert gradient_at(175) == {"Gz": "40%"}
+        assert gradient_at(225) == {}
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize("alignment, rf_start, gradient_start, rf_us, gradient_us", [
     (None, 0, 0, 80, 120), ("center", 20, 0, 80, 120), ("ralign", 40, 0, 80, 120),
     ("center", 0, 20, 120, 80),

@@ -141,6 +141,8 @@ such as `gauss2.5`. TopSpin also supports `r1d`–`r3d` ramps.
 The preview uses the ParaVision and TopSpin sample grids for `sinp`.
 `igrad name` advances a legacy TopSpin gradient list and `zgrad name`
 resets it to its first entry.
+TopSpin `:gpN` shapes return to zero at the end of their delay when the
+next gradient starts later.
 In `grad_shape{shape() * vec[]}`, the same samples scale the three axes of
 the selected gradient vector. Logical vectors follow the gradient matrix.
 Declarations without an initializer can bind same-name method arrays. The
