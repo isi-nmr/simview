@@ -1217,6 +1217,36 @@ def test_ppg_power_lists_latch_the_same_entry_on_both_channels(tmp_path, expand)
         [(4, "W"), (4, "W")] * int(expand) + [(9, "W"), (9, "W"), (12, "W"), (-3, "dB"), (12, "W")])
 
 
+def test_ppg_fixed_rf_durations_keep_power_and_channel_modifiers(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('define list<power> pwUsr={ Watt 0.03 }\n'
+            'define list<power> levels={ Watt $PowerParameters }\n'
+            '120up\n100u pl2:f1\n120up\n100u pwUsr:f1\n'
+            '120up:sp0(currentpower)\n'
+            '(10mp:sp1(currentpower) ph1):f2 (120up:sp1 ph1):f1\n'
+            '10u levels:f3\n(0.002sp ph1):f3\n'
+            '"cnst1=5"\n100u pl=cnst1[Watt]:f1 pl=-3[dB]:f2\n'
+            '120up:f1\n120up:f2\n100u pl=sp1:f1\n120up\n'
+            'exit\nph1=1\n')
+    raw = {"PLW": "(1..3)\n0.3 30 3", "SPW": "(0..1)\n300 600", "PowerParameters": "( 2 )\n2 5"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    pulses = [pulse for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"
+              for pulse in event.get("rf_pulses", (event,))]
+    assert [pulse["duration"] * 1e6 for pulse in pulses] == pytest.approx(
+        [120, 120, 120, 10000, 120, 2000, 120, 120, 120])
+    assert [pulse["rf_channel"] for pulse in pulses] == [1, 1, 1, 2, 1, 3, 1, 2, 1]
+    assert [pulse.get("rf_uses_current_power", False) for pulse in pulses] == [
+        False, False, True, True, False, False, False, False, False]
+    assert [pulse["rf_programmed_power"] for pulse in pulses] == [
+        (0.3, "W"), (30, "W"), (0.03, "W"), (30, "W"), (600, "W"), (2, "W"), (5, "W"), (-3, "dB"), (600, "W")]
+    assert [pulse["programmed_phase_entry"][0] for pulse in pulses[3:6]] == [90] * 3
+
+
 def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

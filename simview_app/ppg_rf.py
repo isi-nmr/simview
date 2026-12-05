@@ -9,29 +9,46 @@ from .ppg_timed_lists import NUMBER
 
 
 ALIGNMENTS = {"lalign": 0.0, "center": 0.5, "ralign": 1.0, "refalign": 0.0}
-RF_GROUP = re.compile(r"(?:(lalign|center|ralign|refalign)\s+)?\(([^()]*)\)(?:\s*:\s*f([1-8])\b)?", re.I)
+CURRENT_POWER = r"\(\s*currentpower\s*\)"
+RF_GROUP = re.compile(rf"(?:(lalign|center|ralign|refalign)\s+)?\(((?:[^()]|{CURRENT_POWER})*)\)"
+                      r"(?:\s*:\s*f([1-8])\b)?", re.I)
 GLOBAL_ALIGNMENT = re.compile(r"(?:\w+\s*,\s*)?\(\s*(lalign|center|ralign)\b", re.I)
 GROUP_START = re.compile(r"(?:\w+\s*,\s*)?\(")
-ITEM = re.compile(rf"({DURATION_REGISTER}|{NUMBER}(?:ns?|us?|ms?|s){DURATION_MULTIPLIER})\^?(?=[:\s]|$)", re.I)
+FIXED_PULSE = re.compile(rf"({NUMBER})([ums])p", re.I)
+ITEM = re.compile(rf"({DURATION_REGISTER}|{NUMBER}[ums]p|{NUMBER}(?:ns?|us?|ms?|s){DURATION_MULTIPLIER})"
+                  r"\^?(?=[:\s]|$)", re.I)
 PULSE_LIST_STEP = re.compile(r"(\w+)\s*\.\s*(?:inc|dec|res|store|restore)\b", re.I)
-CURRENT_POWER = re.compile(r"\(\s*currentpower\s*\)\s*:\s*f[1-8]\b", re.I)
-LIST_TRANSMITTER = re.compile(r"(.+?)(?:\s*\(\s*currentpower\s*\))?\s*:\s*f([1-8])\b", re.I)
+CURRENT_POWER_MODIFIER = re.compile(rf"\s*{CURRENT_POWER}", re.I)
+DIRECT_TRANSMITTER = re.compile(r"(.+?)\s*:\s*f([1-8])\b(?:\s+(.+))?", re.I)
 SHAPE = re.compile(r"(?:\s*:\s*(\w+)|\s+(sp\w*)\b)", re.I)
 PHASE = re.compile(TOPSPIN_PULSE_PHASE + r"(?=\s|:r\b|$)", re.I)
 POWER_REGISTER = re.compile(r"\b(pl\d+)(?=[:\s]|$)", re.I)
 POWER_VALUE_REGISTER = re.compile(r"(?:plw|spw)\d+", re.I)
 POWER_ACTION = re.compile(r"(?<![\w.:])(\w+)(?:\[\s*([+-]?\d+)\s*\])?\^?(?:\s*:\s*f([1-8]))?(?![\w.:\[])", re.I)
+DIRECT_POWER_ACTION = re.compile(
+    rf"\bpl\s*=\s*(?:({NUMBER}|\w+)\s*\[\s*(Watt|dB)\s*\]|(sp\d+)\b)(?:\s*:\s*f([1-8])\b)?", re.I,
+)
 
 
 def rf_power_commands(code, lists):
     if '"' in code or code.lstrip().startswith("#") or re.match(r"\s*define\b", code, re.I):
         return ()
-    if not lists and not POWER_REGISTER.search(code):
+    if not lists and not (POWER_REGISTER.search(code) or DIRECT_POWER_ACTION.search(code)):
         return ()
     ungrouped = re.sub(r"^\s*\w+\s*,\s*", "", RF_GROUP.sub(" ", code))
-    return tuple((name, int(channel or 1), int(index) if index else None)
-                 for selector, index, channel in POWER_ACTION.findall(ungrouped)
-                 if (name := selector.casefold()) in lists or re.fullmatch(r"pl\d+", name))
+    actions = []
+    for match in DIRECT_POWER_ACTION.finditer(ungrouped):
+        value, unit, register, channel = match.groups()
+        actions.append((match.start(), register.casefold() if register else value, int(channel or 1), None,
+                        {"watt": "W", "db": "dB"}.get(unit.casefold()) if unit else None))
+    # Keep command order while excluding operands of direct assignments from the list scan.
+    remaining = DIRECT_POWER_ACTION.sub(lambda match: " " * len(match[0]), ungrouped)
+    for match in POWER_ACTION.finditer(remaining):
+        selector, index, channel = match.groups()
+        name = selector.casefold()
+        if name in lists or re.fullmatch(r"pl\d+", name):
+            actions.append((match.start(), name, int(channel or 1), int(index) if index else None, None))
+    return tuple(action[1:] for action in sorted(actions))
 
 
 def rf_inline_power_commands(code):
@@ -63,15 +80,23 @@ def combine_rf_groups(records):
         yield {**record, "text": " ".join(parts)}
 
 
+def is_rf_duration(duration, pulse_names):
+    base = duration_base(duration).casefold()
+    return bool(base in pulse_names or re.fullmatch(r"p\d+", base) or FIXED_PULSE.fullmatch(base))
+
+
 def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
-    """Read each parenthesized train, preserving its serial delay and pulse segments."""
+    """Read RF instructions, preserving serial delays and per-pulse modifiers."""
     groups = []
     global_alignment = GLOBAL_ALIGNMENT.match(code)
     body = re.sub(r"^\w+\s*,\s*", "", code.strip())
-    first = ITEM.match(body) if pulse_lists else None
-    if first and duration_base(first[1]).casefold() in pulse_lists:
-        transmitter = LIST_TRANSMITTER.fullmatch(body)
-        instructions = [(None, transmitter[1], transmitter[2]) if transmitter else (None, body, None)]
+    first = ITEM.match(body)
+    if first and is_rf_duration(first[1], pulse_names):
+        if transmitter := DIRECT_TRANSMITTER.fullmatch(body):
+            pulse_body, channel, phase = transmitter.groups()
+            instructions = [(None, f"{pulse_body} {phase}" if phase else pulse_body, channel)]
+        else:
+            instructions = [(None, body, None)]
     else:
         instructions = (match.groups() for match in RF_GROUP.finditer(code))
     for alignment, body, channel in instructions:
@@ -91,13 +116,17 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
             base = duration_base(duration).casefold()
             body = body[item.end():]
             shape = SHAPE.match(body)
-            pulse = bool(re.fullmatch(r"p\d+", base) or base in pulse_names or shape)
+            pulse = bool(is_rf_duration(duration, pulse_names) or shape)
             if not pulse and not is_delay(base):
                 return []
             symbol = power = None
+            current_power = False
             if pulse:
                 if shape:
                     body = body[shape.end():]
+                    if modifier := CURRENT_POWER_MODIFIER.match(body):
+                        current_power = True
+                        body = body[modifier.end():]
                 candidate = body.lstrip()
                 if register := POWER_REGISTER.match(candidate):
                     power = register[1].casefold()
@@ -111,7 +140,8 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
                 if power is None and (register := POWER_REGISTER.match(candidate)):
                     power = register[1].casefold()
                     body = candidate[register.end():]
-            segments.append((pulse, duration, (shape[1] or shape[2]).casefold() if shape else None, symbol, power))
+            segments.append((pulse, duration, (shape[1] or shape[2]).casefold() if shape else None,
+                             symbol, power, current_power))
             body = body.strip()
         if segments:
             groups.append((channel, (alignment or "lalign").casefold(), segments))

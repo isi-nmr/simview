@@ -2,6 +2,7 @@
 
 from collections import ChainMap, defaultdict
 from dataclasses import dataclass, field
+import math
 import operator
 import re
 
@@ -451,6 +452,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     cpd_bilevel = {name: relation for name, source in structure.get("cpd_program_sources", {}).items()
                    if (relation := cpd_bilevel_relation(source))}
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
+                   *(selector for commands in power_commands.values() for selector, _, _, unit in commands if unit),
                    *(expression for _, expression in cpd_bilevel.values()),
                    *(jump.condition for jump in jumps.values() if jump.condition is not None),
                    *(expression for changes in frequency_commands.values() for expression, _, _ in changes),
@@ -462,7 +464,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         [*expressions, *(expression for _, expression in assignments.values()),
          *(expression for _, expression in index_assignments.values())], aliases)}
     referenced_lists.update(name.casefold() for name, _ in index_assignments.values())
-    referenced_lists.update(selector for commands in power_commands.values() for selector, _, _ in commands
+    referenced_lists.update(selector for commands in power_commands.values() for selector, _, _, unit in commands
+                            if unit is None
                             if selector in power_lists)
     list_names = {name.casefold(): name for name, entries in list_entries.items()
                   if (name in counter_lists and len(entries) > 1) or name.casefold() in referenced_lists}
@@ -838,14 +841,21 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
             state = {}
-            for selector, channel, position in power_commands.get(index, ()):
-                if selector in power_lists:
+            for selector, channel, position, unit in power_commands.get(index, ()):
+                if unit is not None:
+                    number = numeric_value(selector, parameters, aliases, values)
+                    try:
+                        level = float(number) if number is not None else math.nan
+                    except OverflowError:
+                        level = math.nan
+                    power = watts_power(level) if unit == "W" else (level, "dB") if math.isfinite(level) else None
+                elif selector in power_lists:
                     unit, entries = power_lists[selector]
                     if position is None:
                         position = list_positions.get(selector, 0)
                     power = (entries[position % len(entries)], unit) if entries else None
                 else:
-                    power = watts_power(power_registers.get(f"plw{selector[2:]}"))
+                    power = watts_power(power_registers.get(f"{selector[:2]}w{selector[2:]}"))
                 channel_power = {**channel_power, channel: power}
             if channel_power:
                 state["runtime_rf_power"] = channel_power

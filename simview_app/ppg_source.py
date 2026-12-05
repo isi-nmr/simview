@@ -23,7 +23,7 @@ SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
     r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|power|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
-    r"\{\s*\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
+    r"\{\s*(?:(Watt|dB)\s+)?\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
@@ -310,12 +310,14 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 except ValueError:
                     pass
             continue
-        kind, name, parameter, index = reference.groups()
+        kind, name, unit, parameter, index = reference.groups()
+        kind = kind.casefold()
+        if unit and "power" not in kind:
+            continue
         value = parameters.get(parameter)
         if index is not None:
             index = int(index)
             value = value[index] if isinstance(value, list) and index < len(value) else None
-        kind = kind.casefold()
         if kind in ("delay", "pulse") and isinstance(value, (int, float)):
             seconds = value * (1e-6 if kind == "pulse" else 1)
             delays[name.casefold()] = seconds
@@ -328,8 +330,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             pulse_lists[name] = ([sample * 1e-6 for sample in value]
                                  if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else [])
         elif "power" in kind:
-            values = tuple(value) if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else ()
-            power_lists[name] = "W", values
+            values = value if isinstance(value, list) else ()
+            power_lists[name] = power_values((unit or "Watt", *values))
         elif "frequency" in kind and isinstance(value, list):
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
         elif "loopcounter" in kind and isinstance(value, (list, int, float)):

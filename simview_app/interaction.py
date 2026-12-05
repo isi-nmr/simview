@@ -33,7 +33,7 @@ from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
-from .ppg_rf import CURRENT_POWER, rf_trains, schedule_rf_trains, watts_power
+from .ppg_rf import FIXED_PULSE, rf_trains, schedule_rf_trains, watts_power
 from .schematic_rf import (
     compiled_rf_shape, cpd_envelope, cpd_waveform_samples, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels,
 )
@@ -868,7 +868,7 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             rf_commands = rf_control_actions(codes[record_index])
-            trains = rf_trains(codes[record_index], pulse_names, is_delay, pulse_lists) if "(" in text or pulse_lists else []
+            trains = rf_trains(codes[record_index], pulse_names, is_delay, pulse_lists)
             if phase_setup := record.get("runtime_phase_setup"):
                 duration_token, _ = phase_setup
                 kind = "delay"
@@ -933,13 +933,11 @@ class InteractionMixin:
                 if "adc_memory_buffer" in record:
                     event["adc_memory_buffer"] = record["adc_memory_buffer"]
             if kind == "rf" and trains:
-                if CURRENT_POWER.search(text):
-                    event["rf_uses_current_power"] = True
                 scheduled = []
                 pulses = []
                 for channel, alignment, segments in trains:
                     track = []
-                    for is_pulse, token, shape, symbol, power in segments:
+                    for is_pulse, token, shape, symbol, power, current_power in segments:
                         duration = self.resolve_ppg_duration(token, delay_aliases, list_indices=list_indices,
                                                              runtime_timing=record.get("runtime_timing"))
                         segment = {"duration": duration}
@@ -949,6 +947,8 @@ class InteractionMixin:
                                        "rf_shape_index": shape_positions.get(shape, 0)}
                             if power:
                                 segment["rf_power_register"] = power
+                            if current_power:
+                                segment["rf_uses_current_power"] = True
                             pulses.append(segment)
                         track.append(segment)
                     scheduled.append((alignment, track))
@@ -2857,6 +2857,9 @@ class InteractionMixin:
         runtime_timing: dict | None = None,
     ) -> float | None:
         """Resolve a PPG delay token to seconds using the output D array."""
+        if fixed := FIXED_PULSE.fullmatch(token.strip()):
+            seconds = float(fixed[1]) * _PPG_TIME_FACTORS[fixed[2].casefold()]
+            return max(0.0, seconds) if np.isfinite(seconds) else None
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
         compiled_delays = structure.get("compiled_delays", {})
