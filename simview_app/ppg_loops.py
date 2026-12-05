@@ -19,6 +19,9 @@ CARRIER_DURATION = rf"(?:{DURATION_REGISTER}|{NUMBER}(?:ns?|us?|ms?|s)?)"
 LEADING_DURATION = re.compile(rf"^(?:\w+\s*,\s*)?({CARRIER_DURATION})(?=\^|\s|$)", re.I)
 GRADIENT_TIMING_OPTIONS = re.compile(r"\bgrad_(?:ramp|shape|off)\s*<([^>]+)>", re.I)
 GRADIENT_QUALIFIERS = {"magnet_coord", "object_coord", "rps_coord", "xyzb0", "shims"}
+SHIM_RAMP = re.compile(
+    r"\b(shim_ramp|grad_ramp(?=\s*<[^>]*\bshims\b))(?:\s*<([^>]+)>)?\s*\{([^}]*)\}", re.I,
+)
 COUNTED = re.compile(rf"(?:\w+\s*,\s*)?(?:({CARRIER_DURATION})\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+|\$[db][0-9])\s*([+*/-]?)=\s*(.+)"')

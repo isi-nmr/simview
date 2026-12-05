@@ -99,6 +99,7 @@ def rendered_list_names(structure):
              | set(structure.get("compiled_pulse_lists", {}))
              | set(structure.get("power_program_lists", {}))
              | set(structure.get("frequency_program_lists", {}))
+             | {name.casefold() for name in structure.get("shim_vector_widths", {})}
              | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
     return names, phases, gradients
 

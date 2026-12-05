@@ -33,7 +33,7 @@ from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, trigger_label, ttl_labels
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
-    ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
+    ALIAS, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
     resolve_loop_count,
 )
 from .ppg_phases import assign_rf_phases
@@ -863,6 +863,8 @@ class InteractionMixin:
             lowered = text.lower()
             code = codes[record_index]
             receiver_switch = ADC_SWITCH.search(code)
+            shim_ramp = SHIM_RAMP.search(code)
+            legacy_shim = shim_ramp and shim_ramp[1].casefold() == "grad_ramp"
             trigger_jump = TRIGGER_JUMP.fullmatch(code)
             if marker := MODULE_MARKER.match(text):
                 if marker[1].casefold() == "begin":
@@ -885,7 +887,7 @@ class InteractionMixin:
             if phase_setup := record.get("runtime_phase_setup"):
                 duration_token, _ = phase_setup
                 kind = "delay"
-            elif _PPG_GRADIENT_POINT.search(codes[record_index]) or re.search(r"\bgroff\b", codes[record_index], re.IGNORECASE):
+            elif not legacy_shim and (_PPG_GRADIENT_POINT.search(code) or re.search(r"\bgroff\b", code, re.IGNORECASE)):
                 kind = "gradient"
             elif trains or re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
                 kind = "rf"
@@ -897,7 +899,7 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif receiver_switch or trigger_jump or trigger_wait or outputs:
+            elif receiver_switch or trigger_jump or trigger_wait or outputs or shim_ramp:
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -923,6 +925,26 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
+            if shim_ramp:
+                options = tuple(option.strip() for option in (shim_ramp[2] or "").split(","))
+                ramp = gradient_duration_option(options)
+                event["shim_ramp_token"] = ramp
+                event["shim_ramp_duration"] = (
+                    self.resolve_ppg_duration(ramp, delay_aliases, list_indices=list_indices,
+                                              runtime_timing=record.get("runtime_timing")) if ramp else None)
+                expression = shim_ramp[3].strip()
+                event.update(shim_source=expression, shim_vector=None)
+                if reference := re.fullmatch(r"(\w+)\s*\[\s*\]", expression):
+                    name = reference[1]
+                    if width := structure.get("shim_vector_widths", {}).get(name):
+                        values = structure["parameters"][name]
+                        pointers = list_indices if list_indices is not None else record.get("gradient_list_indices", {})
+                        index = pointers.get(name.casefold(), pointers.get(name, 0))
+                        row = index % (len(values) // width)
+                        event.update(shim_source=f"{name}[{row}]", shim_vector=values[row * width:(row + 1) * width])
+                if kind == "delay" and not is_delay(duration_token):
+                    duration_token = None
+                    event["duration"] = 0.0
             event.update((key, record[key]) for key in ("rf_active", "cpd_clock", "rf_started") if key in record)
             if controls := record.get("topspin_dwell_actions"):
                 event["topspin_dwell_actions"] = controls
@@ -1860,6 +1882,7 @@ class InteractionMixin:
             or ("parallel_gradient" in event and event["parallel_gradient"]["duration"] is None)
             or ("gradient_shape_token" in event and event["gradient_shape_duration"] is None)
             or event.get("adc_setup_time_unavailable")
+            or (event.get("shim_ramp_token") and event["shim_ramp_duration"] is None)
             or "trigger" in event
             for event in events
         )
@@ -2059,6 +2082,14 @@ class InteractionMixin:
             for name, value in event.get("ttl_outputs", ()):
                 event_times.add(physical_start)
                 annotate_timing(name, value, "Set the TTL output level.", _PPG_FREQUENCY_COLOR, left, right, event)
+            if "shim_vector" in event:
+                event_times.add(physical_start)
+                vector = event["shim_vector"]
+                description = ("Coil targets unavailable" if vector is None else
+                               "Coil targets · " + ", ".join(f"{value:g}" for value in vector))
+                if event.get("shim_ramp_token"):
+                    description += f"\nConfigured ramp time · {self.format_ppg_duration(event['shim_ramp_duration'])}"
+                annotate_timing("Shim ramp", event["shim_source"], description, _PPG_FREQUENCY_COLOR, left, right, event)
             for channel, symbol, degrees in event.get("phase_setup", ()):
                 event_times.add(physical_end)
                 annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°", f"Programmed phase · {symbol}",

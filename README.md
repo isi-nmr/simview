@@ -161,6 +161,9 @@ In `grad_shape{shape() * vec[]}`, the same samples scale the three axes of
 the selected gradient vector. Logical vectors follow the gradient matrix.
 Declarations without an initializer can bind same-name method arrays. The
 preview follows their list positions in collapsed and expanded loops.
+Dynamic shimming commands show the selected coil vector and configured
+ramp time on the timing row. Both `shim_ramp` and the older
+`grad_ramp<shims,...>` leave the imaging-gradient traces unchanged.
 ParaVision's `grad_zero_for_gs` sets the named gradient lists to zero
 in 1D setup scans. `SETUP_GOTO` marks the end of one displayed setup cycle.
 An explicit `rps_coord` in an `xyzb0` command rotates its three gradient

@@ -1741,6 +1741,30 @@ def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional,
         gui.close()
 
 
+def test_full_ppg_shim_ramp_preserves_the_held_imaging_gradient(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    program = ("define list<shim_vector> shimset = {$ShimSet}\n"
+               "10u grad_ramp<magnet_coord,0u>{20, 0, 0}\n"
+               "100u grad_ramp<shims,80u>{shimset[]}\n50u\nexit\n")
+    raw = {"ShimSet": "( 1, 4 )\n0 0.1 -0.5 0.6"}
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("AdjTuneupShim.ppg")),
+                                                 raw, "AdjTuneupShim.ppg")
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        marker, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Shim ramp ·")]
+        assert plot.cursor_time_from_x(marker.getData()[0][0]) == pytest.approx(10e-6)
+        assert "Coil targets · 0, 0.1, -0.5, 0.6" in marker.toolTip()
+        assert "Configured ramp time · 80 µs" in marker.toolTip()
+        for time in (50e-6, 125e-6):
+            x = plot.cursor_x_from_time(time)
+            assert waveform_values_at(plot, x, plot.cursor_lanes["Gx"] + .1)[1] == {"Gx": "20%"}
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(160e-6)
+    finally:
+        plot.close()
+
+
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

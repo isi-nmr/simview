@@ -34,6 +34,7 @@ NUMERIC_LIST_CONSTANTS = re.compile(
 )
 COUNTER_LIST_FILE = re.compile(r"define\s+list\s*<\s*loopcounter\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 GRADIENT_PARAMETER_LIST = re.compile(r"define\s+list\s*<\s*grad_(scalar|vector)\s*>\s+(\w+)", re.I)
+SHIM_PARAMETER_LIST = re.compile(r"define\s+list\s*<\s*shim_vector\s*>\s+(\w+)(?:\s*=\s*\{\s*\$(\w+)\s*\})?", re.I)
 SETUP_ZERO_GRADIENTS = re.compile(r"grad_zero_for_gs\s*<\s*(\w+(?:\s*,\s*\w+)*)\s*>", re.I)
 SETUP_MODULE = re.compile(r";\s*exec_(begin|end)\s+SetupGoTo\b", re.I)
 SETUP_RETURN = re.compile(r"goto\s+\w+", re.I)
@@ -275,6 +276,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         counter_lists[name] = entries
 
     gradient_vectors = set()
+    shim_vector_widths = {}
     setup_zero = set()
     uses_polarity_list = False
     delay_updates = set()
@@ -282,6 +284,16 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         code = record["text"].partition(";")[0].strip()
         if directive := SETUP_ZERO_GRADIENTS.fullmatch(code):
             setup_zero.update(re.findall(r"\w+", directive[1]))
+            continue
+        if declaration := SHIM_PARAMETER_LIST.fullmatch(code):
+            name, parameter = declaration.groups()
+            parameter = parameter or name
+            values = parameters.get(parameter)
+            if isinstance(values, list) and values:
+                shape = dimensions.get(parameter, (len(values),))
+                if 1 <= len(shape) <= 2 and math.prod(shape) == len(values) and np.isfinite(values).all():
+                    parameters[name] = values
+                    shim_vector_widths[name] = shape[-1]
             continue
         uses_polarity_list |= bool(re.search(r"\bplusminus\b", code))
         if declaration := GRADIENT_PARAMETER_LIST.fullmatch(code):
@@ -441,6 +453,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      timed_relation_lists=timed_relation_lists,
                      gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
+                     shim_vector_widths=shim_vector_widths,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_names,
                      cpd_program_sources=cpd_sources, cpd_frequency_lists=cpd_frequencies,
                      cpd_shape_names=cpd_shape_names(raw) if cpd_sources else {},

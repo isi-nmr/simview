@@ -1008,6 +1008,41 @@ def test_ppg_topspin_legacy_phase_ramp_follows_indirect_loop(tmp_path):
     assert samples == [[x, y, 3.112] for x in (-5.057, 0) for y in (-5.057, -2.5285, 0, 2.5285)]
 
 
+@pytest.mark.parametrize("command", ["shim_ramp<dsramp>", "grad_ramp<shims,dsramp>"])
+def test_ppg_dynamic_shim_ramps_select_the_current_coil_vector(tmp_path, command):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("define delay dsramp = {$PVM_DynamicShimRisetime}\n"
+            '"dsramp = dsramp * 2e-3"\n'
+            "define delay dshimdur = {$PVM_DynamicShimEventDuration}\n"
+            '"dshimdur = dshimdur * 1e-3"\n'
+            "define list<shim_vector> dynamicShim = {$PVM_DynamicShim}\n"
+            f"slice, dshimdur {command} {{ dynamicShim[] }}\n"
+            "100u grad_ramp<magnet_coord>{20, 0, 0}\n"
+            "0u dynamicShim.inc\nlo to slice times 3\nexit\n")
+    raw = {"PVM_DynamicShimRisetime": "0.1", "PVM_DynamicShimEventDuration": "0.3",
+           "PVM_DynamicShim": "( 2, 4 )\n0 0.1 -0.5 0.6 1 -0.8 -0.2 0.3"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "DynamicShim.mod"),
+                                                    raw, "DynamicShim.mod")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    shims = [event for event in events if "shim_vector" in event]
+    assert [event["shim_vector"] for event in shims] == [
+        [0, .1, -.5, .6], [1, -.8, -.2, .3], [0, .1, -.5, .6]]
+    assert [event["duration"] for event in shims] == pytest.approx([300e-6] * 3)
+    assert [event["shim_ramp_duration"] for event in shims] == pytest.approx([200e-6] * 3)
+    assert [event["gradient_components"] for event in events if event["kind"] == "gradient"] == [("20", "0", "0")] * 3
+
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    shim, = [event for event in viewer.build_full_ppg_schematic_events() if "shim_vector" in event]
+    assert shim["shim_vector"] == [1, -.8, -.2, .3]
+
+
 def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
