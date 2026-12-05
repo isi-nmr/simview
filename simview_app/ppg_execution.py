@@ -11,7 +11,10 @@ from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
     counter_references, integer_value, numeric_value, relation_round, timing_instructions, timing_targets,
 )
-from .ppg_phases import DIRECT_PHASE, PHASE_ARITHMETIC, direct_phase_key, phase_pointer_changes, phase_program_increments
+from .ppg_phases import (
+    DIRECT_PHASE, PHASE_ARITHMETIC, apply_phase_pointer_change, direct_phase_key, phase_pointer_changes,
+    phase_program_increments,
+)
 from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
@@ -446,8 +449,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     tracked.update(timed)
     tracked.update(counter_references((increment for updates in timing_updates.values()
                                        for _, increment, operation in updates if operation != "r"), aliases))
+    legacy_phase_tables = {name: table for (name, channel), table in structure.get("rf_phase_lists", {}).items()
+                           if topspin and channel == 0 and len(table) and re.fullmatch(r"ph\d+", name)}
     tracked.update(name for index, (name, _) in assignments.items()
-                   if re.fullmatch(r"l\d+", name, re.I) or records[index].get("topspin_mc_phase")
+                   if re.fullmatch(r"l\d+", name, re.I) or name in legacy_phase_tables or records[index].get("topspin_mc_phase")
                    or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer"))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
@@ -464,12 +469,19 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     temporaries = {}
     phase_offsets = {}
     mc_phase_changes = {}
+    phase_overrides = {}
+    phase_cursors = dict.fromkeys(legacy_phase_tables.keys() & tracked, 0)
+    saved_phase_cursors = phase_cursors.copy()
     mc_fid_positions = defaultdict(int)
     output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
     buffer_count = topspin_buffer_count(parameters)
     memory_buffer = 0
     default_dummies = 0
     buffer_dummies = {}
+    track_scans = topspin and "nsdone" in tracked
+    buffer_scans = {}
+    if track_scans:
+        runtime["nsdone"] = 0
     gradient_indices = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
@@ -505,7 +517,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         return {key: (left, totals[key]) for key, left in remaining.items() if key != end}
 
     can_skip = (observe is not None and skip_limit is not None and repeat_pointers is not None
-                and not (pointer_changes or pointer_assignments))
+                and not (pointer_changes or pointer_assignments or phase_cursors))
 
     def timed_record(record):
         return {**record, "runtime_timing": timing} if timing else record
@@ -543,6 +555,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if index == len(records):
             return expanded, False
         record = records[index]
+        for phase, cursor in phase_cursors.items():
+            table = legacy_phase_tables[phase]
+            runtime[phase] = phase_overrides.get(
+                phase, (table[cursor % len(table)] + phase_offsets.get(phase, 0) + mc_phase_changes.get(phase, 0)) % 360)
         if record.get("unsupported_relation"):
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
         if record.get("unsupported_topspin_adc"):
@@ -608,6 +624,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if offset is None:
                     raise ValueError(f"Unresolved mc phase {phase} at {record['source']}:{record['line']}")
                 phase_offsets = {**phase_offsets, phase: float(offset % 360)}
+                phase_overrides.pop(phase, None)
             elif gradient := record.get("topspin_mc_gradient"):
                 position = value(expression, record, values)
                 gradient_indices = {**gradient_indices, gradient: position}
@@ -638,6 +655,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     runtime[name] = relation_round(number, 1)
                 else:
                     runtime[name] = value(expression, record, values)
+            elif name in phase_cursors:
+                number = numeric_value(expression, parameters, aliases, values)
+                if number is None:
+                    raise ValueError(f"Unresolved phase entry {expression} at {record['source']}:{record['line']}")
+                phase_overrides[name] = float(number % 360)
             else:
                 number = numeric_value(expression, parameters, aliases, values)
                 if number is None:
@@ -762,6 +784,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 state["runtime_phase_offsets"] = {
                     **phase_offsets, **{phase: (phase_offsets.get(phase, 0) + offset) % 360
                                         for phase, offset in mc_phase_changes.items()}}
+            if phase_overrides:
+                state["runtime_phase_overrides"] = phase_overrides.copy()
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
             if commands := frequency_commands.get(index):
@@ -800,23 +824,37 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):
             runtime[TOPSPIN_DUMMY_COUNT] = buffer_dummies[memory_buffer] = dummies - 1
             iteration = None
+        if track_scans and record.get("topspin_scan_finish"):
+            runtime["nsdone"] += 1
+            if buffer_count > 1:
+                buffer_scans[memory_buffer] = runtime["nsdone"]
+                iteration = None
+            elif iteration:
+                iteration.counters["nsdone"] = iteration.counters.get("nsdone", 0) + 1
         if "topspin_scan_prepare" in record:
             default_dummies = record["topspin_scan_prepare"]
             buffer_dummies.clear()
+            if track_scans:
+                buffer_scans.clear()
+                runtime["nsdone"] = -default_dummies
             iteration = None
         if buffer_count > 1 and (step := record.get("topspin_buffer_step")) is not None:
             memory_buffer = (memory_buffer + step) % buffer_count if step else 0
             runtime[TOPSPIN_DUMMY_COUNT] = buffer_dummies.get(memory_buffer, default_dummies)
+            if track_scans:
+                runtime["nsdone"] = buffer_scans.get(memory_buffer, -default_dummies)
         if (group := record.get("topspin_mc_fid_write")) is not None:
             mc_fid_positions[group] += 1
             iteration = None
         if phase_change := record.get("topspin_mc_phase_change"):
             phase, step = phase_change
+            phase_overrides.pop(phase, None)
             mc_phase_changes[phase] = 0 if step is None else (mc_phase_changes.get(phase, 0) + step) % 360
             iteration = None
         if commands := phase_commands.get(index):
             for operation, register, multiplier, delta_sign, expression in commands:
                 phase = f"ph{register}"
+                phase_overrides.pop(phase, None)
                 operation = operation.casefold()
                 if operation == "r" or delta_sign:
                     degrees = numeric_value(expression, parameters, aliases, values) if delta_sign else 0
@@ -827,6 +865,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     step = phase_increments.get(phase, 90) * int(multiplier or 1)
                     mc_phase_changes[phase] = (mc_phase_changes.get(phase, 0) + (step if operation == "i" else -step)) % 360
             iteration = None
+        if phase_cursors:
+            for phase, operation in phase_pointer_changes(codes[index], phase_cursors):
+                if phase in phase_cursors:
+                    apply_phase_pointer_change(phase, operation, record.get("phase_reset_offset", 0),
+                                               phase_cursors, saved_phase_cursors)
+                    phase_overrides.pop(phase, None)
         for name, operation in register_updates.get(index, ()):
             if operation == "r":
                 initial = integer_value(name, parameters, {}, {})
@@ -886,7 +930,8 @@ class ProgramExecutionView:
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}
         collapsed = live and not getattr(self, "expand_ppg_loops", True)
         relation_lists = {*self.pulseProgramStructure.get("loop_counter_lists", ()),
-                          *self.pulseProgramStructure.get("timed_relation_lists", ())}
+                          *self.pulseProgramStructure.get("timed_relation_lists", ()),
+                          *(name for name, _ in self.pulseProgramStructure.get("rf_phase_lists", {}))}
         planned = fold_counter_blocks(records, parameters, relation_lists) if live else records
         selected = super().select_active_ppg_records(planned, parameters, compiled_lines)
         if not live:

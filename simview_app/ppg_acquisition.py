@@ -236,6 +236,7 @@ def expand_topspin_acquisition(records, parameters):
         else:
             prepared.append(topspin_buffer_record(record, code))
     parameters.setdefault(TOPSPIN_DUMMY_COUNT, 0)
+    parameters.setdefault("nsdone", 0)
     return prepared
 
 

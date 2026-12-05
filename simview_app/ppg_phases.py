@@ -159,6 +159,19 @@ def direct_phase_key(expression):
     return re.sub(r"\s+", "", expression).casefold()
 
 
+def apply_phase_pointer_change(name, operation, reset_offset, cursors, saved):
+    if operation == "inc":
+        cursors[name] += 1
+    elif operation == "dec":
+        cursors[name] -= 1
+    elif operation == "res":
+        cursors[name] = reset_offset
+    elif operation == "store":
+        saved[name] = cursors[name]
+    else:
+        cursors[name] = saved[name]
+
+
 def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
     """Track phase pointers on the displayed instruction stream."""
     phases = {}
@@ -178,7 +191,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             ):
                 event["adc_phase_symbol"] = receiver[1].casefold()
 
-    def phase_entry(symbol, channel, offsets):
+    def phase_entry(symbol, channel, offsets, overrides):
         name = aliases.get(symbol, symbol)
         if candidates := phases.get(name):
             table = candidates.get(channel, candidates.get(0))
@@ -186,21 +199,21 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
                 table = next(iter(candidates.values()))
             if table is not None:
                 position = cursors[name] % len(table)
-                phase = (table[position] + offsets[name]) % 360 if name in offsets else table[position]
+                phase = overrides.get(name, (table[position] + offsets.get(name, 0)) % 360)
                 return phase, position + 1, len(table)
         return None
 
-    def programmed_entry(symbol, channel, offsets):
+    def programmed_entry(symbol, channel, offsets, overrides):
         if not symbol or not PHASE_EXPRESSION.fullmatch(symbol):
-            return phase_entry(symbol, channel, offsets)
+            return phase_entry(symbol, channel, offsets, overrides)
         first = re.match(r"ph\d+", symbol)[0]
-        entry = phase_entry(first, channel, offsets)
+        entry = phase_entry(first, channel, offsets, overrides)
         if entry is None:
             return None
         degrees, position, size = entry
         for sign, target in PHASE_OFFSET.findall(symbol[len(first):]):
             if target.startswith("ph"):
-                component = phase_entry(target, channel, offsets)
+                component = phase_entry(target, channel, offsets, overrides)
                 if component is None:
                     return None
                 offset = component[0]
@@ -215,6 +228,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
     packed_end = -1
     for index, record in enumerate(records):
         offsets = record.get("runtime_phase_offsets", {})
+        overrides = record.get("runtime_phase_overrides", {})
         if (positions := record.get("loop_list_indices")) is not None:
             for name in cursors:
                 cursors[name] = positions.get(name, cursors[name])
@@ -229,10 +243,10 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
                     phase = record.get("runtime_direct_phases", {}).get(direct_phase_key(direct[1]))
                     entry = (phase, 1, 1) if phase is not None else None
                 else:
-                    entry = programmed_entry(symbol, pulse["rf_channel"], offsets)
+                    entry = programmed_entry(symbol, pulse["rf_channel"], offsets, overrides)
                 if entry is not None:
                     pulse["programmed_phase_entry"] = entry
-        if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0, offsets)):
+        if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0, offsets, overrides)):
             event["adc_setup_phase"] = (symbol, entry[0])
         code = record["text"].partition(";")[0]
         changes = []
@@ -241,16 +255,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             if name not in cursors:
                 continue
             previous = cursors[name]
-            if operation == "inc":
-                cursors[name] += 1
-            elif operation == "dec":
-                cursors[name] -= 1
-            elif operation == "res":
-                cursors[name] = record.get("phase_reset_offset", 0)
-            elif operation == "store":
-                saved_cursors[name] = cursors[name]
-            else:
-                cursors[name] = saved_cursors[name]
+            apply_phase_pointer_change(name, operation, record.get("phase_reset_offset", 0), cursors, saved_cursors)
             # The live diagram labels the phase where it is applied to an
             # RF pulse or receiver gate. Pointer updates only affect state.
             if resolve_pulses:

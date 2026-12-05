@@ -1121,6 +1121,27 @@ def test_ppg_topspin_direct_frequency_and_runtime_phase_commands(tmp_path, expan
     assert phases == ([15, 100, 190, 90, 25, 110, 200, 90] if expand else [25, 110, 200, 90])
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_scan_relations_read_and_replace_current_phase_entry(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\n2 1m\n"cnst1=ph1+nsdone*90"\np1 ph=cnst1\n"ph1=(nsdone%8)*30"\np2 ph1\n'
+            '10u ipp1\np3 ph1\ngo=2 ph31\nexit\nph1=0 1 2 3\nph31=0\n')
+    raw = {"NS": "2", "DS": "1", "P": "(1..3)\n20 25 30", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("loop_label") == "Scans")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+    events = viewer.build_full_ppg_schematic_events()
+    phases = [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"]
+    assert phases == ([180, 330, 0, 90, 0, 180, 0, 30, 0] if expand else [0, 30, 0])
+    assert sum(bool(event.get("adc_gate")) for event in events) == (2 if expand else 1)
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

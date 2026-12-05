@@ -123,6 +123,8 @@ Relations can read current list entries and change `.idx` while a loop runs.
 Frequency values in relations use MHz when the channel reference is unambiguous.
 The timing row also shows direct `fq=` changes, including carrier resets.
 RF phase previews use `ph=` expressions and TopSpin `ip`, `dp`, and `rp` commands.
+Pulse-program relations can read and overwrite the current phase-table entry.
+`nsdone` follows the active acquisition buffer and starts at `-DS` for dummy scans.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently
