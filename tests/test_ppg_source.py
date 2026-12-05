@@ -3,6 +3,7 @@ import pytest
 from simview_app.interaction import InteractionMixin
 from simview_app.ppg_execution import ProgramExecutionView, execute_records
 from simview_app.ppg_gradients import ProgramGradientView
+from simview_app.ppg_loops import numeric_value
 from simview_app.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
@@ -311,6 +312,42 @@ def test_ppg_runtime_condition_accepts_fractional_delay_parameters(tmp_path):
     viewer.expand_ppg_loops = False
     events = viewer.build_full_ppg_schematic_events()
     assert [event["text"] for event in events if event.get("duration")] == ["10u"]
+
+
+def test_ppg_topspin_relation_functions_drive_branches_loops_and_timing(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '"d1 = trunc(114, 10) * 1u"\n'
+        '"l0 = sqrt(9) + kronecker_delta(2, 2)"\n'
+        'if "sin(90 * RAD) == 1 && abs(PI * DEG - 180) < 0.00001" {\n'
+        'if "tdmax(12, 9, 3) == 3 && abs(round(1.3, 0.2) - 1.4) < 0.00001" {\n'
+        'repeat, d1\nlo to repeat times l0\n}\n}\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert next(event["count"] for event in events if event["kind"] == "loop") == 4
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [110]
+    assert "Unresolved" not in viewer.execution_status
+
+
+@pytest.mark.parametrize(("expression", "expected"), [
+    ("trunc(-114, 10)", -110), ("round(-1.3, 0.2)", -1.4),
+    ("tdmax(2, 9, 3)", 2), ("kronecker_delta(2, 3)", 0),
+    ("cos(0) + acos(1) + asin(0) + atan(0) + tan(0)", 1),
+    ("exp(log(E)) + log10(100) + pow(2, 3) + LN10", 15.020866921453091),
+])
+def test_ppg_topspin_math(expression, expected):
+    assert float(numeric_value(expression, {}, {}, {})) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("expression", ["sqrt(-1)", "round(1, 0)", "acos(2)", "cos(1, 2)", "random(10, 5)"])
+def test_ppg_unsupported_or_invalid_math_remains_unresolved(expression):
+    assert numeric_value(expression, {}, {}, {}) is None
 
 
 def test_ppg_runtime_delay_and_rf_duration_follow_selected_iteration(tmp_path):

@@ -4,9 +4,9 @@ import ast
 from collections import ChainMap
 from fractions import Fraction
 from functools import lru_cache
+import math
 import operator
 import re
-from math import gcd
 
 import numpy as np
 
@@ -22,11 +22,43 @@ IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
-NUMERIC_FUNCTIONS = {"abs": (abs, 1), "trunc": (int, 1), "max": (max, 2), "min": (min, 2)}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
 )
+
+
+def relation_trunc(value, base=None):
+    if base is None:
+        return int(value)
+    return math.trunc(float(value / base)) * base
+
+
+def relation_round(value, base):
+    multiples = float(value / base)
+    whole = math.trunc(multiples)
+    if abs(multiples - whole) >= 0.5:
+        whole += 1 if multiples > 0 else -1
+    return whole * base
+
+
+def kronecker_delta(left, right):
+    if left.denominator != 1 or right.denominator != 1:
+        raise ValueError("kronecker_delta requires integer arguments")
+    return int(left == right)
+
+
+NUMERIC_CONSTANTS = {
+    "DEG": 180 / math.pi, "E": math.e, "LN10": math.log(10), "PI": math.pi, "RAD": math.pi / 180,
+}
+NUMERIC_FUNCTIONS = {
+    "abs": (abs, (1,)), "trunc": (relation_trunc, (1, 2)),
+    "max": (max, (2,)), "min": (min, (2,)), "round": (relation_round, (2,)),
+    "tdmax": (lambda base, budget, increment: min(base, budget / increment), (3,)),
+    "kronecker_delta": (kronecker_delta, (2,)), "pow": (math.pow, (2,)),
+    **{name: (getattr(math, name), (1,))
+       for name in ("acos", "asin", "atan", "cos", "exp", "log", "log10", "sin", "sqrt", "tan")},
+}
 
 
 def counter_instructions(code):
@@ -99,8 +131,8 @@ def numeric_value(expression, parameters, aliases, runtime):
             operand = evaluate(node.operand, active)
             return -operand if isinstance(node.op, ast.USub) else operand
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-            function, arity = NUMERIC_FUNCTIONS[node.func.id]
-            if len(node.args) != arity:
+            function, arities = NUMERIC_FUNCTIONS[node.func.id]
+            if len(node.args) not in arities:
                 raise ValueError
             return Fraction(function(*(evaluate(argument, active) for argument in node.args)))
         else:
@@ -109,7 +141,7 @@ def numeric_value(expression, parameters, aliases, runtime):
             raise ValueError
         return Fraction(value)
 
-    values = ChainMap(runtime, parameters)
+    values = ChainMap(runtime, parameters, NUMERIC_CONSTANTS)
     try:
         return evaluate(numeric_expression(expression))
     except (KeyError, SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
@@ -204,7 +236,7 @@ def ppg_frequency_offsets(
             if enclosing:
                 end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"])
                 stride = strides[end][name]
-                count = min(loops[end]["count"], len(values) // gcd(stride, len(values)))
+                count = min(loops[end]["count"], len(values) // math.gcd(stride, len(values)))
                 indices = (cursors[name] + stride * np.arange(count)) % len(values)
                 selected = values[indices]
             else:
