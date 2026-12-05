@@ -472,6 +472,54 @@ def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(t
     assert "not-saved.incl" in notes and "inactive.incl" not in notes
 
 
+def test_ppg_saved_topspin_selects_subroutine_name_and_class(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$SUBNAM1= <Prepare>\n##$P= (1..2)\n20 40\n")
+    (tmp_path / "stages.incl").write_text(
+        "subroutine Prepare:setup() {\n30u\n}\n"
+        "subroutine Prepare:pulse(pulse width, any channel)\n{\nsubr Transmit:pulse(width, channel)\n}\n"
+        "subroutine Transmit:pulse(pulse width, any channel)\n{\n(width ph1):channel\n}\n"
+    )
+    (tmp_path / "pulseprogram").write_text(
+        '#include "stages.incl"\nsubr <$SUBNAM1>:setup()\nsubr <$SUBNAM1>:pulse(p2, f2)\nexit\nph1=1\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events] == pytest.approx([30e-6, 40e-6])
+    assert [(event["source"], event["line"]) for event in events] == [("stages.incl", 2), ("stages.incl", 10)]
+    assert "source_preprocessing_notes" not in viewer.pulseProgramStructure
+
+
+def test_ppg_nested_subroutine_calls_keep_labels_local(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        'subroutine Skip(any dest)\n{\ngoto dest\n}\n'
+        'subroutine Inner(delay width)\n{\nsubr Skip(4)\n99u\n4 width\n}\n'
+        'subroutine Outer(delay width)\n{\n4 subr Inner(width)\nlo to 4 times 2\n}\n'
+        'subr Outer(10u)\nsubr Outer(20u)\n30u\nexit\n'
+    )
+    viewer = Preview()
+    records = expand_subroutines(program_records(text, tmp_path / "sequence.ppg"))
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "sequence.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events if event["kind"] == "delay"] == pytest.approx(
+        [10e-6, 10e-6, 20e-6, 20e-6, 30e-6])
+
+
+def test_ppg_reports_unset_topspin_subroutine_selector(tmp_path):
+    records = program_records('subr <$SUBNAM2>()\n', tmp_path / "sequence")
+    with pytest.raises(ValueError, match=r"SUBNAM2.*sequence:1"):
+        expand_subroutines(records)
+
+
 @pytest.mark.parametrize("continuation", [" ", "\\\n    "])
 def test_ppg_saved_topspin_macro_newlines_schedule_sequential_events(tmp_path, continuation):
     class Preview(ProgramExecutionView, InteractionMixin):

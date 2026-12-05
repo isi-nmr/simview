@@ -20,8 +20,13 @@ from .ppg_topspin_mc import expand_topspin_mc
 LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
 NUMERIC_LABEL = re.compile(r"^(\d+)(?=\s|;|$)")
 MACRO_LINE_TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|;.*|(\\n)(?!\w)''')
-SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
-CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
+SUBROUTINE_CLASS = r"(?:\s*:\s*(\w+))?"
+SUBROUTINE = re.compile(rf"subroutine\s+(\w+){SUBROUTINE_CLASS}(?:\s*\((.*)\))?\s*(\{{)?", re.I)
+CALL = re.compile(rf"(?:(\w+)\s*,\s*)?subr\s+(\w+|<\s*\$SUBNAM\d+\s*>){SUBROUTINE_CLASS}\s*\((.*)\)", re.I)
+SUBROUTINE_LABEL = re.compile(r"^(\w+)(?=\s*,)")
+SUBROUTINE_BRANCH_LABEL = re.compile(
+    r'"[^"\n]*"|\b((?:goto\s+|lo\s+to\s+|(?:go(?:np)?|rcyc(?:np)?)[1-8]?\s*=\s*))(\w+)\b', re.I,
+)
 LIST_REFERENCE = re.compile(
     r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|power|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
     r"\{\s*(?:(Watt|dB)\s+)?\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
@@ -96,9 +101,11 @@ def call_arguments(text):
     return arguments
 
 
-def expand_subroutines(records):
+def expand_subroutines(records, raw=None):
     """Expand called PPG bodies in program order for SimView's timing evaluator."""
     routines, program = {}, []
+    used_labels = {label[1] for record in records if (label := SUBROUTINE_LABEL.match(record["text"]))}
+    next_label = 0
     active = None
     depth, opened = 0, False
     for record in records:
@@ -108,10 +115,10 @@ def expand_subroutines(records):
             if not declaration:
                 program.append(record)
                 continue
-            name, arguments, brace = declaration.groups()
+            name, category, arguments, brace = declaration.groups()
             formals = [argument.split()[-1] for argument in call_arguments(arguments or "")]
             body = []
-            active = name.casefold()
+            active = (name.casefold(), (category or "").casefold())
             routines[active] = formals, body
             depth, opened = (1, True) if brace else (0, False)
             continue
@@ -119,7 +126,7 @@ def expand_subroutines(records):
             continue
         if not opened:
             if code != "{":
-                raise ValueError(f"Expected a body for PPG subroutine {active}")
+                raise ValueError(f"Expected a body for PPG subroutine {active[0]}")
             depth, opened = 1, True
             continue
         if not QUOTED_RELATION.fullmatch(record["text"]):
@@ -129,32 +136,66 @@ def expand_subroutines(records):
         else:
             body.append(record)
     if active is not None:
-        raise ValueError(f"Unclosed PPG subroutine {active}")
+        raise ValueError(f"Unclosed PPG subroutine {active[0]}")
 
-    def expand(sequence, substitutions, stack):
+    def local_labels(body):
+        nonlocal next_label
+        labels = {}
+        for record in body:
+            label = SUBROUTINE_LABEL.match(record["text"])
+            if label and label[1] not in labels:
+                while (name := f"__ppg_local_{next_label}") in used_labels:
+                    next_label += 1
+                labels[label[1]] = name
+                next_label += 1
+        return labels
+
+    def expand(sequence, substitutions, labels, stack):
         for record in sequence:
-            text = record["text"]
+            code, delimiter, comment = record["text"].partition(";")
+            original_code = code
+            if labels:
+                code = SUBROUTINE_LABEL.sub(lambda match: labels.get(match[1], match[1]), code)
+                code = SUBROUTINE_BRANCH_LABEL.sub(
+                    lambda match: match[1] + labels.get(match[2], match[2]) if match[1] else match[0], code,
+                )
+            text = code + delimiter + comment
             if substitutions:
-                text = re.sub(r"\b[A-Za-z_]\w*\b", lambda m: substitutions.get(m[0], m[0]), text)
+                text = re.sub(r"\b[A-Za-z_]\w*\b", lambda match: substitutions.get(match[0], match[0]), text)
+            if text != record["text"]:
                 record = {**record, "text": text}
-            code = text.partition(";")[0].strip()
-            call = CALL.fullmatch(code)
+            call = CALL.fullmatch(text.partition(";")[0].strip())
             if not call:
                 yield record
                 continue
-            name, arguments = call.groups()
-            key = name.casefold()
+            label, name, category, arguments = call.groups()
+            location = f"{record['source']}:{record['line']}"
+            if name.startswith("<"):
+                selector = name.strip("<> \t")[1:].upper()
+                name = parameter_text((raw or {}).get(selector, "")).strip()
+                if not re.fullmatch(r"\w+", name):
+                    raise ValueError(f"Unresolved PPG subroutine selector {selector} at {location}")
+            key = (name.casefold(), (category or "").casefold())
+            qualified_name = f"{name}:{category}" if category else name
             if key not in routines or key in stack:
-                raise ValueError(f"Cannot expand PPG subroutine {name} at {record['source']}:{record['line']}")
+                raise ValueError(f"Cannot expand PPG subroutine {qualified_name} at {location}")
             formals, body = routines[key]
             arguments = call_arguments(arguments)
             if len(formals) != len(arguments):
-                raise ValueError(f"Unexpected arguments for PPG subroutine {name}")
+                raise ValueError(f"Unexpected arguments for PPG subroutine {qualified_name} at {location}")
+            if label:
+                yield {**record, "text": f"{label},"}
             yield {**record, "text": f"; exec_begin {name}"}
-            yield from expand(body, dict(zip(formals, arguments)), (*stack, key))
+            # A caller can pass a local label as an `any` argument. Only
+            # rename the argument where the callee uses it as a branch target.
+            forwarded = {}
+            if labels and (original_call := CALL.fullmatch(original_code.strip())):
+                forwarded = {formal: labels[actual] for formal, actual in zip(formals, call_arguments(original_call[4]))
+                             if actual in labels}
+            yield from expand(body, dict(zip(formals, arguments)), {**forwarded, **local_labels(body)}, (*stack, key))
             yield {**record, "text": f"; exec_end {name}"}
 
-    return list(expand(program, {}, ()))
+    return list(expand(program, {}, {}, ()))
 
 
 def parameter_values(raw):

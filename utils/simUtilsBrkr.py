@@ -120,7 +120,7 @@ def read_pulse_program_structure(
         records = program_records(source_text, source)
         if source_topspin:
             try:
-                records = expand_subroutines(records)
+                records = expand_subroutines(records, raw)
             except ValueError as error:
                 notes = (*notes, str(error))
         for folder in folders:
