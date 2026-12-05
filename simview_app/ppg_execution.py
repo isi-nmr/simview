@@ -373,7 +373,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     timed = timing_targets(codes)
     if not branches and not jumps and not timed and not any(
-            record.get("unsupported_relation") or record.get("topspin_acquisition") for record in records):
+            record.get("unsupported_relation") or record.get("topspin_acquisition")
+            or record.get("unsupported_topspin_adc") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
     timing = {name.casefold(): parameters.get(name) for name in timed}
@@ -498,6 +499,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         record = records[index]
         if record.get("unsupported_relation"):
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
+        if record.get("unsupported_topspin_adc"):
+            raise ValueError(f"Parallel ADC gates need a shared delay at {record['source']}:{record['line']}")
         if record.get("relation_start"):
             temporaries.clear()
         values = ChainMap(temporaries, runtime) if "relation_start" in record else runtime

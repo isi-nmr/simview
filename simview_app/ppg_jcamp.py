@@ -46,6 +46,23 @@ def read_topspin_acquisition(directory):
             continue
         if 0 < bandwidth < float("inf"):
             raw[f"inf{axis}"] = str(1 / bandwidth)
+    try:
+        experiment_numbers = numeric_values(raw.get("MULEXPNO", ""), int, 128)
+    except ValueError:
+        experiment_numbers = []
+    for channel, expno in enumerate(experiment_numbers[1:8], 2):
+        if expno <= 0:
+            continue
+        name = f"aq{channel}"
+        raw[name] = "unavailable"
+        try:
+            receiver = read_parameters(directory.parent / str(expno) / "acqus")
+            width = float(receiver["SW_h"])
+            samples = int(receiver["TD"])
+        except (OSError, KeyError, ValueError):
+            continue
+        if 0 < width < float("inf") and samples > 0:
+            raw[name] = str(samples * (0.5 / width))
     return raw
 
 

@@ -107,6 +107,9 @@ follows the selected command.
 Explicit `adc` and `ACQ_START` open a gate at the acquisition point. A
 separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
 `eosc`/`eoscnp` finish one scan without adding a loop.
+Parallel receivers that share a pre-scan delay get separate ADC lanes.
+Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
+individual gate durations when the linked experiments are available.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the

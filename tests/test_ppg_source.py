@@ -515,6 +515,48 @@ def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path
     assert [event["adc_start"] for event in events if event.get("adc_gate")] == ["rx1", "rx2"]
 
 
+@pytest.mark.parametrize("start", [
+    "ACQ_START1(ph29,ph30) ACQ_START2(ph29,ph31)",
+    "(de adc1 ph30 syrec1) (1u 1u ph29:r):f1 (de adc2 ph31 syrec2) (1u 1u ph29:r):f2",
+])
+def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, start):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    first, second = tmp_path / "1", tmp_path / "2"
+    first.mkdir()
+    second.mkdir()
+    (first / "acqus").write_text(
+        "##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n##$NS= 2\n##$MULEXPNO= (0..1)\n0 2\n"
+    )
+    (second / "acqus").write_text("##$TD= 24\n##$SW_h= 2000\n")
+    (first / "pulseprogram").write_text(
+        f'zd\n2 1m\n{start}\n(aq1) (aq2)\neoscnp2\nrcyc=2\nexit\nph30=0 1\nph31=2 3\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    gates = [event for event in events if event.get("adc_gate")]
+    assert [event["adc_start"] for event in gates] == ["rx1", "rx2"] * 2
+    assert [event["adc_gate"] for event in gates] == pytest.approx([0.004, 0.006] * 2)
+    assert [event["adc_phase"] for event in gates] == [("ph30", 0), ("ph31", 180), ("ph30", 90), ("ph31", 270)]
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx(0.0170256)
+    clock = 0.0
+    starts = []
+    for event in events:
+        if event.get("adc_gate"):
+            starts.append(clock)
+        clock += event.get("duration") or 0
+    assert starts == pytest.approx([0.00401, 0.00401, 0.0110228, 0.0110228])
+    (second / "acqus").unlink()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
+    events = viewer.build_full_ppg_schematic_events()
+    missing = [event for event in events if event.get("adc_start") == "rx2"]
+    assert len(missing) == 2 and all(event.get("adc_gate") is None for event in missing)
+    assert all(event.get("duration") is None for event in events if event.get("duration_token") == "aq1, aq2")
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

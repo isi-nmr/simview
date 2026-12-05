@@ -26,7 +26,7 @@ def cursor_channels_at(plot, y):
         return ["Timing"]
     channels = []
     for channel, lane in getattr(plot, "cursor_lanes", {}).items():
-        if channel == "ADC":
+        if channel == "ADC" or channel.startswith("ADC "):
             inside = lane - .12 <= y < lane + .5
         elif channel in ("RF", "RF phase"):
             inside = lane - .08 <= y < lane + .86

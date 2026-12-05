@@ -932,6 +932,8 @@ class InteractionMixin:
                     event["duration"] = resolved_duration
                 if re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
                     event["adc_gate"] = structure.get("adc_gate_durations", {}).get(duration_token.casefold())
+            if wait := record.get("topspin_wait_label"):
+                event.update(duration_token=wait, text=record["source_text"])
             if record_index in gcon_blocks:
                 event["gcon_control"] = gcon_blocks[record_index]
             if kind == "gradient":
@@ -1408,10 +1410,11 @@ class InteractionMixin:
         axis.setTicks([sorted(ticks)])
 
     @staticmethod
-    def ppg_channel_layout(shown: Collection[str], combine_gradients: bool) -> tuple[dict[str, float], list[tuple[float, str]]]:
-        lanes: dict[str, float] = {"ADC": 0.0} if "ADC" in shown else {}
+    def ppg_channel_layout(shown: Collection[str], combine_gradients: bool, receivers=()) -> tuple[dict[str, float], list[tuple[float, str]]]:
+        adc = [f"ADC {receiver.title()}" for receiver in receivers] if len(receivers) > 1 else ["ADC"]
+        lanes: dict[str, float] = {name: float(index) for index, name in enumerate(adc)} if "ADC" in shown else {}
         gradients = [axis for axis in _PPG_GRADIENTS if axis in shown]
-        position = 1.0 if lanes else 0.5
+        position = float(len(lanes)) if lanes else 0.5
         if combine_gradients and gradients:
             lanes.update(dict.fromkeys(gradients, position))
             position += 1.0
@@ -1634,8 +1637,10 @@ class InteractionMixin:
             recorded_candidates, self.__dict__.get("pulseProgramTimeline"),
             schematic_rf_channels(getattr(self, "channels", [])) if recorded_candidates else {},
         )
+        receivers = sorted({"rx1" if event["topspin_receiver"] == "job0" else event["topspin_receiver"]
+                            for event in events if event.get("topspin_acquisition")})
         lanes, ticks = self.ppg_channel_layout(
-            _PPG_CHANNELS if shown_channels is None else shown_channels, combine_gradients,
+            _PPG_CHANNELS if shown_channels is None else shown_channels, combine_gradients, receivers,
         )
         self.configure_schematic_lanes(plot, ticks)
         plot.cursor_lanes = lanes
@@ -1764,21 +1769,30 @@ class InteractionMixin:
             duration = event.get("duration")
             if duration is not None and duration > 0 and kind != "rf":
                 event_times.update((physical_start, physical_end))
+            receiver = event.get("topspin_receiver", "")
+            if receiver == "job0":
+                receiver = "rx1"
+            adc_lane = f"ADC {receiver.title()}" if len(receivers) > 1 and receiver.startswith("rx") else "ADC"
+            phase = event.get("adc_phase")
             if (gate := event.get("adc_gate")) is not None and gate > 0:
                 event_times.update((physical_start, physical_start + gate))
-                if "ADC" in lanes:
-                    caption = f"ADC · {self.format_ppg_duration(gate)}"
+                if adc_lane in lanes:
+                    caption = f"{adc_lane} · {self.format_ppg_duration(gate)}"
                     if event.get("adc_nominal_duration"):
                         caption += " (nominal)"
-                    self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption)
+                    if phase is not None and adc_lane != "ADC":
+                        caption += f" · {phase[1]:g}° ({phase[0]})"
+                    self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption,
+                                               channel=adc_lane, base=lanes[adc_lane])
             elif event.get("adc_start"):
                 event_times.add(physical_start)
-                if "ADC" in lanes:
-                    caption = "ADC timing unavailable"
-                    curve = plot.plot([left, left], [.06, .48], pen=placeholder_pen)
+                if adc_lane in lanes:
+                    caption = f"{adc_lane} timing unavailable"
+                    base = lanes[adc_lane]
+                    curve = plot.plot([left, left], [base + .06, base + .48], pen=placeholder_pen)
                     curve.setToolTip(f"ADC placeholder: {caption}\n{text}")
-                    cursor_samples(curve, "ADC", [left, left], caption)
-            if (phase := event.get("adc_phase")) is not None and "ADC" in lanes:
+                    cursor_samples(curve, adc_lane, [left, left], caption)
+            if phase is not None and adc_lane == "ADC" and adc_lane in lanes:
                 symbol, degrees = phase
                 annotate_timing(f"Rx {event['adc_start']} phase", f"{degrees:g}°",
                                 f"Programmed receiver phase · {symbol}", _RF_PHASE_COLOR, left, right, event)
@@ -2448,13 +2462,14 @@ class InteractionMixin:
         return [states[axis] for axis in colors]
 
     @staticmethod
-    def render_ppg_adc_window(plot: pg.PlotWidget, left: float, right: float, caption: str) -> None:
-        curve = plot.plot([left, right], [.28, .28], pen=pg.mkPen(_ADC_COLOR, width=3),
-                          fillLevel=.06, brush=pg.mkBrush(70, 120, 210, 110))
-        cursor_samples(curve, "ADC", [left, right], "Acquiring")
+    def render_ppg_adc_window(plot: pg.PlotWidget, left: float, right: float, caption: str,
+                              *, channel="ADC", base=0.0) -> None:
+        curve = plot.plot([left, right], [base + .28, base + .28], pen=pg.mkPen(_ADC_COLOR, width=3),
+                          fillLevel=base + .06, brush=pg.mkBrush(70, 120, 210, 110))
+        cursor_samples(curve, channel, [left, right], "Acquiring")
         curve.setToolTip(caption)
         item = pg.TextItem(caption, color=_ADC_COLOR, anchor=(.5, 1.0))
-        item.setPos((left + right) * .5, .38)
+        item.setPos((left + right) * .5, base + .38)
         plot.addItem(item)
 
     def add_schematic_hover_region(

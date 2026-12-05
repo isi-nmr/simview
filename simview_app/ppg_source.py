@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import re
 
-from .ppg_acquisition import expand_topspin_acquisition, receiver_jobs
+from .ppg_acquisition import TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
@@ -310,6 +310,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     delay_names = [*delays, *delay_lists]
     if "aq" in parameters:
         delay_names.append("aq")
+    delay_names.extend(name for name in parameters if name.startswith(TOPSPIN_AQ_TOKEN))
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
                      initial_timing=initial_timing,

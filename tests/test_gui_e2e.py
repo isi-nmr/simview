@@ -1159,6 +1159,32 @@ def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
     plot.close()
 
 
+def test_full_ppg_parallel_receivers_have_separate_cursor_lanes(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    text = "ACQ_START1(ph29,ph30) ACQ_START2(ph29,ph31)\n(aq1) (aq2)\nexit\nph30=0\nph31=2\n"
+    raw = {"TD": "8", "SW_h": "1000", "DE": "10", "aq2": "0.006"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("demo")), raw, "demo")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    gui.expand_ppg_loops = False
+    plot = pg.PlotWidget()
+    gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+    first, second = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC Rx")]
+    left, first_end = first.getData()[0]
+    second_left, second_end = second.getData()[0]
+    assert left == second_left
+    assert [plot.cursor_time_from_x(position) for position in (left, first_end, second_end)] == pytest.approx(
+        [0.00001, 0.00401, 0.00601],
+    )
+    for channel, curve in (("ADC Rx1", first), ("ADC Rx2", second)):
+        x_values, y_values = curve.getData()
+        assert waveform_values_at(plot, x_values.mean(), y_values[0])[:2] == (channel, {channel: "Acquiring"})
+    assert "180°" in second.toolTip()
+    plot.close()
+
+
 def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []
