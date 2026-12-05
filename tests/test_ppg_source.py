@@ -487,18 +487,19 @@ def test_ppg_does_not_collapse_countdown_with_early_exit(tmp_path):
 
 
 @pytest.mark.parametrize(("shots", "total"), [(4, 7), (10000, 10003)])
-def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypatch, shots, total):
+@pytest.mark.parametrize("segment_closer", ['lo to segment times 2', '"seg += 1"\nif "seg < 2" goto segment'])
+def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypatch, shots, total, segment_closer):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
 
     text = (
         'define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6, 7}\n'
         f'define loopcounter Total = {{{total}}}\n'
-        '"total = 0"\nsegment, 1u\n"shot = 0"\n'
+        '"total = 0"\n"seg = 0"\nsegment, 1u\n"shot = 0"\n'
         'acq, 10u grad_ramp{Phase,0,0}\n0u Phase.inc\n'
         '"total += 1"\nif "total >= Total" goto done\n'
         f'"shot += 1"\nif "shot < {shots}" goto acq\n'
-        'lo to segment times 2\n'
+        f'{segment_closer}\n'
         'done, 30u grad_ramp{Phase,0,0}\nexit\n'
     )
     viewer = Preview()
@@ -522,6 +523,10 @@ def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypat
     assert (last["count"], last["iteration"]) == (3, 2)
     assert gradient_indices(events) == [total - 1, total]
     if shots == 4:
+        if segment_closer.startswith('"'):
+            viewer.ppg_expanded_loops = {outer["selection_key"]: None}
+            events = viewer.build_full_ppg_schematic_events()
+            assert gradient_indices(events) == [3, 6, 7]
         viewer.expand_ppg_loops = True
         assert gradient_indices(viewer.build_full_ppg_schematic_events()) == list(range(total + 1))
 

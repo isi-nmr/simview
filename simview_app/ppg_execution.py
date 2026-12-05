@@ -168,8 +168,10 @@ def unit_counter_guard(expression, update, *, exits=False):
     return None
 
 
-def unit_counter_count(guard):
+def unit_counter_count(guard, initial=None):
     counter, operator_name, bound, step = guard
+    if initial is not None:
+        counter = f"({initial})"
     distance = f"{counter} - ({bound})" if step < 0 else f"({bound}) - {counter}"
     # A strict guard needs the ceiling, and an inclusive guard runs once
     # past an exact match. The body always runs once before either test.
@@ -188,7 +190,12 @@ def fold_linear_counter_loops(records):
     labels = {}
     edges = {}
     candidates = []
+    previous_code = {}
+    previous = -1
     for index, code in enumerate(codes):
+        previous_code[index] = previous
+        if code:
+            previous = index
         if label := LABEL.match(code):
             labels[label[1]] = index
         if jump := re.search(r"\bgoto\s+(\w+)\s*$", code, re.I):
@@ -199,6 +206,7 @@ def fold_linear_counter_loops(records):
             edges[index] = labels.get(counted[2])
 
     planned = records
+    limited = {}
     for end, start, guard in candidates:
         tail = [index for index in range(start + 1, end) if codes[index]]
         if not tail or not (close_guard := unit_counter_guard(guard[1], codes[tail[-1]])):
@@ -210,6 +218,7 @@ def fold_linear_counter_loops(records):
         dependencies.update(counter_references((counter,), aliases))
         update = tail[-1]
         exit_index = None
+        nested_updates = ()
         count = unit_counter_count(close_guard)
         exit_target = edges.get(tail[-2]) if len(tail) >= 3 else None
         if (exit_target is not None and exit_target > end
@@ -222,6 +231,31 @@ def fold_linear_counter_loops(records):
             dependencies.update(counter_references((exit_counter,), aliases) | exit_dependencies)
             update, exit_index = tail[-3:-1]
             count = f"min({count}, {unit_counter_count(exit_guard)})"
+        elif len(tail) >= 2 and tail[-2] in limited:
+            inner_end = tail[-2]
+            inner_start, inner_update, inner_exit, inner_close, inner_limit = limited[inner_end]
+            reset = previous_code[inner_start]
+            if reset <= start or not (assignment := ASSIGNMENT.fullmatch(codes[reset])):
+                continue
+            inner_counter, _, inner_bound, _ = inner_close
+            limit_counter, _, limit_bound, _ = inner_limit
+            if assignment[1] != inner_counter or assignment[2]:
+                continue
+            bounds = counter_references((assignment[3], inner_bound, limit_bound), aliases)
+            inner_counters = {inner_counter, limit_counter}
+            if inner_counters & dependencies or (inner_counters | {counter}) & bounds:
+                continue
+            if any(start <= source < reset and target is not None and target > reset
+                   for source, target in edges.items()):
+                continue
+            dependencies.update(bounds | counter_references(inner_counters, aliases))
+            shots = unit_counter_count(inner_close, assignment[3])
+            remaining = unit_counter_count(inner_limit)
+            # Each full outer pass consumes a fixed number of shots. The
+            # final partial pass ends at the inner loop's acquisition limit.
+            count = f"min({count}, 1 + trunc(({remaining} - 1) / {shots}))"
+            exit_index = inner_exit
+            nested_updates = (reset, inner_update, previous_code[inner_end])
         pointer_dependencies = {name.casefold() for name in dependencies}
         # A jump may leave the loop or enter between its label and closer. An
         # internal jump must still reach the update before it tests the guard.
@@ -229,12 +263,13 @@ def fold_linear_counter_loops(records):
                or (not start <= source <= end and target is not None and start < target <= end)
                for source, target in edges.items()):
             continue
+        body = (codes[index] for index in range(start, update) if index not in nested_updates)
         if any((assignment := ASSIGNMENT.fullmatch(code)) and assignment[1] in dependencies
                or (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in pointer_dependencies
                or any(name in dependencies for name, _ in counter_instructions(code))
                or any(name in pointer_dependencies for name, _ in phase_pointer_changes(code, ()))
                or code.casefold() == "exit"
-               for code in codes[start:update]):
+               for code in body):
             continue
         if planned is records:
             planned = list(records)
@@ -243,7 +278,10 @@ def fold_linear_counter_loops(records):
         if exit_index is None:
             planned[end]["counter_guard"] = close_guard
         else:
-            planned[exit_index] = {**records[exit_index], "loop_exit": end}
+            exits = planned[exit_index].get("loop_exits", ())
+            planned[exit_index] = {**records[exit_index], "loop_exits": (*exits, end)}
+            if not nested_updates:
+                limited[end] = start, update, exit_index, close_guard, exit_guard
     return planned
 
 
@@ -481,14 +519,15 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     iteration = None
         elif index in jumps:
             jump = jumps[index]
+            loop_exits = record.get("loop_exits", ())
             take_jump = True
             if jump.condition is not None:
                 outcome = numeric_value(jump.condition, parameters, aliases, runtime)
                 if outcome is None:
                     raise ValueError(f"Unresolved condition {jump.condition} at {record['source']}:{record['line']}")
                 take_jump = bool(outcome)
-                # This loop's entry count already includes its own early exit.
-                if iteration and record.get("loop_exit") != iteration.end:
+                # These loops' entry counts already include the early exit.
+                if iteration and iteration.end not in loop_exits:
                     if jump.comparison is None:
                         iteration = None
                     else:
@@ -500,7 +539,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             right_value = numeric_value(right, parameters, aliases, runtime)
                             iteration.guards.append((left, left_value, compare, right, right_value))
             if take_jump:
-                if (end := record.get("loop_exit")) is not None:
+                for end in loop_exits:
                     # The final shot skips the normal closer but still ends
                     # the loop at this point in the displayed sequence.
                     current, count = counted_state(end)

@@ -91,9 +91,10 @@ Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, an
 Counted loops take their count at entry. A zero count skips the body when the
 loop closer is unambiguous.
 Backward jumps with an invariant bound and one unconditional counter step
-can be collapsed and navigated like counted loops. A second counter in
-the loop tail can end a segment early, with the final segment showing only
-its executed shots. Other early exits execute as explicit branches.
+can be collapsed and navigated like counted loops. With fixed shots per
+segment, the segment and shot loops can be navigated independently. The
+final segment shows only its executed shots. Other early exits execute as
+explicit branches.
 The preview reports unresolved conditions and stops at its instruction limit.
 Comments, blank lines, and structural records do not consume the collapsed
 diagram's display budget.
