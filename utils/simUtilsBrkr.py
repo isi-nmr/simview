@@ -78,7 +78,7 @@ def read_pulse_program_structure(
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
     from simview_app.ppg_acquisition import receiver_jobs
     from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
-    from simview_app.ppg_source import add_saved_program_waveforms, evaluate_program, program_records
+    from simview_app.ppg_source import add_saved_program_waveforms, evaluate_program, program_records, read_counter_list
 
     local_path = Path(sim_path)
     output_path = local_path / "_FCube1.output"
@@ -103,8 +103,15 @@ def read_pulse_program_structure(
         name = Path(pulse_program or parameter_text(raw.get("PULPROG", "")) or source.name).name
         list_directories = tuple(folder / "lists" / "vc" for folder in reversed(folders))
         gradient_directories = tuple(folder / "lists" / "gp" for folder in reversed(folders))
+        nus_schedule = ()
+        if topspin is not None:
+            if (topspin / "nuslist").is_file():
+                nus_schedule = read_counter_list("nuslist", (topspin,))
+            else:
+                list_name = parameter_text(raw.get("NUSLIST", raw.get("NusLIST", "")))
+                nus_schedule = read_counter_list(list_name, (topspin, *list_directories))
         structure = evaluate_program(records, raw, name, counter_list_directories=list_directories,
-                                     gradient_directories=gradient_directories)
+                                     gradient_directories=gradient_directories, nus_schedule=nus_schedule)
         if topspin is not None:
             structure["execute_counted_loops"] = True
         add_saved_program_waveforms(structure, raw, (local_path / "lists/wave",))

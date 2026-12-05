@@ -27,6 +27,18 @@ class McStage:
     label: str
     actions: list
     weight: int = 1
+    dimension: int | None = None
+
+
+def sampling_mode(parameters):
+    mode = str(parameters.get("FnTYPE", "traditional")).casefold().replace("-", " ").replace("_", " ")
+    if mode in {"0", "0.0", "traditional", ""}:
+        return "traditional"
+    if mode in {"2", "2.0", "non uniform sampling", "nus"}:
+        return "nus"
+    if mode in {"1", "1.0", "full(points)", "full (points)"}:
+        return "full"
+    raise ValueError(f"Unsupported TopSpin sampling mode {mode}")
 
 
 def mc_clauses(text):
@@ -168,7 +180,7 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
         stages.append(McStage(inner, "2", label, commands[0], weights[0]))
         point_stage = 1
     stages.append(McStage(outer, f"{td} / 2" if pair else td, f"F{dimension}",
-                          commands[point_stage], weights[point_stage]))
+                          commands[point_stage], weights[point_stage], dimension))
     return stages, calculations
 
 
@@ -201,24 +213,64 @@ def mc_stage_action(source, action, phase_bases):
     return record
 
 
-def expand_indirect_dimensions(source, start, carrier, group, clauses, interleaves, parameters, phase_bases):
+def arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, grid_limits):
+    if mode == "traditional":
+        return stages
+    points = [stage for stage in stages if stage.dimension is not None]
+    inner = [stage for stage in stages if stage.dimension is None]
+    if any(stage.actions for stage in points):
+        raise ValueError("Advanced sampling requires indexed mc calculations")
+    if mode == "full":
+        return inner + points
+    columns = len(points)
+    if not schedule or len(schedule) % columns or any(coordinate < 0 for coordinate in schedule):
+        raise ValueError("Missing or invalid NUS schedule")
+    target = f"__simview_mc_{group}_nus"
+    # Saved TopSpin lists contain descending F dimensions in natural order.
+    by_column = sorted(points, key=lambda stage: stage.dimension, reverse=aqseq != "312")
+    coordinates = {stage.target: schedule[column::columns] for column, stage in enumerate(by_column)}
+    for stage in by_column:
+        limit = grid_limits.get(stage.dimension)
+        if limit is not None and max(coordinates[stage.target]) >= limit:
+            raise ValueError(f"NUS coordinate outside F{stage.dimension} grid")
+    for calculation in calculations:
+        calculation["topspin_mc_schedule"] = target, coordinates
+    return inner + [McStage(target, str(len(schedule) // columns), "NUS points", [],
+                            sum(stage.weight for stage in points))]
+
+
+def expand_indirect_dimensions(source, start, carrier, group, clauses, interleaves, parameters, phase_bases,
+                               mode, schedule, aqseq):
     stages, calculations = [], []
+    grid_limits = {}
     for dimension, clause, arguments in clauses:
         name = f"{group}_{dimension}"
+        original_size = parameters.get(f"NusTD{dimension}")
         if dimension == 0:
             if clause:
                 raise ValueError("Unsupported F0 mode")
             commands, initial = mc_actions(arguments, source, name)
             loops = [McStage(name, "td0", "F0", commands, arguments.count("&") + 1)]
         elif clause in {"PH", "EA"}:
-            loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, parameters,
+            dimension_parameters = parameters
+            if mode != "traditional":
+                if mode == "nus":
+                    if original_size:
+                        dimension_parameters = {**parameters, f"td{dimension}": original_size}
+                if dimension_parameters.get(f"FnMODE{dimension}") in {3, "tppi", "TPPI"}:
+                    raise ValueError("Advanced sampling with TPPI is unavailable")
+                if re.search(r"\b(?:[idr](?:p|d)\d+|[id]grad)\b", arguments, re.I):
+                    raise ValueError("Advanced sampling requires indexed mc calculations")
+            loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, dimension_parameters,
                                                     phase_bases, multidimensional=len(clauses) > 1)
         elif clause == "QF":
             commands, initial = mc_actions(arguments, source, name)
             actions = [command for command in commands if command.casefold() != "zd"]
-            loops = [McStage(name, f"td{dimension}", f"F{dimension}", actions)]
+            loops = [McStage(name, f"td{dimension}", f"F{dimension}", actions, dimension=dimension)]
         else:
             raise ValueError("Unsupported mc mode")
+        if mode == "nus" and isinstance(original_size, (int, float)) and original_size > 0 and dimension not in interleaves:
+            grid_limits[dimension] = original_size / (2 if len(loops) > 1 else 1)
         if dimension in interleaves:
             inner_loops = interleave_stages(name, dimension, interleaves[dimension])
             divisor = " * ".join(f"({stage.count})" for stage in inner_loops)
@@ -226,6 +278,7 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
             stages.extend(inner_loops)
         stages.extend(loops)
         calculations.extend(initial)
+    stages = arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, grid_limits)
 
     label = LABEL.match(start["text"])
     rest = start["text"][label.end():].partition(";")[0].split(maxsplit=1)
@@ -261,7 +314,7 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
     return [{**start, "text": text} for text in before] + calculations, tail
 
 
-def expand_topspin_mc(records, parameters):
+def expand_topspin_mc(records, parameters, nus_schedule=()):
     codes = [record["text"].partition(";")[0].strip() for record in records]
     if not any(MC.fullmatch(code) for code in codes):
         return records
@@ -295,8 +348,12 @@ def expand_topspin_mc(records, parameters):
             if target not in labels:
                 raise ValueError("Unresolved mc target")
             parsed = list(mc_clauses(" ".join(clauses))) or [(0, "", "zd")]
+            advanced_order = aqseq
+            mode = sampling_mode(parameters)
+            if mode != "traditional" and not advanced_order:
+                advanced_order = "312" if parameters.get("AQSEQ") == 1 else "321"
             ordered = sorted((item for item in parsed if item[1] != "I"),
-                             key=lambda item: (item[0] != 0, -item[0] if aqseq == "321" else item[0]))
+                             key=lambda item: (item[0] != 0, -item[0] if advanced_order == "321" else item[0]))
             interleaves = {dimension: args for dimension, mode, args in parsed if mode == "I"}
             dimensions = {dimension for dimension, _, _ in ordered}
             has_f0 = 0 in dimensions
@@ -306,7 +363,7 @@ def expand_topspin_mc(records, parameters):
             if dimensions - {0}:
                 start = labels[target]
                 head, tail = expand_indirect_dimensions(source, records[start], carrier, index, ordered, interleaves,
-                                                        parameters, phase_bases)
+                                                        parameters, phase_bases, mode, nus_schedule, advanced_order)
                 indirect_entries[start] = head
                 replacements[index] = end, tail
                 if has_f0:
@@ -322,8 +379,8 @@ def expand_topspin_mc(records, parameters):
             actions = [mc_stage_action(source, command, phase_bases) for command in commands if command.casefold() != "zd"]
             actions.append({**source, "text": f"lo to {target} times td0",
                             "source_text": source["text"], "loop_label": "F0", "topspin_mc_end": group})
-        except ValueError:
-            replacements[index] = end, [{**source, "unsupported_topspin_mc": True}]
+        except ValueError as error:
+            replacements[index] = end, [{**source, "unsupported_topspin_mc": str(error)}]
         else:
             parameters.setdefault("td0", 1)
             entries[labels[target]].extend(initial)

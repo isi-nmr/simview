@@ -801,6 +801,59 @@ def test_ppg_topspin_interleaves_inside_the_indirect_point(tmp_path):
     assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")] == [180, 180, 270]
 
 
+@pytest.mark.parametrize("sampling", ["1", "2", "nus-reversed"])
+def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path, sampling):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    sparse = sampling != "1"
+    (tmp_path / "acqus").write_text(
+        f"##$FnTYPE= {2 if sparse else 1}\n##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n"
+        "##$DE= 10\n##$D= (0..1)\n5e-6 10e-6\n##$IN= (0..1)\n2e-6 3e-6\n##$P= (1..2)\n20 20\n")
+    for axis in (2, 3):
+        (tmp_path / f"acqu{axis}s").write_text("##$TD= 4\n##$NusTD= 8\n##$FnMODE= 4\n")
+    reverse = sampling != "2"
+    if sparse:
+        (tmp_path / "nuslist").write_text("1 2\n3 0\n0 1\n" if reverse else "2 1\n0 3\n1 0\n")
+    order = "aqseq 312\n" if reverse else ""
+    (tmp_path / "pulseprogram").write_text(
+        order + "ze\n2 1m\nd0\nd1\np1 ph1\np2 ph2\ngo=2\n600u mc #0 to 2\n"
+        "F1PH(calph(ph1), caldel(d0))\nF2PH(calph(ph2), caldel(d1))\nexit\nph1=0\nph2=0\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    points = [(1, 2), (3, 0), (0, 1)] if sparse else [(0, 0), (1, 0), (0, 1), (1, 1)]
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(bool(event.get("adc_gate")) for event in events) == 4 * len(points)
+    delays = [round(event["duration"] * 1e6) for event in events if event["text"] in {"d0", "d1"}]
+    assert delays == [value for first, second in points for _ in range(4) for value in (5 + 2 * first, 10 + 3 * second)]
+    phases = [(0, 0), (90, 0), (0, 90), (90, 90)] if reverse else [(0, 0), (0, 90), (90, 0), (90, 90)]
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")] == [
+        phase for pair in phases * len(points) for phase in pair]
+    if sparse:
+        viewer.expand_ppg_loops = False
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("loop_label") == "NUS points")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+        assert [round(event["duration"] * 1e6) for event in viewer.build_full_ppg_schematic_events()
+                if event["text"] in {"d0", "d1"}] == [11, 10]
+        (tmp_path / "nuslist").write_text("4 4\n")
+        viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+        viewer.build_full_ppg_schematic_events()
+        assert "NUS coordinate outside" in viewer.execution_status
+        (tmp_path / "nuslist").unlink()
+        viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+        viewer.build_full_ppg_schematic_events()
+        assert "Missing or invalid NUS schedule" in viewer.execution_status
+        acqus = tmp_path / "acqus"
+        acqus.write_text(acqus.read_text() + "##$NUSLIST= <test-coordinates>\n")
+        list_folder = tmp_path / "lists" / "vc"
+        list_folder.mkdir(parents=True)
+        (list_folder / "test-coordinates").write_text("1 0\n" if reverse else "0 1\n")
+        viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+        viewer.expand_ppg_loops = True
+        assert sum(bool(event.get("adc_gate")) for event in viewer.build_full_ppg_schematic_events()) == 4
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

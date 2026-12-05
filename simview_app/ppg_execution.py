@@ -509,8 +509,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
         if record.get("unsupported_topspin_adc"):
             raise ValueError(f"Parallel ADC gates need a shared delay at {record['source']}:{record['line']}")
-        if record.get("unsupported_topspin_mc"):
-            raise ValueError(f"Unsupported mc clause at {record['source']}:{record['line']}")
+        if reason := record.get("unsupported_topspin_mc"):
+            raise ValueError(f"Unsupported mc clause at {record['source']}:{record['line']}. {reason}")
         if record.get("relation_start"):
             temporaries.clear()
         values = ChainMap(temporaries, runtime) if "relation_start" in record else runtime
@@ -549,7 +549,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 target, base, points = calculation
                 if base and base not in runtime:
                     runtime[base] = numeric_value(target, parameters, aliases, runtime)
+                schedule_loop, coordinates = record.get("topspin_mc_schedule", (None, {}))
                 for group, point in points:
+                    if group in coordinates:
+                        runtime[point] = coordinates[group][counted_state(mc_loops[schedule_loop])[0]]
+                        continue
                     if group not in mc_loops:
                         raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")
                     runtime[point] = counted_state(mc_loops[group])[0]

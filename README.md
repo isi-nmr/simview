@@ -119,6 +119,9 @@ for QSEQ, TPPI, States, or States-TPPI. FID and quadrature loops can be
 navigated independently of scan loops. Echo and antiecho selections apply
 the corresponding `calgrad` or `calclc` value. Legacy `pN:gpM` commands
 use the saved axis amplitudes and available JCAMP gradient tables.
+For indexed `mc` clauses, `FnTYPE=1` groups quadrature acquisitions by complex point.
+`FnTYPE=2` uses the saved `nuslist` or the named `NUSLIST` and shows its order as
+an independently navigable loop.
 Unsupported clauses and combinations are reported at the source line.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
