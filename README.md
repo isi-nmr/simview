@@ -118,6 +118,10 @@ each use the duration of their named job. `ADC_END_INFOTAG_` preserves
 the programmed completion delay.
 `SWITCH_` marks the receiver job selection at the start of its delay.
 ADC windows identify their job when a program has multiple receiver jobs.
+Input waits such as `trigpe1` and `GRAD_SYNC` mark the programmed delay
+and flag time measurements as approximate. A trigger-dependent jump shows
+its input condition and destination in the schematic. TTL output changes
+appear at the start of their delay, including the expanded `setrtp0` forms.
 Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.

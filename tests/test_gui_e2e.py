@@ -1696,6 +1696,51 @@ def test_full_ppg_marks_receiver_job_switches_at_the_start_of_the_delay(qapp, to
         plot.close()
 
 
+@pytest.mark.parametrize(("ttl_low", "ttl_high"), [("TTL1_LOW", "TTL1_HIGH"), ("setrtp0|6", "setrtp0^6")])
+def test_full_ppg_annotates_external_trigger_wait_and_ttl_transitions(qapp, ttl_low, ttl_high):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    program = (f"15u\n20u trigpe1\n10u {ttl_low}\n{ttl_high}\n"
+               "5u GRAD_SYNC\n25u trignl2\nexit\n")
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("trigger.ppg")), {}, "trigger.ppg")
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems()
+                   if curve.toolTip().startswith(("Trigger input", "TTL output", "Gradient clock"))]
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == [
+            "Trigger input 1 · Rising edge", "TTL output 1 · Low", "TTL output 1 · High",
+            "Gradient clock · Rising edge", "Trigger input 2 · Low level",
+        ]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in markers] == pytest.approx(
+            [15e-6, 35e-6, 45e-6, 45e-6, 50e-6])
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(75e-6)
+        assert plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
+@pytest.mark.parametrize("conditional", ["if trignl1 goto acquire", "if (trignl1) goto acquire"])
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional, expand):
+    gui = GUIapp()
+    gui.expand_ppg_loops = expand
+    program = f"10u\n{conditional}\n20u\nacquire, 30u\nexit\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("IgFLASHTrig.ppg")), {}, "IgFLASHTrig.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        assert gui.execution_status.startswith("Schematic preview. Runtime trigger trignl1")
+        branch, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Trigger input 1 · Low level")]
+        assert "Branch to acquire" in branch.toolTip()
+        assert plot.cursor_time_from_x(branch.getData()[0][0]) == pytest.approx(10e-6)
+        assert plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+        gui.close()
+
+
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

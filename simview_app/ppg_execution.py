@@ -19,6 +19,7 @@ from .ppg_phases import (
     phase_pointer_changes, phase_program_increments, phase_tables_by_name,
 )
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands, watts_power
+from .ppg_signals import TRIGGER_JUMP, describe_trigger_branch
 from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
@@ -398,6 +399,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if destination is None:
                 raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
             jumps[index] = Jump(destination)
+        elif trigger := TRIGGER_JUMP.fullmatch(code):
+            raise ValueError(describe_trigger_branch(trigger))
         elif index in loops:
             loop = loops[index]
             start = loop["start_record_index"]
@@ -1060,8 +1063,12 @@ class ProgramExecutionView:
         setup_cycle = any(record.get("setup_cycle_end") for record in selected)
         setup_status = "Preview shows one setup cycle. The scanner repeats it until setup ends."
         if collapsed:
+            trigger = next((match for record in selected
+                            if (match := TRIGGER_JUMP.fullmatch(record["text"].partition(";")[0].strip()))), None)
             if self.unresolved_condition is not None:
                 self.execution_status = f"Schematic preview. Unresolved condition {self.unresolved_condition}."
+            elif trigger:
+                self.execution_status = f"Schematic preview. {describe_trigger_branch(trigger)}."
             elif setup_cycle:
                 self.execution_status = setup_status + " Time measurements cover displayed iterations."
             else:

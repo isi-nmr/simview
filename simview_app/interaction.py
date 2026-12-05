@@ -30,6 +30,7 @@ from .ppg_decoupling import (
 )
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
+from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, trigger_label, ttl_labels
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
@@ -860,7 +861,9 @@ class InteractionMixin:
                 continue
             text = str(record.get("text", "")).strip()
             lowered = text.lower()
-            receiver_switch = ADC_SWITCH.search(codes[record_index])
+            code = codes[record_index]
+            receiver_switch = ADC_SWITCH.search(code)
+            trigger_jump = TRIGGER_JUMP.fullmatch(code)
             if marker := MODULE_MARKER.match(text):
                 if marker[1].casefold() == "begin":
                     module_stack.append(marker[2])
@@ -869,8 +872,10 @@ class InteractionMixin:
                 continue
             if not text or text.startswith(";") or re.match(r"define\b", lowered) or text in {"{", "}"}:
                 continue
-            if lowered.startswith(("if", "else", '"')) or re.match(r"\w+\s*=", text):
+            if (not trigger_jump and lowered.startswith(("if", "else", '"'))) or re.match(r"\w+\s*=", text):
                 continue
+            trigger_wait = TRIGGER_WAIT.search(code) if not trigger_jump else None
+            outputs = tuple(ttl_labels(code))
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
             duration_token = self.get_ppg_duration_token(text)
@@ -892,7 +897,7 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif receiver_switch:
+            elif receiver_switch or trigger_jump or trigger_wait or outputs:
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -947,6 +952,18 @@ class InteractionMixin:
                 job = structure.get("receiver_jobs", {}).get(name.casefold())
                 event["receiver_switch"] = (job.title or name) if job else name
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
+                    duration_token = None
+                    event["duration"] = 0.0
+            if trigger_jump or trigger_wait or outputs:
+                if trigger_jump:
+                    event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
+                                        f"Branch to {trigger_jump['target']} depends on the runtime input.")
+                elif trigger_wait:
+                    event["trigger"] = (*trigger_label(trigger_wait[0]),
+                                        "The preview excludes time spent waiting for this input.")
+                if outputs:
+                    event["ttl_outputs"] = outputs
+                if kind == "delay" and not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
             if kind == "rf" and trains:
@@ -1843,6 +1860,7 @@ class InteractionMixin:
             or ("parallel_gradient" in event and event["parallel_gradient"]["duration"] is None)
             or ("gradient_shape_token" in event and event["gradient_shape_duration"] is None)
             or event.get("adc_setup_time_unavailable")
+            or "trigger" in event
             for event in events
         )
         positioned = [(event, float(display_time(start)), float(display_time(end))) for event, start, end in scheduled]
@@ -2035,6 +2053,12 @@ class InteractionMixin:
                 event_times.add(physical_start)
                 annotate_timing("Receiver job", job, "Load receiver settings for the next acquisition.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
+            if trigger := event.get("trigger"):
+                event_times.add(physical_start)
+                annotate_timing(*trigger, _PPG_FREQUENCY_COLOR, left, right, event)
+            for name, value in event.get("ttl_outputs", ()):
+                event_times.add(physical_start)
+                annotate_timing(name, value, "Set the TTL output level.", _PPG_FREQUENCY_COLOR, left, right, event)
             for channel, symbol, degrees in event.get("phase_setup", ()):
                 event_times.add(physical_end)
                 annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°", f"Programmed phase · {symbol}",
