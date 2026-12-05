@@ -120,8 +120,10 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     )
     dynamic_timing = follow_jumps and bool(timing_targets(codes))
     unsupported_relation = follow_jumps and any(record.get("unsupported_relation") for record in records)
-    topspin_acquisition = follow_jumps and any(record.get("topspin_acquisition") or record.get("unsupported_topspin_adc")
-                                               for record in records)
+    topspin_acquisition = follow_jumps and any(
+        record.get("topspin_acquisition") or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc")
+        for record in records
+    )
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
     if not (starts or forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition):

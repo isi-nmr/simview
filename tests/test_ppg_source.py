@@ -557,6 +557,75 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     assert all(event.get("duration") is None for event in events if event.get("duration_token") == "aq1, aq2")
 
 
+@pytest.mark.parametrize("clause", ["F1QF(id0)", "F1QF(caldel(d0, +in0))"])
+def test_ppg_topspin_mc_qf_repeats_fids_and_updates_the_indirect_delay(tmp_path, clause):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f'ze\n2 1m\nd0\ngo=2 ph31\n1m mc #0 to 2\n{clause}\nexit\nph31=0 2\n'
+    raw = {"D": "(0..0)\n0.000005", "IN": "(0..0)\n0.000002", "NS": "2", "TD1": "3",
+           "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event["text"] == "d0"] == [5, 5, 7, 7, 9, 9]
+    assert [event["adc_phase"] for event in events if event.get("adc_gate")] == [("ph31", 0), ("ph31", 180)] * 3
+    viewer.expand_ppg_loops = False
+    loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+    assert loops["F1"]["count"] == 3 and loops["Scans"]["count"] == 2
+    viewer.ppg_loop_iterations = {loops["F1"]["selection_key"]: 2}
+    assert [round(event["duration"] * 1e6) for event in viewer.build_full_ppg_schematic_events()
+            if event["text"] == "d0"] == [9]
+
+
+def test_ppg_topspin_mc_f0_keeps_dummy_scans_in_the_first_fid(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = 'ze\n2 1m\ngo=2 ph31\n1m mc #0 to 2 F0(zd)\nexit\nph31=0 2\n'
+    raw = {"NS": "2", "DS": "1", "TD0": "3", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("topspin_dummy", False) for event in events) == 1
+    assert [event["adc_phase"] for event in events if event.get("adc_gate")] == [("ph31", 0), ("ph31", 180)] * 3
+
+
+def test_ppg_topspin_mc_qf_resets_inner_points_and_obeys_aqseq(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('aqseq 321\nze\n2 1m\nd0\nd1\ngo=2\n1m mc #0 to 2 F1QF(caldel(d0))\n'
+            'F2QF(\ncaldel(d1)\n)\nexit\n')
+    raw = {"NS": "1", "TD1": "2", "TD2": "3", "D": "(0..1)\n0.000005 0.000010",
+           "IN": "(0..1)\n0.000002 0.000003", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    delays = [round(event["duration"] * 1e6) for event in events if event["text"] in {"d0", "d1"}]
+    assert delays == [5, 10, 5, 13, 5, 16, 7, 10, 7, 13, 7, 16]
+
+
+def test_ppg_topspin_reports_an_unsupported_mc_mode(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = "ze\n2 1m\ngo=2\n1m mc #0 to 2 F1PH(ip1, id0)\nexit\n"
+    records = program_records(text, tmp_path / "demo")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, {"NS": "1"}, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    viewer.build_full_ppg_schematic_events()
+    assert "Unsupported mc clause at demo:4" in viewer.execution_status
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

@@ -297,6 +297,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     parameters = {**structure["parameters"], **structure.get("loop_values", {})}
     loops = collect_ppg_loops(records, structure, aliases)
     topspin_loops = {record["topspin_scan_end"]: index for index, record in enumerate(records) if "topspin_scan_end" in record}
+    mc_loops = {record["topspin_mc_end"]: index for index, record in enumerate(records) if "topspin_mc_end" in record}
     first_labels = {}
     for index, code in enumerate(codes):
         if label := LABEL.match(code):
@@ -374,7 +375,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     timed = timing_targets(codes)
     if not branches and not jumps and not timed and not any(
             record.get("unsupported_relation") or record.get("topspin_acquisition")
-            or record.get("unsupported_topspin_adc") for record in records):
+            or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
     timing = {name.casefold(): parameters.get(name) for name in timed}
@@ -501,6 +502,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
         if record.get("unsupported_topspin_adc"):
             raise ValueError(f"Parallel ADC gates need a shared delay at {record['source']}:{record['line']}")
+        if record.get("unsupported_topspin_mc"):
+            raise ValueError(f"Unsupported mc clause at {record['source']}:{record['line']}")
         if record.get("relation_start"):
             temporaries.clear()
         values = ChainMap(temporaries, runtime) if "relation_start" in record else runtime
@@ -535,6 +538,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             continue
         if index in assignments:
             name, expression = assignments[index]
+            if calculation := record.get("topspin_mc_point"):
+                group, target, base, point = calculation
+                if group not in mc_loops:
+                    raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")
+                if base not in runtime:
+                    runtime[base] = numeric_value(target, parameters, aliases, runtime)
+                runtime[point] = counted_state(mc_loops[group])[0]
             if name.startswith("$"):
                 number = numeric_value(expression, parameters, aliases, values)
                 if number is None:
