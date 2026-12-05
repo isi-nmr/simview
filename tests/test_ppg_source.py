@@ -486,6 +486,39 @@ def test_ppg_does_not_collapse_countdown_with_early_exit(tmp_path):
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [10, 10, 20]
 
 
+@pytest.mark.parametrize(("initial_bound", "update_bound", "last_phase", "final_phase"), [
+    (0, "", 10000, 10001),
+    (9997, '"Bound -= 2"\n', 10001, 10003),
+])
+def test_collapsed_projection_loop_preserves_countdown_and_pointers(
+        tmp_path, monkeypatch, initial_bound, update_bound, last_phase, final_phase):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        'define list<gradient> Phase = {0, 1, 2}\n'
+        f'"l11 = 1"\n"Bound = {initial_bound}"\nscan, 10u grad_ramp{{Phase,0,0}}\n'
+        f'0u Phase.inc\n"l11 -= 1"\nif "l11 >= Bound" goto scan\n{update_bound}'
+        'lo to scan times 10000\n20u grad_ramp{Phase,0,0}\nexit\n'
+    )
+    viewer = Preview()
+    records = program_records(text, tmp_path / "demo.ppg")
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+
+    events = viewer.build_full_ppg_schematic_events()
+    assert "execution limit" not in viewer.execution_status
+    projection_loop = next(event for event in events if event.get("count") == 10000)
+    for selected, phase in ((0, 0), (9999, last_phase)):
+        viewer.ppg_loop_iterations = {projection_loop["selection_key"]: selected}
+        events = viewer.build_full_ppg_schematic_events()
+        assert [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"] == [
+            phase, final_phase,
+        ]
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

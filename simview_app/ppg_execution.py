@@ -211,7 +211,8 @@ def fold_linear_counter_loops(records):
         if planned is records:
             planned = list(records)
         planned[end] = {**records[end], "text": f"lo to {guard[2]} times max(1, trunc({distance}) + {extra_step})",
-                        "source_text": records[end]["text"], "loop_label": counter}
+                        "source_text": records[end]["text"], "loop_label": counter,
+                        "counter_guard": (counter, operator_name, bound, -1 if operation == "-" else 1)}
     return planned
 
 
@@ -378,6 +379,21 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     def timed_record(record):
         return {**record, "runtime_timing": timing} if timing else record
 
+    def track_count(end, expression, count):
+        if iteration is None:
+            return
+        if count == 1 and (guard := records[end].get("counter_guard")):
+            counter, comparison, bound, step = guard
+            if counter not in aliases and bound not in aliases:
+                left = numeric_value(counter, parameters, aliases, runtime)
+                right = numeric_value(bound, parameters, aliases, runtime)
+                if left is not None and right is not None:
+                    # The count stays one for as long as the test after the
+                    # first counter update stays false.
+                    iteration.guards.append((counter, left + step, COMPARISONS[comparison], bound, right))
+                    return
+        iteration.count_dependencies.update(counter_references((expression,), aliases))
+
     iteration = None
     index = 0
     for _ in range(instruction_limit):
@@ -391,9 +407,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if end in remaining or end in pending_totals:
                 continue
             expression = branches[end][1]
-            if iteration:
-                iteration.count_dependencies.update(counter_references((expression,), aliases))
             count = integer_value(expression, parameters, aliases, runtime)
+            track_count(end, expression, count)
             if count == 0 and end in zero_skip:
                 skipped_end = end
                 break
@@ -467,11 +482,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         elif index in branches:
             start, expression, delay = branches[index]
             if index not in remaining:
-                if iteration and expression is not None:
-                    iteration.count_dependencies.update(counter_references((expression,), aliases))
                 count = pending_totals.pop(index, None)
                 if count is None:
                     count = value(expression, record) if expression is not None else 0
+                    if iteration and expression is not None:
+                        iteration.count_dependencies.update(counter_references((expression,), aliases))
                 if count <= 0:
                     raise ValueError(f"Unresolved loop entry at {record['source']}:{record['line']}")
                 totals[index] = count
