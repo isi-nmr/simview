@@ -645,13 +645,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             dummy_scan = False
             if record.get("topspin_acquisition"):
                 dummies = runtime.get(TOPSPIN_DUMMY_COUNT, 0)
-                if (group := record["topspin_scan_group"]) is not None:
-                    current, _ = counted_state(topspin_loops[group])
+                if (end := topspin_loops.get(record["topspin_scan_group"])) is not None:
+                    current, _ = counted_state(end)
                     dummy_scan = current < dummies
                 elif dummies:
                     dummy_scan = True
-                    runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
-                    iteration = None
+                    if not record.get("topspin_explicit_adc"):
+                        runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
+                        iteration = None
             if observe:
                 if not observe(index, counted_state, None, timing, dummy_scan):
                     return expanded, True
@@ -661,6 +662,9 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 expanded.append(timed_record({**record, "topspin_dummy": True} if dummy_scan else record))
             if codes[index].casefold() == "exit":
                 return expanded, False
+        if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):
+            runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
+            iteration = None
         for name, operation in register_updates.get(index, ()):
             if operation == "r":
                 initial = integer_value(name, parameters, {}, {})

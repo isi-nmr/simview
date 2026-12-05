@@ -307,10 +307,13 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if isinstance(values, list) and values and len(values) % 9 == 0 and np.isfinite(values).all():
             parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()
             break
+    delay_names = [*delays, *delay_lists]
+    if "aq" in parameters:
+        delay_names.append("aq")
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
                      initial_timing=initial_timing,
-                     compiled_delay_lists=delay_lists, delay_names=[*delays, *delay_lists],
+                     compiled_delay_lists=delay_lists, delay_names=delay_names,
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
                      frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,

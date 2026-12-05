@@ -471,6 +471,50 @@ def test_ppg_topspin_single_scan_macros_obey_phase_advance(tmp_path):
     assert not any(event["kind"] == "loop" for event in events)
 
 
+@pytest.mark.parametrize("adc", ["(de adc ph31 syrec) (1u 1u ph30:r):f1", "ACQ_START(ph30,ph31)"])
+def test_ppg_topspin_adc_and_rcyc_keep_the_acquisition_wait_single(tmp_path, adc):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (f'ze\n2 1m\np1 ph1\n{adc}\n'
+            'aq DWELL_GEN\n100u rcyc=2\nexit\nph1=0 1 2 3\nph31=0 2 0 2\n')
+    raw = {"P": "(0..1)\n0 20", "TD": "8", "SW_h": "1000", "DE": "10", "NS": "2", "DS": "2"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "zgadc"), raw, "zgadc")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx(0.02352)
+    assert [event["duration"] for event in events if event.get("duration_token") == "aq"] == pytest.approx([0.004] * 4)
+    gates = [event for event in events if event.get("adc_gate")]
+    assert [event["duration"] for event in gates] == [0, 0]
+    assert [event["adc_gate"] for event in gates] == pytest.approx([0.004, 0.004])
+    assert [event["adc_phase"] for event in gates] == [("ph31", 0), ("ph31", 180)]
+    assert sum(event.get("topspin_dummy", False) for event in events) == 2
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    assert loop["count"] == 4
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 3}
+    gates = [event for event in viewer.build_full_ppg_schematic_events() if event.get("adc_gate")]
+    assert [event["adc_phase"] for event in gates] == [("ph31", 180)]
+
+
+def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\nrepeat, 1u\nadc1 ph1\naq DWELL_GEN\nadc2 ph1\naq DWELL_GEN\n'
+            '100u eoscnp\nlo to repeat times 2\nexit\nph1=0 1\n')
+    raw = {"TD": "8", "SW_h": "1000", "NS": "2", "DS": "1"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("topspin_dummy", False) for event in events) == 2
+    assert [event["adc_start"] for event in events if event.get("adc_gate")] == ["rx1", "rx2"]
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

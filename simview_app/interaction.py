@@ -884,6 +884,8 @@ class InteractionMixin:
                 event["loop_list_indices"] = list_indices
             if record.get("topspin_acquisition"):
                 event.update(topspin_acquisition=True, topspin_dummy=record.get("topspin_dummy", False),
+                             topspin_explicit_adc=record.get("topspin_explicit_adc", False),
+                             topspin_receiver=record.get("topspin_receiver", "job0"),
                              adc_phase_symbol=record.get("topspin_receiver_phase"))
             if kind == "rf":
                 pulses = []

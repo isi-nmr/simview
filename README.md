@@ -104,6 +104,9 @@ TopSpin `go`/`gonp` use the saved scan count and show the receiver gate
 after `DE`. `ze` enables dummy scans and `zd` suppresses them. Single-scan
 `gosc`/`goscnp` use the same timing without a scan loop. Phase advancement
 follows the selected command.
+Explicit `adc` and `ACQ_START` open a gate at the acquisition point. A
+separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
+`eosc`/`eoscnp` finish one scan without adding a loop.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the

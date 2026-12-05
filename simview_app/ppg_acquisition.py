@@ -13,15 +13,43 @@ ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)\s*=\s*(\w+)|(gosc|goscnp)\b)(.*)", re.I)
+TOPSPIN_ADC = re.compile(
+    r"(?:(\w+)\s*,\s*)?(?:\(\s*)?(?:(?!(?:goto|lo|subr|define)\b)(\S+)\s+)?adc([1-8])?\b(.*)", re.I,
+)
+TOPSPIN_ACQ_START = re.compile(r"(?:(\w+)\s*,\s*)?ACQ_START([1-8])?\s*\(\s*ph\d+\s*,\s*(ph\d+)\s*\)", re.I)
+TOPSPIN_SCAN_CYCLE = re.compile(
+    r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(?:(rcyc|rcycnp)\s*=\s*(\w+)|(eosc|eoscnp)\b)(?:\s+.*)?", re.I,
+)
 TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
 TOPSPIN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+(ph\d+))?(?:\s*:\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
 
 
+def topspin_receiver_phase(actions):
+    phase = re.search(r"\bph\d+\b(?!\s*:)", actions.partition(")")[0], re.I)
+    return phase[0].casefold() if phase else None
+
+
+def topspin_scan_closer(record, target, group):
+    return [
+        {**record, "text": f"lo to {target} times ns + {TOPSPIN_DUMMY_COUNT}",
+         "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": group},
+        {**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = 0"'},
+    ]
+
+
 def expand_topspin_acquisition(records, parameters):
     codes = [record["text"].partition(";")[0].strip() for record in records]
-    if not any(TOPSPIN_GO.fullmatch(code) for code in codes):
+    if not any(TOPSPIN_GO.fullmatch(code) or TOPSPIN_ADC.fullmatch(code) or TOPSPIN_ACQ_START.fullmatch(code)
+               for code in codes):
         return records
+    labels = {}
+    cycles = []
+    for index, code in enumerate(codes):
+        if label := re.match(r"(\w+)\s*,", code):
+            labels[label[1]] = index
+        if (cycle := TOPSPIN_SCAN_CYCLE.fullmatch(code)) and cycle[4] in labels:
+            cycles.append((labels[cycle[4]], index))
     prepared = []
     dummies = parameters.get("ds", 0)
     dummies = int(dummies) if isinstance(dummies, (int, float)) and math.isfinite(dummies) and dummies >= 0 else 0
@@ -35,17 +63,38 @@ def expand_topspin_acquisition(records, parameters):
         elif match := TOPSPIN_GO.fullmatch(code):
             label, looped, target, single, actions = match.groups()
             prefix = f"{label}, " if label else ""
-            phase = re.search(r"\bph\d+\b(?!\s*:)", actions, re.I)
             prepared.append({**record, "text": f"{prefix}de"})
             prepared.append({**record, "text": "aq_topspin", "topspin_acquisition": True,
                              "topspin_scan_group": index if looped else None,
-                             "topspin_receiver_phase": phase[0].casefold() if phase else None})
+                             "topspin_receiver_phase": topspin_receiver_phase(actions)})
             advance_phase = (looped or single).casefold() in {"go", "gosc"}
             prepared.append({**record, "text": "3m ippall" if advance_phase else "3m"})
             if looped:
-                prepared.append({**record, "text": f"lo to {target} times ns + {TOPSPIN_DUMMY_COUNT}",
-                                 "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": index})
-                prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = 0"'})
+                prepared.extend(topspin_scan_closer(record, target, index))
+        elif (macro := TOPSPIN_ACQ_START.fullmatch(code)) or (adc := TOPSPIN_ADC.fullmatch(code)):
+            if macro:
+                label, receiver, phase = macro.groups()
+                delay = "de"
+            else:
+                label, delay, receiver, actions = adc.groups()
+                phase = topspin_receiver_phase(actions)
+            prefix = f"{label}, " if label else ""
+            if delay:
+                prepared.append({**record, "text": f"{prefix}{delay}"})
+                prefix = ""
+            group = next((end for start, end in cycles if start <= index < end), None)
+            prepared.append({**record, "text": f"{prefix}aq_topspin", "topspin_acquisition": True,
+                             "topspin_explicit_adc": True, "topspin_scan_group": group,
+                             "topspin_receiver": f"rx{receiver}" if receiver else "job0",
+                             "topspin_receiver_phase": phase.casefold() if phase else None})
+        elif match := TOPSPIN_SCAN_CYCLE.fullmatch(code):
+            label, delay, looped, target, single = match.groups()
+            prefix = f"{label}, " if label else ""
+            phase_step = " ippall" if (looped or single).casefold() in {"rcyc", "eosc"} else ""
+            prepared.append({**record, "text": f"{prefix}{delay or '1.4u'}{phase_step}",
+                             "topspin_scan_finish": not looped})
+            if looped:
+                prepared.extend(topspin_scan_closer(record, target, index))
         elif match := TOPSPIN_PULSE.fullmatch(code):
             label, pulse, phase, channel = match.groups()
             prefix = f"{label}, " if label else ""
@@ -122,11 +171,16 @@ def attach_receiver_gates(events, structure):
             duration = parameters.get("aq")
             if not isinstance(duration, (int, float)) or not math.isfinite(duration) or duration <= 0:
                 duration = None
-            event["duration"] = duration or 0.0
+            explicit = event.get("topspin_explicit_adc")
+            event["duration"] = 0.0 if explicit else duration or 0.0
+            if explicit:
+                event.pop("duration_token", None)
             if event.get("topspin_dummy"):
-                event.update(kind="delay", duration_token="aq")
+                event["kind"] = "delay"
+                if not explicit:
+                    event["duration_token"] = "aq"
             else:
-                event.update(adc_start="job0", adc_gate=duration)
+                event.update(adc_start=event.get("topspin_receiver", "job0"), adc_gate=duration)
                 if phase := event.get("adc_setup_phase"):
                     event["adc_phase"] = phase
             continue
