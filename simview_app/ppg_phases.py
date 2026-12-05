@@ -151,7 +151,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             ):
                 event["adc_phase_symbol"] = receiver[1].casefold()
 
-    def phase_entry(symbol, channel):
+    def phase_entry(symbol, channel, offsets):
         name = aliases.get(symbol, symbol)
         if candidates := phases.get(name):
             table = candidates.get(channel, candidates.get(0))
@@ -159,12 +159,14 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
                 table = next(iter(candidates.values()))
             if table is not None:
                 position = cursors[name] % len(table)
-                return table[position], position + 1, len(table)
+                phase = (table[position] + offsets[name]) % 360 if name in offsets else table[position]
+                return phase, position + 1, len(table)
         return None
 
     markers = []
     packed_end = -1
     for index, record in enumerate(records):
+        offsets = record.get("runtime_phase_offsets", {})
         if (positions := record.get("loop_list_indices")) is not None:
             for name in cursors:
                 cursors[name] = positions.get(name, cursors[name])
@@ -174,9 +176,9 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             packed_end = event["end_record_index"]
         if resolve_pulses and event and event["kind"] == "rf":
             for pulse in event.get("rf_pulses", (event,)):
-                if entry := phase_entry(pulse.get("rf_phase"), pulse["rf_channel"]):
+                if entry := phase_entry(pulse.get("rf_phase"), pulse["rf_channel"], offsets):
                     pulse["programmed_phase_entry"] = entry
-        if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0)):
+        if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0, offsets)):
             event["adc_setup_phase"] = (symbol, entry[0])
         code = record["text"].partition(";")[0]
         changes = []

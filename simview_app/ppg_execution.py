@@ -415,7 +415,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     tracked.update(timed)
     tracked.update(counter_references((increment for updates in timing_updates.values()
                                        for _, increment, operation in updates if operation != "r"), aliases))
-    tracked.update(name for name, _ in assignments.values() if re.fullmatch(r"l\d+", name, re.I))
+    tracked.update(name for index, (name, _) in assignments.items()
+                   if re.fullmatch(r"l\d+", name, re.I) or records[index].get("topspin_mc_phase"))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
         additional = dependencies - tracked
@@ -429,6 +430,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     pending_totals = {}
     runtime = {}
     temporaries = {}
+    phase_offsets = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
         if number is None:
@@ -463,6 +465,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 and not (pointer_changes or pointer_assignments))
 
     def timed_record(record):
+        if phase_offsets:
+            record = {**record, "runtime_phase_offsets": phase_offsets}
         return {**record, "runtime_timing": timing} if timing else record
 
     def publish_timing(names):
@@ -539,18 +543,25 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if index in assignments:
             name, expression = assignments[index]
             if calculation := record.get("topspin_mc_point"):
-                group, target, base, point = calculation
-                if group not in mc_loops:
-                    raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")
-                if base not in runtime:
+                target, base, points = calculation
+                if base and base not in runtime:
                     runtime[base] = numeric_value(target, parameters, aliases, runtime)
-                runtime[point] = counted_state(mc_loops[group])[0]
+                for group, point in points:
+                    if group not in mc_loops:
+                        raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")
+                    runtime[point] = counted_state(mc_loops[group])[0]
+                iteration = None
             if name.startswith("$"):
                 number = numeric_value(expression, parameters, aliases, values)
                 if number is None:
                     raise ValueError(f"Unresolved temporary {name} at {record['source']}:{record['line']}")
                 temporaries[name] = int(bool(number)) if name.startswith("$b") else number
                 iteration = None
+            elif phase := record.get("topspin_mc_phase"):
+                offset = numeric_value(expression, parameters, aliases, values)
+                if offset is None:
+                    raise ValueError(f"Unresolved mc phase {phase} at {record['source']}:{record['line']}")
+                phase_offsets = {**phase_offsets, phase: float(offset % 360)}
             elif name in timed:
                 seconds = numeric_value(expression, parameters, aliases, values)
                 try:
@@ -667,7 +678,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                         runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
                         iteration = None
             if observe:
-                if not observe(index, counted_state, None, timing, dummy_scan):
+                if not observe(index, counted_state, None, timing, dummy_scan, phase_offsets):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)

@@ -626,6 +626,36 @@ def test_ppg_topspin_reports_an_unsupported_mc_mode(tmp_path):
     assert "Unsupported mc clause at demo:4" in viewer.execution_status
 
 
+@pytest.mark.parametrize(("mode", "delays", "phases"), [
+    ("2", [5, 6, 7, 8], [0, 90, 0, 90]),
+    ("3", [5, 6, 7, 8], [0, 90, 180, 270]),
+    ("4", [5, 5, 7, 7], [0, 90, 0, 90]),
+    ("5", [5, 5, 7, 7], [0, 90, 180, 270]),
+])
+@pytest.mark.parametrize("clause", ["F1PH(ip1, id0)", "F1PH(calph(ph1), caldel(d0, +in0))"])
+def test_ppg_topspin_mc_phase_sensitive_fids_follow_fnmode(tmp_path, mode, delays, phases, clause):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    first, indirect = tmp_path / "acqus", tmp_path / "acqu2s"
+    first.write_text("##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$D= (0..0)\n0.000005\n"
+                     "##$IN= (0..0)\n0.000002\n##$P= (0..1)\n0 20\n##$DE= 10\n")
+    indirect.write_text(f"##$TD= 4\n##$FnMODE= {mode}\n")
+    (tmp_path / "pulseprogram").write_text(f'ze\n2 1m\nd0\np1 ph1\ngo=2\n1m mc #0 to 2 {clause}\nexit\nph1=0\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event["text"] == "d0"] == delays
+    assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == phases
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((36120 + sum(delays)) * 1e-6)
+    viewer.expand_ppg_loops = False
+    loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+    viewer.ppg_loop_iterations = {loop["selection_key"]: loop["count"] - 1 for loop in loops.values() if "selection_key" in loop}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == phases[-1:]
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

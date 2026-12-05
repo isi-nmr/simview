@@ -292,7 +292,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
         state.update({slot: state.get(source, 0) + offset
                       for slot, (source, offset) in repeat(update, count).items()})
 
-    def observe(index, counted_state, delay, timing, dummy_scan=False):
+    def observe(index, counted_state, delay, timing, dummy_scan=False, phase_offsets=None):
         nonlocal displayed_instructions
         visible = True
         for end, selected, unfolded in enclosing[index]:
@@ -327,6 +327,8 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                 append_record(index, state, text=delay, timing=timing)
                 if dummy_scan:
                     output[-1]["topspin_dummy"] = True
+                if phase_offsets:
+                    output[-1]["runtime_phase_offsets"] = phase_offsets
             if len(output) > previous_size:
                 displayed_instructions += cost
         if changes[index]:

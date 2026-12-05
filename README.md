@@ -110,9 +110,10 @@ separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
 Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.
-TopSpin `mc` supports standalone `F0` and phase-insensitive `FnQF` clauses.
-The preview displays FID repetitions separately from scans and updates
-indirect delays and counters at the selected point. Unsupported clause modes
+TopSpin `mc` supports standalone `F0`, phase-insensitive `FnQF` clauses,
+and one phase-sensitive `FnPH` dimension. `FnPH` uses the saved `FnMODE`
+for QSEQ, TPPI, States, or States-TPPI. FID and quadrature loops can be
+navigated independently of scan loops. Unsupported clauses and combinations
 are reported at the source line.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
