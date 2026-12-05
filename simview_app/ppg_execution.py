@@ -474,6 +474,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
         if record.get("relation_start"):
             temporaries.clear()
+        values = ChainMap(temporaries, runtime) if "relation_start" in record else runtime
         if iteration and not iteration.start <= index <= iteration.end:
             iteration = None
         skipped_end = None
@@ -505,7 +506,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             continue
         if index in assignments:
             name, expression = assignments[index]
-            values = ChainMap(temporaries, runtime) if "relation_start" in record else runtime
             if name.startswith("$"):
                 number = numeric_value(expression, parameters, aliases, values)
                 if number is None:
@@ -534,7 +534,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             loop_exits = record.get("loop_exits", ())
             take_jump = True
             if jump.condition is not None:
-                outcome = numeric_value(jump.condition, parameters, aliases, runtime)
+                outcome = numeric_value(jump.condition, parameters, aliases, values)
                 if outcome is None:
                     raise ValueError(f"Unresolved condition {jump.condition} at {record['source']}:{record['line']}")
                 take_jump = bool(outcome)

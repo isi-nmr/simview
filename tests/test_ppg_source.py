@@ -365,12 +365,48 @@ def test_ppg_reports_unsupported_statements_within_a_relation(tmp_path):
         pass
 
     viewer = Preview()
-    records = program_records('"l0 = 1; while (l0) l0 = 0"\n10u\nexit\n', tmp_path / "demo.ppg")
+    records = program_records('"l0 = 1; for (;;) l0 = 0"\n10u\nexit\n', tmp_path / "demo.ppg")
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
     viewer.build_full_ppg_schematic_events()
     assert "Unsupported relation statement at demo.ppg:1" in viewer.execution_status
+
+
+@pytest.mark.parametrize(("count", "expected"), [(3, 8), (0, 7)])
+def test_ppg_executes_topspin_control_statements_inside_quoted_relations(tmp_path, count, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        'subroutine configure() {\n'
+        f'"if (1) {{ $d0 = 2u; $d1 = {count}; while ($d1 > 0) {{ $d0 += 2u; $d1 -= 1; }} '
+        'if ($d0 > 2u) { d1 = $d0; } else d1 = 7u; }"\n'
+        '}\nsubr configure()\nd1\nexit\n'
+    )
+    viewer = Preview()
+    records = expand_subroutines(program_records(text, tmp_path / "demo.ppg"))
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    for expanded in (False, True):
+        viewer.expand_ppg_loops = expanded
+        events = viewer.build_full_ppg_schematic_events()
+        assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [expected]
+
+
+def test_ppg_bounds_a_nonterminating_quoted_while(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    records = program_records('"while (1) { d1 = 1u; }"\nd1\nexit\n', tmp_path / "demo.ppg")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 40)
+    events = viewer.build_full_ppg_schematic_events()
+    assert not any(event.get("duration") for event in events)
+    assert "execution limit" in viewer.execution_status
 
 
 @pytest.mark.parametrize(("expression", "expected"), [

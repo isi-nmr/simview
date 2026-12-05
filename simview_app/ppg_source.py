@@ -6,8 +6,8 @@ import re
 
 from .ppg_acquisition import receiver_jobs
 from .ppg_jcamp import ARRAY_HEADER, numeric_values, parameter_text
-from .ppg_loops import ASSIGNMENT, RELATION_TEMPORARY
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
+from .ppg_relations import QUOTED_RELATION, relation_records
 
 LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
 NUMERIC_LABEL = re.compile(r"^(\d+)(?=\s|;|$)")
@@ -26,7 +26,6 @@ NUMERIC_LIST_CONSTANTS = re.compile(
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
-QUOTED_RELATION = re.compile(r'"([^"]*)"\s*(?:;.*)?')
 
 
 def program_records(text, path, *, include_blank=False, initial_source=None):
@@ -94,7 +93,8 @@ def expand_subroutines(records):
                 raise ValueError(f"Expected a body for PPG subroutine {active}")
             depth, opened = 1, True
             continue
-        depth += code.count("{") - code.count("}")
+        if not QUOTED_RELATION.fullmatch(record["text"]):
+            depth += code.count("{") - code.count("}")
         if depth == 0:
             active = None
         else:
@@ -141,20 +141,6 @@ def parameter_values(raw):
     return values
 
 
-def relation_records(record):
-    """Split one relation call before interpreting semicolons as PPG comments."""
-    relation = QUOTED_RELATION.fullmatch(record["text"])
-    if not relation or (";" not in relation[1] and not RELATION_TEMPORARY.search(relation[1])):
-        yield record
-        return
-    statements = [f'"{statement.strip()}"' for statement in relation[1].split(";") if statement.strip()]
-    if any(not ASSIGNMENT.fullmatch(statement) for statement in statements):
-        yield {**record, "unsupported_relation": True}
-        return
-    for index, statement in enumerate(statements):
-        yield {**record, "text": statement, "source_text": record["text"], "relation_start": index == 0}
-
-
 def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None):
     import numpy as np
 
@@ -162,8 +148,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
     normalized_records = []
-    for record in records:
-        for statement in relation_records(record):
+    for index, record in enumerate(records):
+        for statement in relation_records(record, index):
             code, separator, comment = statement["text"].partition(";")
             joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
             normalized_records.append(statement if joined == code else {**statement, "text": joined + separator + comment})

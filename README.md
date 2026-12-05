@@ -88,9 +88,10 @@ Quoted runtime conditions can combine numeric expressions, comparisons,
 and modulo with `!`, `&&`, and `||`. Numeric expressions support the
 TopSpin relation constants and deterministic math functions listed in
 §8.1.2–8.1.3. Randomized expressions require captured runtime values.
-Quoted relations can run multiple assignments in order. The `$d0`–`$d9`
-and `$b0`–`$b9` temporary variables exist only within one quoted relation.
-The preview reports unsupported statements in a quoted assignment list.
+Quoted relations can run ordered numeric assignments, `if`/`else` branches,
+and `while` loops. The `$d0`–`$d9` and `$b0`–`$b9` temporary variables exist
+only within one quoted relation. The preview reports unsupported relation
+statements at their source line.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the
