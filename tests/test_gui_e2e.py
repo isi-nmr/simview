@@ -2021,6 +2021,33 @@ def test_full_ppg_independent_channels_restart_together_inside_an_outer_loop(qap
         plot.close()
 
 
+@pytest.mark.parametrize(("body", "rate", "count", "elapsed"), [
+    ("10u\n5u spincnt_measure\n1u spincnt_wait\n20u", "10000", "2", 236),
+    ("10u\n5u spincnt_measure\n1u spincnt_wait\n20u", "10000", "0", 36),
+    ("4u spincnt_start\n35u\n1u trigpe1\n1u trigpe2\n50u", "20000", "2", 151),
+    ("10u\n1u spincnt_wait\n20u", "0", "2", 31),
+])
+def test_full_ppg_rotor_sync_shows_the_known_portion_of_the_wait(qapp, body, rate, count, elapsed):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = True
+    text = f"spincnt_use2\n{body}\nexit\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("rotor")),
+                                                 {"MASR": rate, "SPINCNT": count}, "rotor", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(elapsed)
+        assert plot.cursor_time_is_estimated
+        markers = [curve.toolTip() for curve in plot.listDataItems() if curve.toolTip().startswith("Rotor input 2")]
+        assert markers
+        if rate == "0":
+            assert "Spin rate unavailable" in markers[-1]
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize("conditional", ["if trignl1 goto acquire", "if (trignl1) goto acquire"])
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional, expand):

@@ -227,7 +227,7 @@ def bind_acquisition_registers(parameters, raw):
             for index, value in enumerate(values, start):
                 parameters.setdefault(f"{prefix}{index}", value * factor)
     for name in tuple(parameters):
-        if re.fullmatch(r"TD[0-8]?|(?:BF|SFO)[1-8]|NS|DS|NBL[1-8]?|DECIM|GRPDLY", name):
+        if re.fullmatch(r"TD[0-8]?|(?:BF|SFO)[1-8]|NS|DS|NBL[1-8]?|DECIM|GRPDLY|MASR|MASRATE|SPINCNT", name):
             parameters.setdefault(name.casefold(), parameters[name])
         if re.fullmatch(r"PCPD[1-8]", name) and isinstance(parameters[name], (int, float)):
             parameters[name.casefold()] = parameters[name] * 1e-6

@@ -17,6 +17,26 @@ def test_ppg_truncated_parallel_block_keeps_the_visible_branches_without_a_join(
 
 
 @pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("rate", ["10000", "0"])
+def test_ppg_store_spinrate_resolves_subsequent_delay_relations(tmp_path, expand, rate):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('spincnt_use3\n10u store_spinrate_d31\n"d30 = (d31-p1)/2"\nd31\nd30\np1\nexit\n')
+    raw = {"P": "(1..1)\n20", "D": "(31..31)\n0.00009", "MASR": rate, "SPINCNT": "2"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "rotor"), raw, "rotor", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    values = {event["duration_token"]: event.get("duration") for event in viewer.build_full_ppg_schematic_events()
+              if event.get("duration_token") in {"d30", "d31"}}
+    if rate == "0":
+        assert values == {"d31": None, "d30": None}
+    else:
+        assert values == pytest.approx({"d31": 100e-6, "d30": 40e-6})
+
+
+@pytest.mark.parametrize("expand", [True, False])
 def test_ppg_independent_phase_changes_stay_with_their_transmitter(tmp_path, expand):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

@@ -31,7 +31,10 @@ from .ppg_decoupling import (
 )
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
-from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, nco_reset_labels, realtime_output_labels, trigger_label
+from .ppg_signals import (
+    ROTOR_OPERATION, TRIGGER_JUMP, TRIGGER_WAIT, RotorSynchronization, nco_reset_labels, realtime_output_labels,
+    rotor_trigger_input, trigger_label,
+)
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
@@ -820,6 +823,7 @@ class InteractionMixin:
         point_targets = structure.get("ramped_gradient_targets", ())
         codes = [record["text"].partition(";")[0].strip() for record in active_records]
         channel_tracks, channel_joins = independent_channel_blocks(codes)
+        rotor_input = rotor_trigger_input(codes)
         shim_commands = [SHIM_RAMP.search(code) for code in codes]
         polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.IGNORECASE) for code in codes)
         point_records = [
@@ -896,6 +900,7 @@ class InteractionMixin:
             if (not trigger_jump and lowered.startswith(("if", "else", '"'))) or re.match(r"\w+\s*=", text):
                 continue
             trigger_wait = TRIGGER_WAIT.search(code) if not trigger_jump else None
+            rotor_operation = ROTOR_OPERATION.search(code)
             outputs = tuple(realtime_output_labels(code))
             nco_resets = tuple(nco_reset_labels(code)) if "reset" in lowered else ()
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
@@ -925,7 +930,7 @@ class InteractionMixin:
             elif rf_commands:
                 kind = "rf_control"
             elif (receiver_switch or receiver_phase_setups or record.get("topspin_adc_delay_group")
-                  or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp):
+                  or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp or rotor_operation):
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -1016,17 +1021,23 @@ class InteractionMixin:
                 if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
                     duration_token = None
                     event["duration"] = 0.0
-            if trigger_jump or trigger_wait or outputs or nco_resets:
+            if trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation:
                 if trigger_jump:
                     event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
                                         f"Branch to {trigger_jump['target']} depends on the runtime input.")
                 elif trigger_wait:
                     event["trigger"] = (*trigger_label(trigger_wait[0]),
                                         "The preview excludes time spent waiting for this input.")
+                    if trigger_wait[0].casefold().startswith("trigpe"):
+                        event["rising_trigger_input"] = int(trigger_wait[0][-1])
                 if outputs:
                     event["realtime_outputs"] = outputs
                 if nco_resets:
                     event["nco_resets"] = nco_resets
+                if rotor_operation:
+                    action, register = rotor_operation.groups()
+                    event["rotor_operation"] = ((action or "store").casefold(), register.casefold() if register else None)
+                    event["rotor_input"] = rotor_input
                 if kind == "delay" and not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
@@ -1895,6 +1906,9 @@ class InteractionMixin:
         channel_group = None
         channel_ends: dict[int, float] = {}
         channel_group_end = 0.0
+        first_rotor_event = next((event for event in events if "rotor_operation" in event), None)
+        rotor = (RotorSynchronization(structure.get("parameters", {}), first_rotor_event.get("rotor_input"))
+                 if first_rotor_event else None)
 
         def finish_channel_group():
             elapsed = channel_group_end - physical_edges[-1]
@@ -1933,6 +1947,12 @@ class InteractionMixin:
                 event_width = 0.0
             elapsed = duration if duration and duration > 0 else event_width * _PPG_SECONDS_PER_UNIT
             control = event.get("gcon_control")
+            if rotor is not None:
+                position = parallel_clock.get(control, channel_ends.get(track, physical_edges[-1]))
+                if (wait := rotor.extra_wait(event, position)) is not None:
+                    elapsed += wait
+                    event_width += wait / _PPG_SECONDS_PER_UNIT
+                    event = {**event, "duration": elapsed, "rotor_nominal_wait": wait}
             if receiver_delay := event.get("topspin_adc_delay"):
                 adc_group, token = receiver_delay
                 anchor, offsets = parallel_adc.get(adc_group, (physical_edges[-1], {}))
@@ -2001,6 +2021,7 @@ class InteractionMixin:
             or ("gradient_shape_token" in event and event["gradient_shape_duration"] is None)
             or event.get("adc_setup_time_unavailable")
             or event.get("channel_track") or event.get("channel_join")
+            or "rotor_operation" in event
             or (event.get("shim_ramp_token") and event["shim_ramp_duration"] is None)
             or "trigger" in event
             for event in events
@@ -2208,7 +2229,29 @@ class InteractionMixin:
                                 _RF_PHASE_COLOR, left, right, event)
             if trigger := event.get("trigger"):
                 event_times.add(physical_start)
+                if "rotor_nominal_wait" in event:
+                    name, value, _ = trigger
+                    countdown = self.format_ppg_duration(event["rotor_nominal_wait"])
+                    trigger = (name, value, f"Nominal rotor countdown remaining · {countdown}.\n"
+                                             "Trigger arrival depends on the live rotor.")
                 annotate_timing(*trigger, _PPG_FREQUENCY_COLOR, left, right, event)
+            if (operation := event.get("rotor_operation")) and rotor is not None:
+                action, register = operation
+                channel = event.get("rotor_input")
+                label = f"Rotor input {channel}" if channel else "Rotor trigger"
+                title = {"measure": "Measure sync delay", "start": "Start countdown", "wait": "Wait for rotor",
+                         "store": f"Store {register}"}[action]
+                if rotor.period is not None:
+                    period = self.format_ppg_duration(rotor.period)
+                    description = f"Nominal period from saved MASR · {period}."
+                else:
+                    description = "Spin rate unavailable."
+                if action in {"start", "wait"} and rotor.countdown is not None:
+                    countdown = self.format_ppg_duration(rotor.countdown)
+                    description += f"\nNominal countdown · {countdown}."
+                description += "\nTrigger arrival and synchronization delay depend on the live rotor."
+                event_times.add(physical_start)
+                annotate_timing(label, title, description, _PPG_FREQUENCY_COLOR, left, right, event)
             for name, value, description in event.get("realtime_outputs", ()):
                 event_times.add(physical_start)
                 annotate_timing(name, value, description, _PPG_FREQUENCY_COLOR, left, right, event)

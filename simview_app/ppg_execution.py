@@ -19,7 +19,7 @@ from .ppg_phases import (
     phase_correction, phase_offset, phase_pointer_changes, phase_program_increments, phase_tables_by_name,
 )
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands, watts_power
-from .ppg_signals import TRIGGER_JUMP, describe_trigger_branch
+from .ppg_signals import ROTOR_OPERATION, TRIGGER_JUMP, describe_trigger_branch, nominal_rotor_period, rotor_trigger_input
 from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
@@ -410,7 +410,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     jumps = {}
     receiver_delays = [delay for record in records if (group := record.get("topspin_adc_delay_group"))
                        for delay in group[1] if delay is not None]
-    timed = timing_targets([*codes, *receiver_delays])
+    rotor_stores = {index: match[2].casefold() for index, code in enumerate(codes) if '"' not in code
+                    and (match := ROTOR_OPERATION.search(code)) and match[2]}
+    rotor_period = nominal_rotor_period(parameters) if rotor_stores and rotor_trigger_input(codes) else None
+    timed = timing_targets([*codes, *receiver_delays, *rotor_stores.values()])
     phase_groups = {}
     phase_setup_delays = defaultdict(list)
     delay_names = {"de", *structure.get("delay_names", ())} | {name.casefold() for name in timed}
@@ -1106,6 +1109,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     step = phase_increments.get(phase, 90) * int(multiplier or 1)
                     for phase_program in active_phase_programs:
                         phase_program.shift(phase, step if operation == "i" else -step)
+            iteration = None
+        if rotor_delay := rotor_stores.get(index):
+            runtime[rotor_delay] = rotor_period
+            publish_timing((rotor_delay,))
             iteration = None
         for phase, operation in phase_pointer_instructions.get(index, ()):
             for phase_program in active_phase_programs:

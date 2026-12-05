@@ -1,5 +1,6 @@
-"""Recognize external triggers and real-time outputs in Bruker pulse programs."""
+"""Recognize external triggers, rotor timing and real-time outputs in Bruker pulse programs."""
 
+import math
 import re
 
 TRIGGER = r"trig[pn][el][1-4]"
@@ -9,6 +10,8 @@ TRIGGER_JUMP = re.compile(
 )
 TRIGGER_WAIT = re.compile(rf"\b(?:{TRIGGER}|grad_sync)\b", re.I)
 TRIGGER_CONDITIONS = {"pe": "Rising edge", "ne": "Falling edge", "pl": "High level", "nl": "Low level"}
+ROTOR_HEADER = re.compile(r"spincnt_use([1-4])", re.I)
+ROTOR_OPERATION = re.compile(r"\b(?:spincnt_(measure|start|wait)|store_spinrate_(d(?:[1-5]\d|6[0-3]|[0-9])))\b", re.I)
 RECEIVER_MACROS = {
     "start_next_scan": (0, True), "dwell_hold": (1, True), "dwell_release": (1, False),
     "rec_blk": (26, False), "rec_unblk": (26, True),
@@ -65,6 +68,54 @@ def trigger_label(command):
 
 def describe_trigger_branch(match):
     return f"Runtime trigger {match['trigger']} determines the branch to {match['target']}"
+
+
+def rotor_trigger_input(codes):
+    return next((int(match[1]) for code in codes if (match := ROTOR_HEADER.fullmatch(code))), None)
+
+
+def nominal_rotor_period(parameters):
+    rate = parameters.get("MASR", parameters.get("MASRATE"))
+    if isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0:
+        period = 1.0 / rate
+        if math.isfinite(period):
+            return period
+    return None
+
+
+class RotorSynchronization:
+    """Schedule the known interval without inventing a rotor trigger edge."""
+
+    def __init__(self, parameters, trigger_input):
+        self.trigger_input = trigger_input
+        self.period = nominal_rotor_period(parameters)
+        self.periods = parameters.get("SPINCNT")
+        self.countdown = None
+        if trigger_input and isinstance(self.periods, (int, float)) and 0 <= self.periods < math.inf:
+            if self.periods == 0:
+                self.countdown = 0.0
+            elif self.periods == int(self.periods) and self.period is not None:
+                self.countdown = self.periods * self.period
+                if not math.isfinite(self.countdown):
+                    self.countdown = None
+        self.deadline = None
+
+    def extra_wait(self, event, start):
+        action, _ = event.get("rotor_operation", (None, None))
+        if action == "wait":
+            self.deadline = None
+            return self.countdown
+        if action == "start":
+            self.deadline = None if self.countdown is None else start + self.countdown
+        elif self.deadline is not None and event.get("rising_trigger_input") == self.trigger_input:
+            remaining = self.deadline - start
+            self.deadline = None
+            if remaining >= -1e-12:
+                return max(0.0, remaining)
+        elif event["kind"] == "loop" and not event.get("expanded") and event.get("count") != 1:
+            # Later trigger timing cannot be calculated through omitted iterations.
+            self.deadline = None
+        return None
 
 
 def realtime_bits(code):
