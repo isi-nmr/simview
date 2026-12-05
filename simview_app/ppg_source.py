@@ -486,7 +486,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      frequency_lists_hz=frequencies,
                      frequency_program_lists={name.casefold(): values for name, values in frequency_program_lists.items()},
                      timed_relation_lists=timed_relation_lists,
-                     gradient_vector_lists=gradient_vectors, source_program=True,
+                     gradient_vector_lists=gradient_vectors, source_program=True, topspin_source=topspin,
                      gradient_scalar_lists=gradient_scalars,
                      shim_vector_widths=shim_vector_widths,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_names,

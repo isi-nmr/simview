@@ -3,7 +3,10 @@
 import math
 import re
 
-from .ppg_acquisition import ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM, TOPSPIN_PULSE_PHASE
+from .ppg_acquisition import (
+    ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM, TOPSPIN_PULSE_PHASE,
+    topspin_receiver_channel,
+)
 from .ppg_timed_lists import SCALAR_EXPRESSION, timed_list_tokens
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
@@ -192,6 +195,47 @@ def phase_tables_by_name(tables):
     return phases
 
 
+class PhaseProgramState:
+    """The phase pointers, offsets and direct overrides of one controller."""
+
+    def __init__(self, names):
+        self.cursors = dict.fromkeys(names, 0)
+        self.saved = self.cursors.copy()
+        self.calculated_offsets = {}
+        self.increments = {}
+        self.overrides = {}
+        self._snapshot = None
+
+    def snapshot(self):
+        if self._snapshot is None:
+            offsets = {**self.calculated_offsets, **{name: (self.calculated_offsets.get(name, 0) + step) % 360
+                                                     for name, step in self.increments.items()}}
+            self._snapshot = self.cursors.copy(), offsets, self.overrides.copy()
+        return self._snapshot
+
+    def calculate(self, name, offset):
+        self.calculated_offsets[name] = offset
+        self.overrides.pop(name, None)
+        self._snapshot = None
+
+    def shift(self, name, step, *, replace=False, clear_calculated=False):
+        if clear_calculated:
+            self.calculated_offsets.pop(name, None)
+        if step is not None:
+            self.increments[name] = (step if replace else self.increments.get(name, 0) + step) % 360
+        self.overrides.pop(name, None)
+        self._snapshot = None
+
+    def override(self, name, degrees):
+        self.overrides[name] = degrees
+        self._snapshot = None
+
+    def move(self, name, operation, reset_offset):
+        apply_phase_pointer_change(name, operation, reset_offset, self.cursors, self.saved)
+        self.overrides.pop(name, None)
+        self._snapshot = None
+
+
 def current_phase_entry(symbol, channel, phases, cursors, offsets, overrides, *, aliases=None, direct_values=None):
     def entry(symbol):
         name = aliases.get(symbol, symbol) if aliases else symbol
@@ -265,6 +309,7 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
     for index, record in enumerate(records):
         offsets = record.get("runtime_phase_offsets", {})
         overrides = record.get("runtime_phase_overrides", {})
+        channel_programs = record.get("runtime_channel_phase_programs", {})
         if (positions := record.get("loop_list_indices")) is not None:
             for name in cursors:
                 cursors[name] = positions.get(name, cursors[name])
@@ -276,8 +321,9 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
             for pulse in event.get("rf_pulses", (event,)):
                 symbol = pulse.get("rf_phase")
                 channel = pulse["rf_channel"]
+                inputs = channel_programs.get(channel, (cursors, offsets, overrides))
                 entry = current_phase_entry(symbol.removesuffix(":r") if symbol else None,
-                                            channel, phases, cursors, offsets, overrides, aliases=aliases,
+                                            channel, phases, *inputs, aliases=aliases,
                                             direct_values=record.get("runtime_direct_phases"))
                 if not symbol and (inherited := record.get("runtime_channel_phases", {}).get(channel)):
                     pulse["rf_phase"], entry = inherited
@@ -293,7 +339,9 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
             if not receiver_phases and (symbol := event.get("adc_phase_symbol")):
                 receiver_phases = (symbol,)
             if receiver_phases:
-                entries = [current_phase_entry(symbol.removesuffix(":r"), 0, phases, cursors, offsets, overrides,
+                channel = topspin_receiver_channel(event["topspin_receiver"]) if channel_programs and event.get("topspin_receiver") else 0
+                inputs = channel_programs.get(channel, (cursors, offsets, overrides))
+                entries = [current_phase_entry(symbol.removesuffix(":r"), channel, phases, *inputs,
                                                aliases=aliases) for symbol in receiver_phases]
                 if all(entry is not None for entry in entries):
                     if event.get("topspin_explicit_adc"):
@@ -306,7 +354,7 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
                                   if len(go_phases) == 2 or go_phases[0] == "ph31:r"
                                   else phase_offset(parameters, "PH_ref"))
                     elif reference := record.get("topspin_adc_reference"):
-                        if reference_entry := current_phase_entry(reference, 0, phases, cursors, offsets, overrides,
+                        if reference_entry := current_phase_entry(reference, channel, phases, *inputs,
                                                                  aliases=aliases):
                             corrected = f"{reference}:r"
                             correction = phase_correction(corrected, parameters, default=phase_offset(parameters, "PH_ref"))

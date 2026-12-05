@@ -167,6 +167,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         record.get("topspin_acquisition") or record.get("unsupported_topspin_mc")
         for record in records
     )
+    independent_channels = follow_jumps and any(code.strip().casefold().startswith("exec_on_chan") for code in codes)
     rf_controls = (follow_jumps and bool(structure.get("cpd_program_sources"))
                    and any(rf_control_actions(code.strip()) for code in codes))
     power_lists = structure.get("power_program_lists", {})
@@ -176,7 +177,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         for code in codes))
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    executed = (forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition
+    executed = (forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition or independent_channels
                 or rf_controls or rf_power or (follow_jumps and has_gradient_register_assignments(codes)))
     if not (starts or executed):
         return records, loops, (), False

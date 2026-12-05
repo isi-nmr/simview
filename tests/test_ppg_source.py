@@ -16,6 +16,61 @@ def test_ppg_truncated_parallel_block_keeps_the_visible_branches_without_a_join(
     assert not joins
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_independent_phase_changes_stay_with_their_transmitter(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("exec_on_chan:f2\nrepeat, 0u ip1\n0u ipp1\n(p1 ph1):f2\nlo to repeat times 2\nexec_wait\n"
+            "exec_on_other\n(p1 ph1):f1\nexec_wait\n"
+            "(p1 ph1):f1 (p1 ph1):f2\n0u ipp1\n(p1 ph1):f1 (p1 ph1):f2\nexit\nph1=0 2 3\n")
+    viewer = Preview()
+    program = tmp_path / "parallel"
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, program), {"P": "(1..1)\n6"}, program.name,
+                                                    topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    phases = [(pulse["rf_channel"], pulse["programmed_phase_entry"][0])
+              for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"
+              for pulse in event.get("rf_pulses", (event,))]
+    assert phases == [(2, 270)] + ([(2, 90)] if expand else []) + [(1, 0), (1, 0), (2, 90), (1, 180), (2, 180)]
+
+
+def test_ppg_independent_receiver_cycles_retain_their_own_recph(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("exec_on_chan:f2\n0u ip31\n2u recph2 ph31\nexec_wait\n"
+            "exec_on_other\n2u recph ph31\nexec_wait\n"
+            "(4u adc1 syrec1) (4u adc2 syrec2)\n(aq1) (aq2)\neoscnp2\neoscnp\nexit\nph31=0\n")
+    raw = {"TD": "4", "DW": "10", "aq2": "0.000060"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "parallel"), raw, "parallel", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    gates = {event["adc_start"]: event["adc_phase"] for event in viewer.build_full_ppg_schematic_events() if event.get("adc_gate")}
+    assert gates == {"rx1": ("ph31", 0), "rx2": ("ph31", 90)}
+
+
+def test_ppg_collapsed_independent_loop_can_skip_constant_phases(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    text = ("exec_on_chan:f2\nrepeat, 1u\n(p1 ph1):f2\nlo to repeat times 10000\nexec_wait\n"
+            "exec_on_other\n(p1 ph1):f1\nexec_wait\n7u\nexit\nph1=1\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "parallel"), {"P": "(1..1)\n6"},
+                                                    "parallel", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert [(event["rf_channel"], event["programmed_phase_entry"][0]) for event in events if event["kind"] == "rf"] == [
+        (2, 90), (1, 90)]
+    assert sum(bool(event.get("channel_join")) for event in events) == 1
+    assert events[-1]["duration"] == pytest.approx(7e-6)
+
+
 @pytest.mark.parametrize(("enabled", "expected"), [("1", 1), ("On", 1), ("0", 0), ("Off", 0)])
 def test_ovs_module_accepts_numeric_and_named_switches(tmp_path, enabled, expected):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
