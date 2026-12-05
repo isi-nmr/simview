@@ -418,7 +418,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                        for _, increment, operation in updates if operation != "r"), aliases))
     tracked.update(name for index, (name, _) in assignments.items()
                    if re.fullmatch(r"l\d+", name, re.I) or records[index].get("topspin_mc_phase")
-                   or records[index].get("topspin_mc_gradient"))
+                   or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer"))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
         additional = dependencies - tracked
@@ -572,6 +572,17 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             elif gradient := record.get("topspin_mc_gradient"):
                 position = value(expression, record, values)
                 gradient_indices = {**gradient_indices, gradient: position}
+            elif pointer := record.get("topspin_mc_pointer"):
+                position = value(expression, record, values)
+                if pointer in counter_names:
+                    set_counter_position(pointer, position)
+                state = {"runtime_pointer_reset": {pointer: position}}
+                if observe:
+                    if not observe(index, counted_state, None, timing, state):
+                        return expanded, True
+                else:
+                    expanded.append({**record, **state})
+                iteration = None
             elif name in timed:
                 seconds = numeric_value(expression, parameters, aliases, values)
                 try:

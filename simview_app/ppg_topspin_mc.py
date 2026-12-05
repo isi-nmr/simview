@@ -8,13 +8,11 @@ import re
 MC = re.compile(r"(.+?)\s+mc\s+#\d+\s+to\s+(\w+)(.*)", re.I)
 LABEL = re.compile(r"(\w+)\s*,\s*")
 CLAUSE = re.compile(r"F(\d+)(PH|EA|QF|I)?\s*\(", re.I)
-CALCULATION = re.compile(r"(caldel|calclc)\(\s*([dl]\d+)\s*(?:,\s*([^()]+))?\)", re.I)
+CALCULATION = re.compile(r"(caldel|calclc|calph|calgrad|calclist|calphptr)\(\s*(\w+)\s*(?:,\s*(.+?))?\s*\)", re.I)
 COMMAND = re.compile(r"(?:[idr](?:d|u|pu|pp)\d+|zd)", re.I)
 PHASE_ACTION = re.compile(r"([id])p(\d+)(?:\s*\*\s*(\d+))?", re.I)
 PHASE_RESET = re.compile(r"rp(\d+)", re.I)
 DELAY_ACTION = re.compile(r"([id])d(\d+)", re.I)
-CALCULATED_PHASE = re.compile(r"calph\(\s*(ph\d+)\s*(?:,\s*([^()]+))?\)", re.I)
-CALCULATED_GRADIENT = re.compile(r"calgrad\(\s*(\w+)\s*(?:,\s*([^()]+))?\)", re.I)
 GRADIENT_ACTION = re.compile(r"\b([id])grad\s+(\w+)\b", re.I)
 PHASE_BASE = re.compile(r"(ph\d+)\s*=\s*\(\s*(\d+)\s*\)", re.I)
 PHASE_MODES = {2: "qseq", 3: "tppi", 4: "states", 5: "states-tppi", 6: "echo-antiecho"}
@@ -59,24 +57,59 @@ def mc_clauses(text):
             raise ValueError("Unclosed mc clause")
 
 
+def split_mc_terms(text, separators):
+    start = depth = 0
+    for index, character in enumerate(text):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif not depth and character in separators:
+            yield text[start:index].strip()
+            start = index + 1
+    yield text[start:].strip()
+
+
+def indexed_calculation(action):
+    match = CALCULATION.fullmatch(action)
+    if not match:
+        return None
+    operation, target, step = match.groups()
+    operation = operation.casefold()
+    name = target.casefold()
+    if operation == "caldel" and re.fullmatch(r"d\d+", name):
+        return name, step or f"in{name[1:]}"
+    if operation == "calclc" and re.fullmatch(r"l\d+", name):
+        return name, step or "1"
+    if operation == "calph" and re.fullmatch(r"ph\d+", name):
+        return f"phase:{name}", step or "90"
+    if operation == "calgrad":
+        return f"gradient:{target}", step or "1"
+    if operation == "calclist" or (operation == "calphptr" and re.fullmatch(r"ph\d+", name)):
+        return f"pointer:{name}", step or "1"
+    raise ValueError(f"Unsupported {operation} calculation target")
+
+
+def calculation_record(source, group, target, expression, points):
+    kind, separator, name = target.partition(":")
+    base = None if separator else f"__simview_mc_base_{group}_{target}"
+    assignment = f"__simview_mc_{kind}_{group}_{name}" if separator else target
+    if base:
+        expression = f"{base} + {expression}"
+    return {**source, "text": f'"{assignment} = {expression}"',
+            "topspin_mc_point": (target, base, points),
+            **({f"topspin_mc_{kind}": name} if separator else {})}
+
+
 def mc_actions(arguments, record, group):
     commands, calculations = [], []
-    for action in re.split(r"\s*&\s*|\s+(?![^()]*\))", arguments.strip()):
+    for action in split_mc_terms(arguments, " &\t\r\n"):
         if not action:
             continue
-        if calculation := CALCULATION.fullmatch(action):
-            operation, target, step = calculation.groups()
-            target = target.casefold()
-            if operation.casefold() == "caldel" and target.startswith("d"):
-                step = step or f"in{target[1:]}"
-            elif operation.casefold() == "calclc" and target.startswith("l"):
-                step = step or "1"
-            else:
-                raise ValueError("Unsupported mc calculation target")
-            base = f"__simview_mc_base_{group}_{target}"
+        if calculation := indexed_calculation(action):
+            target, step = calculation
             point = f"__simview_mc_point_{group}"
-            calculations.append({**record, "text": f'"{target} = {base} + {point} * ({step.strip()})"',
-                                 "topspin_mc_point": (target, base, ((group, point),))})
+            calculations.append(calculation_record(record, group, target, f"{point} * ({step.strip()})", ((group, point),)))
         elif COMMAND.fullmatch(action) or PHASE_ACTION.fullmatch(action) or PHASE_RESET.fullmatch(action):
             commands.append(action)
         else:
@@ -85,7 +118,7 @@ def mc_actions(arguments, record, group):
 
 
 def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
-    parts = re.split(r",\s*(?![^()]*\))", arguments)
+    parts = list(split_mc_terms(arguments, ","))
     if len(parts) != 2:
         raise ValueError("A phase-sensitive clause needs two arguments")
     ordinal = f"(2 * {outer} + {inner})" if inner else outer
@@ -95,19 +128,16 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
     for position, part in enumerate(parts):
         point = inner if position == 0 and inner else outer
         part = GRADIENT_ACTION.sub(lambda match: f"{match[1].casefold()}grad-{match[2]}", part)
-        for action in re.split(r"\s*&\s*|\s+(?![^()]*\))", part.strip()):
+        for action in split_mc_terms(part, " &\t\r\n"):
             if not action:
                 continue
             if phase := PHASE_ACTION.fullmatch(action):
-                target = f"ph{phase[2]}"
+                name = f"ph{phase[2]}"
+                target = f"phase:{name}"
                 sign = 1 if phase[1].casefold() == "i" else -1
-                step = f"{sign * 360 * int(phase[3] or 1)} / {phase_bases.get(target, 4)}"
-            elif phase := CALCULATED_PHASE.fullmatch(action):
-                target = phase[1].casefold()
-                step = phase[2] or "90"
-            elif gradient := CALCULATED_GRADIENT.fullmatch(action):
-                target = f"gradient:{gradient[1]}"
-                step = gradient[2] or "1"
+                step = f"{sign * 360 * int(phase[3] or 1)} / {phase_bases.get(name, 4)}"
+            elif calculation := indexed_calculation(action):
+                target, step = calculation
             elif gradient := re.fullmatch(r"([id])grad-\s*(\w+)", action, re.I):
                 target = f"gradient:{gradient[2]}"
                 step = "1" if gradient[1].casefold() == "i" else "-1"
@@ -117,26 +147,17 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
             elif re.fullmatch(r"rd\d+", action, re.I):
                 commands[position if inner and mode != "qseq" else 0].append(action)
                 continue
-            elif calculation := CALCULATION.fullmatch(action):
-                operation, target, step = calculation.groups()
-                target = target.casefold()
-                if operation.casefold() == "caldel" and target.startswith("d"):
-                    step = step or f"in{target[1:]}"
-                elif operation.casefold() == "calclc" and target.startswith("l"):
-                    step = step or "1"
-                else:
-                    raise ValueError("Unsupported mc calculation target")
             else:
                 raise ValueError("Unsupported phase-sensitive action")
             factor = point
-            if mode in {"qseq", "tppi"}:
+            if mode in {"qseq", "tppi"} and not target.startswith("pointer:"):
                 if target.startswith("d"):
                     factor = f"({ordinal} / 2)"
-                elif mode == "tppi" or not target.startswith("ph"):
+                elif mode == "tppi" or not target.startswith("phase:"):
                     factor = ordinal
                 else:
                     factor = inner or "0"
-            elif mode == "states-tppi" and position == 0 and target.startswith("ph"):
+            elif mode == "states-tppi" and position == 0 and target.startswith("phase:"):
                 factor = ordinal
             terms[target].append(f"({step.strip()}) * {factor}")
     if not inner or mode == "qseq":
@@ -160,16 +181,8 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
     points = tuple((name, name) for name in (outer, inner) if name)
     # TD=1 intentionally measures just the first phase of a pair.
     terms, commands, weights = phase_sensitive_terms(arguments, mode, outer, inner, phase_bases)
-    calculations = []
-    for target, expression in terms.items():
-        phase = target.startswith("ph")
-        gradient = target.removeprefix("gradient:") if target.startswith("gradient:") else None
-        base = None if phase or gradient else f"__simview_mc_base_{group}_{target}"
-        name = f"__simview_mc_offset_{group}_{gradient or target}" if phase or gradient else target
-        expression = " + ".join(([base] if base else []) + expression)
-        calculations.append({**source, "text": f'"{name} = {expression}"',
-                             "topspin_mc_point": (target, base, points),
-                             "topspin_mc_phase": target if phase else None, "topspin_mc_gradient": gradient})
+    calculations = [calculation_record(source, group, target, " + ".join(expression), points)
+                    for target, expression in terms.items()]
 
     stages = []
     point_stage = 0
@@ -185,7 +198,7 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
 
 
 def interleave_stages(group, dimension, arguments):
-    parts = [part.strip() for part in re.split(r",\s*(?![^()]*\))", arguments)]
+    parts = list(split_mc_terms(arguments, ","))
     if len(parts) % 2:
         raise ValueError("An interleave needs a loop count for each action group")
     stages = []

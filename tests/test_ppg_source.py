@@ -818,7 +818,7 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
     order = "aqseq 312\n" if reverse else ""
     (tmp_path / "pulseprogram").write_text(
         order + "ze\n2 1m\nd0\nd1\np1 ph1\np2 ph2\ngo=2\n600u mc #0 to 2\n"
-        "F1PH(calph(ph1), caldel(d0))\nF2PH(calph(ph2), caldel(d1))\nexit\nph1=0\nph2=0\n")
+        "F1PH(calph(ph1), caldel(d0))\nF2PH(calphptr(ph2), caldel(d1))\nexit\nph1=0\nph2=0 1\n")
     viewer = Preview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
@@ -852,6 +852,44 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
         viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
         viewer.expand_ppg_loops = True
         assert sum(bool(event.get("adc_gate")) for event in viewer.build_full_ppg_schematic_events()) == 4
+
+
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_mc_calculated_pointers_control_lists_and_phase(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('define list<delay> levels = {$DelayTable}\n'
+            'define list<frequency> offsets = {$FrequencyTable}\n'
+            'define list<loopcounter> repeats = {1, 2, 3}\n'
+            'ze\n2 1m\nlevels levels.inc\nlevels\n1u offsets:f1\np1 ph1\n'
+            'echo, 111u\nlo to echo times repeats\ngo=2\n'
+            '600u mc #0 to 2 F1QF(calclist(levels, -1) & calclist(repeats) & '
+            'calclist(offsets, max(1, 2)) & calphptr(ph1, -1))\n'
+            'exit\nph1=0 1 2 3\n')
+    raw = {"NS": "1", "TD1": "4", "TD": "8", "SW_h": "1000", "DE": "10",
+           "DelayTable": "(0..2)\n5e-6 10e-6 20e-6", "FrequencyTable": "(0..2)\n10 20 30", "P": "(1..1)\n20"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+        viewer.ppg_loop_iterations = {loops["F1"]["selection_key"]: 2}
+    events = viewer.build_full_ppg_schematic_events()
+    phases = [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")]
+    delays = [round(event["duration"] * 1e6) for event in events if event["text"].startswith("levels")]
+    frequencies = [offset[3] for event in events for offset in event.get("frequency_offsets", ())]
+    if expand:
+        assert phases == [0, 270, 180, 90]
+        assert delays == [5, 10, 20, 5, 10, 20, 5, 10]
+        assert frequencies == [10, 30, 20, 10]
+        assert sum(event["text"] == "echo, 111u" for event in events) == 7
+    else:
+        assert phases == [180]
+        assert delays == [10, 20]
+        assert frequencies == [20]
+        assert next(event["count"] for event in events if event.get("target") == "echo") == 3
 
 
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):

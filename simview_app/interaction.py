@@ -24,7 +24,7 @@ from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, attach_receiver_gates
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
-from .ppg_loop_navigation import rf_shape_list_positions, select_loop_records
+from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
@@ -736,6 +736,7 @@ class InteractionMixin:
                     self.execution_status = (
                         f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
                     )
+        active_records = bind_executed_pointer_positions(active_records, structure, loop_aliases)
         frequency_offsets = ppg_frequency_offsets(
             active_records, loops, structure.get("frequency_lists_hz", {}), structure, loop_aliases,
         )

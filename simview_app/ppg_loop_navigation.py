@@ -89,6 +89,38 @@ def rf_shape_list_positions(records, structure, aliases):
             positions = {name: state.get((name, "current"), 0) for name in names}
 
 
+def rendered_list_names(structure):
+    phases = {name for name, _ in structure.get("rf_phase_lists", {})}
+    gradients = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
+    names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
+             | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
+    return names, phases, gradients
+
+
+def bind_executed_pointer_positions(records, structure, aliases):
+    """Resolve list positions when executed mc statements set dynamic pointers."""
+    if not records or "loop_list_indices" in records[0] or not any("runtime_pointer_reset" in row for row in records):
+        return records
+    names, phases, gradients = rendered_list_names(structure)
+    registers = [name for name in phases if re.fullmatch(r"ph\d+", name)]
+    state, positions = {}, dict.fromkeys(names, 0)
+    result = []
+    for record in records:
+        result.append({**record, "loop_list_indices": positions,
+                       "gradient_list_indices": {**record.get("gradient_list_indices", {}),
+                                                 **{name: positions[name.casefold()] for name in gradients},
+                                                 **record.get("runtime_gradient_indices", {})}})
+        updates = pointer_updates(record["text"].partition(";")[0], names, registers, structure, aliases)
+        if "phase_reset_offset" in record:
+            updates.update({(name, "current"): (None, record["phase_reset_offset"]) for name in registers})
+        updates.update({(name, "current"): (None, position)
+                        for name, position in record.get("runtime_pointer_reset", {}).items()})
+        if updates:
+            state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in updates.items()})
+            positions = {name: state.get((name, "current"), 0) for name in names}
+    return result
+
+
 def navigable_loops(records, loops, structure, *, runtime_counts):
     starts = defaultdict(list)
     occurrences = Counter()
@@ -132,15 +164,13 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     # Bound bookkeeping records separately from instructions eligible for display.
     record_limit = 4 * MAX_INSTRUCTIONS
 
-    gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
-    phases = {name for name, _ in structure.get("rf_phase_lists", {})}
+    names, phases, gradient_names = rendered_list_names(structure)
     registers = tuple(name for name in phases if re.fullmatch(r"ph\d+", name))
     # Acquisition phase tables can be used as gradient lists without a PPG declaration.
     pointer_names = {name for code in codes for name, _ in phase_pointer_changes(code, ())}
     gradient_names.update(name for name, values in structure["parameters"].items()
                           if isinstance(values, list) and name.casefold() in pointer_names)
-    names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
-             | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradient_names})
+    names.update(name.casefold() for name in gradient_names)
     if "grad_matrix" in structure["parameters"]:
         names.add("grad_matrix")
     changes = [pointer_updates(code, names, registers, structure, aliases) for code in codes]
@@ -332,6 +362,9 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                 displayed_instructions += cost
         if changes[index]:
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})
+        if execution_state:
+            state.update({(name, "current"): position
+                          for name, position in execution_state.get("runtime_pointer_reset", {}).items()})
         return True
 
     _, truncated = execute_records(records, structure, observe=observe, skip_limit=skip_limit,
