@@ -80,6 +80,7 @@ def read_pulse_program_structure(
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
     from simview_app.ppg_acquisition import receiver_jobs
     from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
+    from simview_app.ppg_preprocess import join_topspin_relations, preprocess_saved_topspin
     from simview_app.ppg_source import (
         add_saved_program_waveforms, evaluate_program, expand_subroutines, program_records, read_counter_list,
     )
@@ -108,12 +109,12 @@ def read_pulse_program_structure(
         source_text = source.read_text(errors="replace")
         notes = ()
         if source_topspin:
-            from simview_app.ppg_preprocess import preprocess_saved_topspin
-
             include_roots = (source.parent, *(folder / "lists/pp" for folder in reversed(folders)),
                              *topspin_include_directories)
             source_text, notes = preprocess_saved_topspin(
                 source, source_text, include_roots, parameter_text(raw.get("ZGOPTNS", "")))
+        elif topspin is not None:
+            source_text = join_topspin_relations(source_text)
         records = program_records(source_text, source)
         if source_topspin:
             try:

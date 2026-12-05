@@ -472,6 +472,31 @@ def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(t
     assert "not-saved.incl" in notes and "inactive.incl" not in notes
 
 
+@pytest.mark.parametrize("origin", ["source", "header", "recorded"])
+@pytest.mark.parametrize("continuation", ["", "\\"])
+def test_ppg_topspin_joins_wrapped_relations_and_retains_source_lines(tmp_path, origin, continuation):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$CNST= (0..0)\n2\n")
+    relation = (f'"if (cnst0 > 1) {{ {continuation}\n'
+                f'    d0 = 70u + cn{continuation}\n'
+                'st0 * 5u; } else { d0 = 40u; }" ; timing relation\n'
+                'd0\nexit\n')
+    if origin == "header":
+        (tmp_path / "pulseprogram").write_text('#include "timing.incl"\n')
+        program = tmp_path / "timing.incl"
+    else:
+        program = tmp_path / ("pulseprogram" if origin == "source" else "pulseprogram.precomp")
+    program.write_text(relation)
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    delay, = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "delay"]
+    assert delay["duration"] == pytest.approx(80e-6)
+    assert (delay["source"], delay["line"]) == (program.name, 4)
+
+
 def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

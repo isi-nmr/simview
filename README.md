@@ -92,6 +92,9 @@ Quoted relations can run ordered numeric assignments, `if`/`else` branches,
 and `while` loops. The `$d0`–`$d9` and `$b0`–`$b9` temporary variables exist
 only within one quoted relation. The preview reports unsupported relation
 statements at their source line.
+Saved TopSpin source and recorded precompiled programs can contain relations
+continued with `\`. The reader also joins unescaped wraps found in older stock
+programs. A joined relation keeps its original opening line for navigation.
 Saved TopSpin `acqus` and `acqu2s`–`acqu9s` parameters can drive relations in
 a local `pulseprogram` or `pulseprogram.precomp`. The reader converts pulse
 durations and increment registers to seconds for timing calculations.

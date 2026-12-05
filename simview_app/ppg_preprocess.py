@@ -11,8 +11,22 @@ from tempfile import TemporaryDirectory
 DIRECTIVE = re.compile(r"^[ \t]*(?:#|%:|\?\?=)\s*([A-Za-z_]\w*)(.*)$")
 INCLUDE = re.compile(r'\s*(?:"([^"\n]+)"|<([^>\n]+)>)\s*')
 SOURCE_TOKEN = re.compile(r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|(/\*.*?\*/|//[^\n]*|;[^\n]*)''', re.S)
+QUOTED_RELATION_LINE = re.compile(
+    r'^[ \t]*"(?:[^"\\\n]|\\[^\n]|\\?\n(?![ \t]*(?:#|"[^;\s])))*"[ \t]*(?:;[^\n]*)?$', re.M,
+)
 INCLUDE_WARNING = "__SIMVIEW_MISSING_HEADER__"
 MACRO_DEFINITION = re.compile(r"[A-Za-z_]\w*(?:=[^\r\n]*)?")
+
+
+def join_topspin_relations(text):
+    """Splice quoted relations while retaining their opening line and the following line numbers."""
+    def join(match):
+        relation = match[0]
+        # Older stock sources also wrap relations without a backslash and can
+        # split identifiers, so retain the characters on either side as-is.
+        return re.sub(r"\\?\n", "", relation) + "\n" * relation.count("\n")
+
+    return QUOTED_RELATION_LINE.sub(join, text)
 
 
 def logical_lines(text):
@@ -53,6 +67,7 @@ def saved_macro_definitions(options):
 
 def preprocess_saved_topspin(source, text, include_directories=(), zg_options=""):
     """Return expanded text and any headers missing from the saved source set."""
+    text = join_topspin_relations(text)
     try:
         definitions = saved_macro_definitions(zg_options)
     except ValueError as error:
@@ -90,7 +105,7 @@ def preprocess_saved_topspin(source, text, include_directories=(), zg_options=""
         if source_bytes > 16 * 1024 * 1024:
             raise ValueError("The pulse-program sources exceed the preview size limit")
         if entries is None:
-            entries = logical_lines(original.read_text(encoding="utf-8", errors="replace"))
+            entries = logical_lines(join_topspin_relations(original.read_text(encoding="utf-8", errors="replace")))
         output = [f'#line 1 {json.dumps(str(original), ensure_ascii=False)}']
         for line, count in entries:
             directive = DIRECTIVE.match(line)
