@@ -6,8 +6,9 @@ import re
 
 from .ppg_decoupling import rf_control_actions
 from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
-from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, has_pulse_list_index_assignments, resolve_loop_count, timing_targets
+from .ppg_loops import ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, has_pulse_list_index_assignments, resolve_loop_count, timing_targets
 from .ppg_phases import phase_pointer_changes
+from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands
 
 MAX_CONDITIONAL_STEPS = 250_000
 NONDISPLAYED_RECORD = re.compile(r'^(?:[{}]$|(?:define|if|else|exit)\b|[";]|\w+\s*(?:=|,$))', re.I)
@@ -95,6 +96,7 @@ def rendered_list_names(structure):
     gradients = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
              | set(structure.get("compiled_pulse_lists", {}))
+             | set(structure.get("power_program_lists", {}))
              | set(structure.get("frequency_program_lists", {}))
              | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
     return names, phases, gradients
@@ -165,9 +167,14 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     )
     rf_controls = (follow_jumps and bool(structure.get("cpd_program_sources"))
                    and any(rf_control_actions(code.strip()) for code in codes))
+    power_lists = structure.get("power_program_lists", {})
+    rf_power = follow_jumps and (bool(power_lists) or any(
+        rf_power_commands(code, ()) or rf_inline_power_commands(code)
+        or ((assignment := ASSIGNMENT.fullmatch(code.strip())) and POWER_VALUE_REGISTER.fullmatch(assignment[1]))
+        for code in codes))
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    executed = forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition or rf_controls
+    executed = forward_jump or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition or rf_controls or rf_power
     if not (starts or executed):
         return records, loops, (), False
     costs = display_costs(codes)

@@ -17,6 +17,7 @@ from .ppg_phases import (
     DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_GROUP, apply_phase_pointer_change, current_phase_entry, direct_phase_key,
     phase_pointer_changes, phase_program_increments, phase_tables_by_name,
 )
+from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands, watts_power
 from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
@@ -309,9 +310,19 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     phase_commands = {}
     absolute_phases = {}
     rf_commands = {}
+    power_lists = structure.get("power_program_lists", {})
+    power_commands = {}
+    inline_power_commands = {}
+    power_assignments = False
     for index, code in enumerate(codes):
         if '"' in code:
+            if assignment := ASSIGNMENT.fullmatch(code):
+                power_assignments |= bool(POWER_VALUE_REGISTER.fullmatch(assignment[1]))
             continue
+        if commands := rf_power_commands(code, power_lists):
+            power_commands[index] = commands
+        if commands := rf_inline_power_commands(code):
+            inline_power_commands[index] = commands
         if commands := rf_control_actions(code) or records[index].get("rf_final_controls") or records[index].get("rf_wait_controls"):
             rf_commands[index] = commands
         changes = [match for match in DIRECT_FREQUENCY.findall(code) if match[0].strip().casefold() not in frequency_names]
@@ -413,6 +424,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 zero_skip.add(end)
 
     if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands
+            or power_commands or inline_power_commands or power_assignments
             or has_pulse_list_index_assignments(codes, structure)) and not any(
             record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
@@ -450,6 +462,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         [*expressions, *(expression for _, expression in assignments.values()),
          *(expression for _, expression in index_assignments.values())], aliases)}
     referenced_lists.update(name.casefold() for name, _ in index_assignments.values())
+    referenced_lists.update(selector for commands in power_commands.values() for selector, _, _ in commands
+                            if selector in power_lists)
     list_names = {name.casefold(): name for name, entries in list_entries.items()
                   if (name in counter_lists and len(entries) > 1) or name.casefold() in referenced_lists}
     list_positions = dict.fromkeys(list_names, 0)
@@ -474,7 +488,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                            if topspin and channel == 0 and len(table) and re.fullmatch(r"ph\d+", name)}
     tracked.update(name for index, (name, _) in assignments.items()
                    if re.fullmatch(r"l\d+", name, re.I) or name in legacy_phase_tables or records[index].get("topspin_mc_phase")
-                   or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer"))
+                   or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer")
+                   or POWER_VALUE_REGISTER.fullmatch(name))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
         additional = dependencies - tracked
@@ -490,6 +505,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     temporaries = {}
     phase_offsets = {}
     rf_controls = {}
+    power_registers = {name.casefold(): value for name, value in parameters.items() if POWER_VALUE_REGISTER.fullmatch(name)}
+    channel_power = {}
     rf_scan_activation = 0
     cpd_programs = structure.get("cpd_program_names", {})
     mc_phase_changes = {}
@@ -687,6 +704,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     runtime[name] = None
                 timing = {**timing, name.casefold(): runtime[name]}
                 iteration = None
+            elif POWER_VALUE_REGISTER.fullmatch(name):
+                value_watts = numeric_value(expression, parameters, aliases, values)
+                try:
+                    runtime[name] = float(value_watts) if value_watts is not None else None
+                except OverflowError:
+                    runtime[name] = None
+                power_registers = {**power_registers, name.casefold(): runtime[name]}
+                iteration = None
             elif name in declared_counters or re.fullmatch(r"l\d+", name, re.I):
                 if topspin and name in declared_counters:
                     number = numeric_value(expression, parameters, aliases, values)
@@ -813,6 +838,22 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
             state = {}
+            for selector, channel, position in power_commands.get(index, ()):
+                if selector in power_lists:
+                    unit, entries = power_lists[selector]
+                    if position is None:
+                        position = list_positions.get(selector, 0)
+                    power = (entries[position % len(entries)], unit) if entries else None
+                else:
+                    power = watts_power(power_registers.get(f"plw{selector[2:]}"))
+                channel_power = {**channel_power, channel: power}
+            if channel_power:
+                state["runtime_rf_power"] = channel_power
+            if power_registers:
+                state["runtime_power_registers"] = power_registers
+            for selector, channel in inline_power_commands.get(index, ()):
+                power = watts_power(power_registers.get(f"plw{selector[2:]}"))
+                channel_power = {**channel_power, channel: power}
             rf_controls = apply_rf_controls(
                 rf_controls, rf_commands.get(index), cpd_programs, instruction_number, bilevel_selection)
             scan_controls = record.get("rf_scan_controls")

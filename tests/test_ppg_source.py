@@ -1187,6 +1187,36 @@ def test_ppg_pulse_list_applies_calculated_index_and_reports_missing_duration(tm
     assert unresolved["duration"] is None
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_power_lists_latch_the_same_entry_on_both_channels(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    library = tmp_path / "lists/va"
+    library.mkdir(parents=True)
+    (library / "attenuation").write_text("dB\n-6\n-3\n")
+    (tmp_path / "acqus").write_text("##$ExcPowList= ( 2 )\n4 9\n##$VALIST= <attenuation>\n##$P= (1..1)\n20\n")
+    (tmp_path / "pulseprogram").write_text(
+        'define list<power> ExcPower={$ExcPowList}\n'
+        'define list<power> Attenuation=<$VALIST>\n'
+        'repeat, 10u ExcPower^:f1 ExcPower:f2\n'
+        '(p1 ph1):f1 (p1 ph1):f2\n'
+        'lo to repeat times 2\n'
+        '10u Attenuation[3]:f2\n'
+        '"plw4=12"\n(p1 pl4 ph1):f1 (p1 ph1):f2\n'
+        '(p1 ph1):f1\nexit\nph1=0\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    pulses = [pulse for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"
+              for pulse in event.get("rf_pulses", (event,))]
+    assert [pulse["rf_programmed_power"] for pulse in pulses] == (
+        [(4, "W"), (4, "W")] * int(expand) + [(9, "W"), (9, "W"), (12, "W"), (-3, "dB"), (12, "W")])
+
+
 def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

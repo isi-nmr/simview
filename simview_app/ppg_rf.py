@@ -1,5 +1,6 @@
 """Parse and schedule groups of sequential or parallel RF instructions."""
 
+import math
 import re
 
 from .ppg_acquisition import TOPSPIN_PULSE_PHASE
@@ -17,7 +18,31 @@ CURRENT_POWER = re.compile(r"\(\s*currentpower\s*\)\s*:\s*f[1-8]\b", re.I)
 LIST_TRANSMITTER = re.compile(r"(.+?)(?:\s*\(\s*currentpower\s*\))?\s*:\s*f([1-8])\b", re.I)
 SHAPE = re.compile(r"(?:\s*:\s*(\w+)|\s+(sp\w*)\b)", re.I)
 PHASE = re.compile(TOPSPIN_PULSE_PHASE + r"(?=\s|:r\b|$)", re.I)
-POWER_REGISTER = re.compile(r"(pl\d+)(?=\s|$)", re.I)
+POWER_REGISTER = re.compile(r"\b(pl\d+)(?=[:\s]|$)", re.I)
+POWER_VALUE_REGISTER = re.compile(r"(?:plw|spw)\d+", re.I)
+POWER_ACTION = re.compile(r"(?<![\w.:])(\w+)(?:\[\s*([+-]?\d+)\s*\])?\^?(?:\s*:\s*f([1-8]))?(?![\w.:\[])", re.I)
+
+
+def rf_power_commands(code, lists):
+    if '"' in code or code.lstrip().startswith("#") or re.match(r"\s*define\b", code, re.I):
+        return ()
+    if not lists and not POWER_REGISTER.search(code):
+        return ()
+    ungrouped = re.sub(r"^\s*\w+\s*,\s*", "", RF_GROUP.sub(" ", code))
+    return tuple((name, int(channel or 1), int(index) if index else None)
+                 for selector, index, channel in POWER_ACTION.findall(ungrouped)
+                 if (name := selector.casefold()) in lists or re.fullmatch(r"pl\d+", name))
+
+
+def rf_inline_power_commands(code):
+    if '"' in code or "pl" not in code.casefold():
+        return ()
+    return tuple((register.casefold(), int(channel or 1))
+                 for _, body, channel in RF_GROUP.findall(code) for register in POWER_REGISTER.findall(body))
+
+
+def watts_power(value):
+    return (value, "W") if isinstance(value, (int, float)) and 0 <= value < math.inf else None
 
 
 def combine_rf_groups(records):

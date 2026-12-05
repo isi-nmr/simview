@@ -13,7 +13,7 @@ from .ppg_relations import QUOTED_RELATION, relation_records
 from .ppg_rf import combine_rf_groups
 from .ppg_timed_lists import (
     TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_timed_list_initializers, delay_values,
-    frequency_values, list_tokens, relation_frequency_lists, timed_list_tokens,
+    frequency_values, list_tokens, power_values, relation_frequency_lists, timed_list_tokens,
 )
 from .ppg_topspin_mc import expand_topspin_mc
 
@@ -22,7 +22,7 @@ NUMERIC_LABEL = re.compile(r"^(\d+)(?=\s|;|$)")
 SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
-    r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
+    r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|power|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
     r"\{\s*\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
@@ -227,6 +227,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     records = expand_topspin_acquisition(expand_topspin_mc(records, parameters, nus_schedule), parameters)
     records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories)
     delays, delay_lists, pulse_lists, frequencies = {}, {}, {}, {}
+    power_lists = {}
     frequency_program_lists = {}
     delay_relation_lists = {}
     initial_timing = {}
@@ -271,6 +272,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                         delay_relation_lists[name] = values
                 elif kind.casefold() == "pulse":
                     pulse_lists[name] = delay_values(tokens, default_unit="u")
+                elif kind.casefold() == "power":
+                    power_lists[name] = power_values(tokens)
                 elif values := frequency_values(tokens):
                     frequency_program_lists[name] = values
                 continue
@@ -324,6 +327,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         elif "pulse" in kind:
             pulse_lists[name] = ([sample * 1e-6 for sample in value]
                                  if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else [])
+        elif "power" in kind:
+            values = tuple(value) if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else ()
+            power_lists[name] = "W", values
         elif "frequency" in kind and isinstance(value, list):
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
         elif "loopcounter" in kind and isinstance(value, (list, int, float)):
@@ -344,6 +350,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()
             break
     timed_relation_lists = {**delay_relation_lists, **{name: values for name, values in pulse_lists.items() if values},
+                            **{name: values for name, (_, values) in power_lists.items() if values},
                             **relation_frequency_lists(records, frequency_program_lists, parameters)}
     for name, entries in timed_relation_lists.items():
         parameters.update({f"{name}.entries": entries, f"{name}.len": len(entries)})
@@ -366,6 +373,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      initial_timing=initial_timing,
                      compiled_delay_lists=delay_lists, delay_names=delay_names,
                      compiled_pulse_lists={name.casefold(): values for name, values in pulse_lists.items()},
+                     power_program_lists={name.casefold(): power for name, power in power_lists.items()},
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
                      frequency_lists_hz=frequencies,

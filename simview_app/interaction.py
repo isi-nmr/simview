@@ -33,7 +33,7 @@ from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
-from .ppg_rf import CURRENT_POWER, rf_trains, schedule_rf_trains
+from .ppg_rf import CURRENT_POWER, rf_trains, schedule_rf_trains, watts_power
 from .schematic_rf import (
     compiled_rf_shape, cpd_envelope, cpd_waveform_samples, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels,
 )
@@ -1009,6 +1009,22 @@ class InteractionMixin:
                     event["adc_gate"] = structure.get("adc_gate_durations", {}).get(duration_token.casefold())
             if wait := record.get("topspin_wait_label"):
                 event.update(duration_token=wait, text=record["source_text"])
+            if kind == "rf":
+                registers = record.get("runtime_power_registers", structure["parameters"])
+                channel_power = dict(record.get("runtime_rf_power", {}))
+                for pulse in event.get("rf_pulses", (event,)):
+                    channel = pulse.get("rf_channel")
+                    if channel is None:
+                        continue
+                    if selector := pulse.get("rf_power_register"):
+                        channel_power[channel] = watts_power(registers.get(f"plw{selector[2:]}"))
+                    if (shape := pulse.get("rf_shape")) and not pulse.get("rf_uses_current_power"):
+                        power = watts_power(registers.get(f"spw{shape[2:]}")) if re.fullmatch(r"sp\d+", shape) else None
+                    else:
+                        initial = watts_power(structure["parameters"].get(f"plw{channel}"))
+                        power = channel_power.get(channel, initial)
+                    if power is not None:
+                        pulse["rf_programmed_power"] = power
             if record_index in gcon_blocks:
                 event["gcon_control"] = gcon_blocks[record_index]
             if kind == "gradient":
@@ -2372,7 +2388,7 @@ class InteractionMixin:
                     origin += f"\nShape {shape['shape_index'] + 1} of {shape['schedule_size']}"
                 else:
                     origin += f"\nFirst of {shape['schedule_size']} compiled RF shapes"
-                if "power_range_watts" in shape:
+                if "power_range_watts" in shape and not event.get("rf_uses_current_power"):
                     low, high = shape["power_range_watts"]
                     origin += f"\nSchedule power: {low:g} to {high:g} W"
         elif recorded is not None:
@@ -2765,6 +2781,12 @@ class InteractionMixin:
             )
         if power := event.get("rf_power_register"):
             origin += f"\nPower selector · {power}"
+        power = event.get("rf_programmed_power")
+        if (compiled := event.get("compiled_rf")) and not event.get("rf_uses_current_power"):
+            power = watts_power(compiled[1].get("power_watts")) or power
+        if power is not None:
+            value, unit = power
+            origin += f"\nProgrammed power · {value:g} {unit}"
         return (
             f"PPG RF pulse: {symbol}\nDuration: {self.format_time(event.get('duration'))}\n"
             f"{origin}\n"

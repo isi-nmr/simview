@@ -775,6 +775,32 @@ def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path
         plot.close()
 
 
+def test_full_ppg_shaped_pulse_uses_channel_power_only_with_currentpower(qapp, tmp_path) -> None:
+    from simview_app.ppg_source import add_program_waveforms, evaluate_program, program_records
+
+    text = ("define list<power> power={ Watt 12 }\ndefine list<pulse> lengths={25}\n"
+            "1u power:f1\n(lengths:sp0):f1\nlengths:sp0 (currentpower):f1\nexit\n")
+    structure = evaluate_program(program_records(text, tmp_path / "demo"), {}, "demo")
+    add_program_waveforms(structure, {"ACQ_RfShapes": [{"waveform": "shape", "power_watts": 5}]},
+                          {"shape": [[20, 0], [100, 25]]})
+    structure["execute_counted_loops"] = True
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = structure
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        rf = [curve.toolTip() for curve in plot.listDataItems()
+              if curve.toolTip().startswith("PPG RF pulse: lengths")]
+        assert len(rf) == 2
+        assert "Programmed power · 5 W" in rf[0]
+        assert "Programmed power · 12 W" in rf[1]
+    finally:
+        plot.close()
+
+
 def test_full_ppg_draws_saved_cpd_shapes_at_the_programmed_dwell(qapp, tmp_path) -> None:
     from simview_app.schematic_cursor import waveform_values_at
     from utils.simUtilsBrkr import read_pulse_program_structure
