@@ -4170,6 +4170,9 @@ class InteractionMixin:
             units_label.setText("s/mm²")
 
     def jump_to_rf_pulse_time(self, target_time: float) -> None:
+        self._jump_to_time(target_time)
+
+    def _jump_to_time(self, target_time: float) -> None:
         if not self.plots:
             return
         target = float(target_time)
@@ -4518,13 +4521,7 @@ class InteractionMixin:
         return targets
 
     def jump_to_pulse_program_time(self, target_time: float) -> None:
-        if not self.plots:
-            return
-        self.tPos = float(target_time)
-        self.updateView()
-        for plot in self.plots:
-            plot.cursor_line.setPos(self.tPos)
-        self.update_status(cursor_time=self.tPos)
+        self._jump_to_time(target_time)
 
     def jump_to_ppg_line(self) -> None:
         targets = self.get_pulse_program_jump_targets()

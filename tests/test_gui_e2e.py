@@ -159,11 +159,6 @@ def qapp() -> QtWidgets.QApplication:
 
 
 @pytest.fixture
-def bruker_fixture_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "testData" / "mrScanSim"
-
-
-@pytest.fixture
 def isolated_settings(tmp_path: Path) -> None:
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
@@ -174,15 +169,20 @@ def isolated_settings(tmp_path: Path) -> None:
 
 def wait_for_bruker_load(gui: GUIapp, qapp: QtWidgets.QApplication, timeout_s: float = 10.0) -> None:
     deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        qapp.processEvents()
-        timeline = getattr(gui, "pulseProgramTimeline", None)
-        plots = getattr(gui, "plots", [])
-        if timeline is not None and plots:
-            times, line_numbers = timeline
-            if times is not None and line_numbers is not None and len(times) > 0 and len(line_numbers) > 0:
-                return
-        time.sleep(0.01)
+    errors = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(QtWidgets.QMessageBox, "critical", lambda _parent, _title, message: errors.append(message))
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if errors:
+                pytest.fail(errors[0])
+            timeline = getattr(gui, "pulseProgramTimeline", None)
+            plots = getattr(gui, "plots", [])
+            if timeline is not None and plots:
+                times, line_numbers = timeline
+                if times is not None and line_numbers is not None and len(times) > 0 and len(line_numbers) > 0:
+                    return
+            time.sleep(0.01)
     pytest.fail("Timed out waiting for asynchronous Bruker load to finish.")
 
 
@@ -1678,8 +1678,8 @@ def test_jump_targets_available_for_bruker_fixture(
     try:
         wait_for_bruker_load(gui, qapp)
         targets = gui.get_pulse_program_jump_targets()
-        assert len(targets) > 0
-        assert any("ln " in target[0] for target in targets)
+        assert [(when, line) for _, when, line in targets] == [(0, 1), (.004, 2), (.008, 3)]
+        assert targets[0][0].startswith("demo.ppg:7 (ln 1)")
     finally:
         gui.close()
         gui.deleteLater()
@@ -1710,9 +1710,11 @@ def test_jump_to_ppg_line_action_updates_view_to_selected_target(
 
         gui.jump_to_ppg_line()
 
+        assert gui.tPos < target_time
         assert np.isclose(float(gui.currentCursorTime), target_time)
+        assert all(np.isclose(plot.cursor_line.value(), target_time) for plot in gui.plots)
         x_min, x_max = gui.plots[0].viewRange()[0]
-        assert x_min <= target_time <= x_max
+        assert x_min <= target_time <= x_max + 1e-12
     finally:
         gui.close()
         gui.deleteLater()

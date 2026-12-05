@@ -35,6 +35,7 @@ def make_app() -> GUIapp:
     app.channels = []
     app.selectedChannels = []
     app.plots = []
+    app.pulseProgramStructure = {}
     return app
 
 
@@ -101,16 +102,6 @@ class DummyCursorPlot:
 @pytest.fixture
 def app_logic() -> GUIapp:
     return make_app()
-
-
-@pytest.fixture
-def bruker_fixture_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "testData" / "mrScanSim"
-
-
-@pytest.fixture
-def nmrscopeb_fixture_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "testData" / "NMRScopeBData"
 
 
 def test_read_bruker_channels_from_fixture_loads_gradients_and_ncos(bruker_fixture_path: Path) -> None:
