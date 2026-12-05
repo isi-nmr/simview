@@ -135,8 +135,12 @@ receive a phase during a delay, which a later pulse can inherit.
 Gradient lists can contain inline scalars or vectors, and named gradient
 tables can load from local JCAMP files. Built-in `step`, `sin`, `cos`,
 `sinp`, `sin90`, `cos90`, and alternating polarity declarations generate
-the requested sample count. TopSpin also supports `r1d`–`r3d` ramps.
+the requested sample count. Both dialects accept Gaussian declarations
+such as `gauss5` for a 5% endpoint, and TopSpin accepts decimal levels
+such as `gauss2.5`. TopSpin also supports `r1d`–`r3d` ramps.
 The preview uses the ParaVision and TopSpin sample grids for `sinp`.
+`igrad name` advances a legacy TopSpin gradient list and `zgrad name`
+resets it to its first entry.
 In `grad_shape{shape() * vec[]}`, the same samples scale the three axes of
 the selected gradient vector. Logical vectors follow the gradient matrix.
 Declarations without an initializer can bind same-name method arrays. The

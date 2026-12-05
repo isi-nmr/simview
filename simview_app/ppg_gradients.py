@@ -19,7 +19,11 @@ BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: oper
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
 VECTOR_USE = re.compile(r"\b([A-Za-z_]\w*)\s*\[\s*\]")
 GRADIENT_LIST_FILE = re.compile(r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
-GRADIENT_FUNCTION_LIST = re.compile(r"define\s+list\s*<\s*grad_(scalar|shape)\s*,\s*(\d{1,7})\s*>\s+(\w+)", re.I)
+GAUSSIAN = re.compile(r"\bgauss\d+(?:\.\d+)?\b", re.I)
+GRADIENT_FUNCTION_LIST = re.compile(
+    rf"define\s+list\s*<\s*grad_(scalar|shape)\s*,\s*(\d{{1,7}})\s*>\s+({GAUSSIAN.pattern}|\w+)", re.I,
+)
+TOPSPIN_GRADIENT_POINTER = re.compile(r"\b([iz])grad\s+([A-Za-z_]\w*)\b", re.I)
 TOPSPIN_GRADIENT = re.compile(
     rf"(?:(\w+)\s*,\s*)?(?:({NUMBER}[nums])p|({CARRIER_DURATION}))\s*:\s*gp(\d+)\s*(\*.*)?", re.I,
 )
@@ -42,6 +46,12 @@ def gradient_function_samples(name, count, *, topspin):
     name = name.casefold()
     if name == "step":
         return np.linspace(0.0, 1.0, count).tolist()
+    if GAUSSIAN.fullmatch(name):
+        edge = float(name[5:]) / 100
+        if not 0 < edge <= 1:
+            return []
+        positions = np.linspace(-1.0, 1.0, count) if count > 1 else np.zeros(1)
+        return np.power(edge, positions ** 2).tolist()
     if name in {"plusm", "plusminus"}:
         return np.resize([1.0, -1.0], count).tolist()
     if topspin and name in {"r1d", "r2d", "r3d"}:
@@ -85,6 +95,13 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
     waveform_names = re.findall(r"<([^<>]*)>", shape_table)
     first_shape = int(header[1]) if (header := INDEXED_ARRAY_HEADER.match(shape_table)) else 0
     loaded = set()
+    # Decimal truncation levels are part of the TopSpin name but are not valid Python identifiers.
+    gaussian_names = {}
+    for record in records:
+        if declaration := GRADIENT_FUNCTION_LIST.fullmatch(record["text"].partition(";")[0].strip()):
+            name = declaration[3]
+            if "." in name:
+                gaussian_names[name] = "__simview_" + name.replace(".", "_")
 
     def shape_instruction(gradient):
         _, literal_duration, duration, number, factor = gradient.groups()
@@ -99,7 +116,20 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
         return literal_duration or duration, f"grad_shape<magnet_coord>{{{components}}}"
 
     for record in records:
-        code = record["text"].partition(";")[0].strip()
+        code, separator, comment = record["text"].partition(";")
+        code = code.strip()
+        if gaussian_names and not code.casefold().startswith("define") and '"' not in code:
+            normalized = GAUSSIAN.sub(lambda match: gaussian_names.get(match[0], match[0]), code)
+            if normalized != code:
+                record = {**record, "text": normalized + separator + comment, "source_text": record["text"]}
+                code = normalized
+        if topspin and '"' not in code:
+            normalized = TOPSPIN_GRADIENT_POINTER.sub(
+                lambda match: f"{match[2]}.{'inc' if match[1].casefold() == 'i' else 'res'}", code)
+            if normalized != code:
+                record = {**record, "text": normalized + separator + comment,
+                          "source_text": record.get("source_text", record["text"])}
+                code = normalized
         if topspin and (rectangular := TOPSPIN_RECTANGULAR_GRADIENT.fullmatch(code)):
             label, duration, number, factor = rectangular.groups()
             prefix = f"{label}, " if label else ""
@@ -118,6 +148,7 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
         elif function := GRADIENT_FUNCTION_LIST.fullmatch(code):
             kind, count, name = function.groups()
             if samples := gradient_function_samples(name, int(count), topspin=topspin):
+                name = gaussian_names.get(name, name)
                 parameters[name] = samples
                 if kind.casefold() == "scalar":
                     names.add(name)

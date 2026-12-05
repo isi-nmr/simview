@@ -906,6 +906,44 @@ def test_ppg_named_gradient_functions_and_tables(tmp_path, topspin, expected):
     assert gradient["compiled_gradient_samples"][0].tolist() == [30] * 4
 
 
+@pytest.mark.parametrize(("topspin", "name", "edge"), [(False, "gauss5", .05), (True, "gauss2.5", .025)])
+def test_ppg_documented_gaussian_gradient_shape(tmp_path, topspin, name, edge):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    program = f"define list<grad_shape, 5> {name}\n100u grad_shape{{0, 0, 80*{name}()}}\n"
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(program, tmp_path / "program"),
+                                                    {}, "program", topspin=topspin)
+    event, = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    assert event["compiled_gradient_samples"][2] == pytest.approx(
+        [80 * edge, 80 * edge ** .25, 80, 80 * edge ** .25, 80 * edge])
+
+
+def test_ppg_topspin_legacy_gradient_list_pointer_commands(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    (tmp_path / "tiny").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n1\n1\n##END=\n")
+    text = ("define list<grad_scalar> EA = {1, -0.5, 0.25}\n"
+            "1, 10up:gp0*EA\n5u igrad EA\nlo to 1 times 3\n"
+            "2u zgrad EA\n10up:gp0*EA\nexit\n")
+    raw = {"GPNAM": "(0..0)\n<tiny>", "GPX": "(0..0)\n0", "GPY": "(0..0)\n0", "GPZ": "(0..0)\n40"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"),
+                                                    raw, "program", gradient_directories=(tmp_path,), topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["compiled_gradient_samples"][2, 0] for event in events if event["kind"] == "gradient"] == [40, -20, 10, 40]
+    assert sum(event["duration"] for event in events) == pytest.approx(57e-6)
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    assert [event["compiled_gradient_samples"][2, 0] for event in viewer.build_full_ppg_schematic_events()
+            if event["kind"] == "gradient"] == [-20, 40]
+
+
 def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
