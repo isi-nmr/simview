@@ -21,7 +21,9 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
-from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates
+from .ppg_acquisition import (
+    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates, topspin_dwell_windows,
+)
 from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
     rf_control_delay, rf_control_intervals,
@@ -875,6 +877,10 @@ class InteractionMixin:
                 kind = "rf"
             elif any(command.search(codes[record_index]) for command in (ACQUIRE, ADC_GATE, ADC_END, ADC_SETUP)):
                 kind = "acquisition"
+            elif record.get("topspin_dwell_actions"):
+                kind = "delay" if is_delay(duration_token) else "acquisition"
+                if kind == "acquisition":
+                    duration_token = None
             elif rf_commands:
                 kind = "rf_control"
             elif subroutine_match:
@@ -902,6 +908,12 @@ class InteractionMixin:
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
             event.update((key, record[key]) for key in ("rf_active", "cpd_clock", "rf_started") if key in record)
+            if controls := record.get("topspin_dwell_actions"):
+                event["topspin_dwell_actions"] = controls
+                if kind == "acquisition" and duration_token is None:
+                    event["duration"] = 0.0
+            if receiver := record.get("topspin_dwell_end"):
+                event["topspin_dwell_end"] = receiver
             if phase_setup:
                 event["phase_setup"] = phase_setup[1]
             if writes := record.get("topspin_file_writes"):
@@ -912,6 +924,7 @@ class InteractionMixin:
             if record.get("topspin_acquisition"):
                 event.update(topspin_acquisition=True, topspin_dummy=record.get("topspin_dummy", False),
                              topspin_explicit_adc=record.get("topspin_explicit_adc", False),
+                             topspin_dwell_setup=record.get("topspin_dwell_setup", False),
                              topspin_receiver=record.get("topspin_receiver", "job0"),
                              adc_phase_symbol=record.get("topspin_receiver_phase"))
                 if "adc_fid_index" in record:
@@ -1734,7 +1747,7 @@ class InteractionMixin:
                     event_width = max(0.08, 8.0 * linear_width / (8.0 + linear_width))
                 else:
                     event_width = linear_width
-            elif duration == 0 and (kind == "rf_control" or kind == "delay" and token and _PPG_TIME.fullmatch(token)):
+            elif duration == 0 and kind in {"rf_control", "delay"}:
                 event_width = 0.0
             elif duration == 0 and (kind in {"gradient", "acquisition"} or parallel_controls):
                 event_width = 0.0
@@ -1751,6 +1764,8 @@ class InteractionMixin:
                 if is_control:
                     parallel_clock[event["record_index"]] = start
             scheduled.append((event, start, end))
+        dwell_windows = topspin_dwell_windows(scheduled, structure.get("parameters", {}))
+        scheduled.extend(dwell_windows)
         # A nonblocking ADC gate can remain active after the final instruction.
         adc_end = max((start + gate for event, start, _ in scheduled
                        if (gate := event.get("adc_gate")) is not None and gate > 0), default=0.0)
@@ -1771,7 +1786,7 @@ class InteractionMixin:
             and (event["kind"] in {"rf", "gradient", "acquisition"} or event.get("duration_token"))
             for event in events
         )
-        if parallel_clock:
+        if parallel_clock or dwell_windows:
             scheduled.sort(key=lambda row: row[1])
         positioned = [(event, float(display_time(start)), float(display_time(end))) for event, start, end in scheduled]
         # Gradient commands run asynchronously across subsequent PPG instructions.
@@ -1908,7 +1923,7 @@ class InteractionMixin:
                     curve = plot.plot([left, left], [base + .06, base + .48], pen=placeholder_pen)
                     curve.setToolTip(f"ADC placeholder: {caption}\n{text}")
                     cursor_samples(curve, adc_lane, [left, left], caption)
-            if phase is not None and adc_lane == "ADC" and adc_lane in lanes:
+            if phase is not None and event.get("adc_start") and adc_lane == "ADC" and adc_lane in lanes:
                 symbol, degrees = phase
                 annotate_timing(f"Rx {event['adc_start']} phase", f"{degrees:g}°",
                                 f"Programmed receiver phase · {symbol}", _RF_PHASE_COLOR, left, right, event)

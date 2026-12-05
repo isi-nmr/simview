@@ -1,13 +1,12 @@
 """Continuous-wave and composite decoupling state for pulse-program previews."""
 
-from bisect import bisect_left
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import re
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, parameter_text
-from .ppg_loops import integer_value
+from .ppg_loops import integer_value, scheduled_loop_cuts
 from .ppg_timed_lists import DELAY, DELAY_UNITS, NUMBER
 
 
@@ -346,17 +345,8 @@ def rf_control_intervals(scheduled):
 
 def cpd_preview_windows(scheduled):
     """Find visible activations and stop their detailed timing at omitted loop work."""
-    timeline = sorted(scheduled, key=lambda row: row[0]["record_index"])
-    indices = [event["record_index"] for event, _, _ in timeline]
-    cuts = set()
-    for event, _, _ in timeline:
-        if event["kind"] != "loop" or event.get("expanded") or (count := event.get("count")) == 1:
-            continue
-        iteration = event.get("iteration")
-        if iteration is None or count is None or iteration + 1 < count:
-            cuts.add(bisect_left(indices, event["record_index"]))
-        if iteration != 0 and event.get("start_record_index") is not None:
-            cuts.add(bisect_left(indices, event["start_record_index"]))
+    timeline, cuts = scheduled_loop_cuts(scheduled)
+    cuts = set(cuts)
     windows = {}
     end = math.inf
     section = len(cuts)

@@ -565,6 +565,33 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     assert all(event.get("duration") is None for event in events if event.get("duration_token") == wait_token)
 
 
+def test_ppg_topspin_dwell_receivers_keep_independent_sample_budgets(tmp_path):
+    from simview_app.ppg_acquisition import topspin_dwell_windows
+
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    program = ("ACQ_START1(ph29,ph30) ACQ_START2(ph29,ph31)\n0u DWELL_HOLD_F2\n"
+               "0u START_NEXT_SCAN_F1\n30u\n0u eoscnp1\n0u START_NEXT_SCAN_F2 DWELL_RELEASE_F2\n"
+               "15u\n0u DWELL_HOLD_F2\n20u\n0u DWELL_RELEASE_F2\n50u\nexit\nph30=0\nph31=2\n")
+    raw = {"DE": "0", "aq1": "0.000020", "aq2": "0.000040"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(program, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    clock = 0.0
+    scheduled = []
+    for event in viewer.build_full_ppg_schematic_events():
+        end = clock + (event.get("duration") or 0)
+        scheduled.append((event, clock, end))
+        clock = end
+    windows = sorted(topspin_dwell_windows(scheduled, viewer.pulseProgramStructure["parameters"]),
+                     key=lambda row: row[1])
+    assert [(event["adc_start"], round(start * 1e6), round(event["adc_gate"] * 1e6), event["adc_phase"])
+            for event, start, _ in windows] == [
+        ("rx1", 0, 20, ("ph30", 0)), ("rx2", 30, 15, ("ph31", 180)), ("rx2", 65, 25, None)]
+
+
 @pytest.mark.parametrize("clause", ["F1QF(id0)", "F1QF(caldel(d0, +in0))"])
 def test_ppg_topspin_mc_qf_repeats_fids_and_updates_the_indirect_delay(tmp_path, clause):
     class Preview(ProgramExecutionView, InteractionMixin):

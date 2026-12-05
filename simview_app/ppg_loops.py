@@ -1,6 +1,7 @@
 """Resolve loop spans in a precompiled Bruker pulse program."""
 
 import ast
+from bisect import bisect_left
 from collections import ChainMap
 from fractions import Fraction
 from functools import lru_cache
@@ -176,6 +177,22 @@ def numeric_value(expression, parameters, aliases, runtime):
 def integer_value(expression, parameters, aliases, runtime):
     value = numeric_value(expression, parameters, aliases, runtime)
     return int(value) if value is not None and value.denominator == 1 else None
+
+
+def scheduled_loop_cuts(scheduled):
+    """Locate gaps where collapsed loop iterations are absent from the timeline."""
+    timeline = sorted(scheduled, key=lambda row: row[0]["record_index"])
+    indices = [event["record_index"] for event, _, _ in timeline]
+    cuts = set()
+    for event, _, _ in timeline:
+        if event["kind"] != "loop" or event.get("expanded") or (count := event.get("count")) == 1:
+            continue
+        iteration = event.get("iteration")
+        if iteration is None or count is None or iteration + 1 < count:
+            cuts.add(bisect_left(indices, event["record_index"]))
+        if iteration != 0 and event.get("start_record_index") is not None:
+            cuts.add(bisect_left(indices, event["start_record_index"]))
+    return timeline, sorted(cuts)
 
 
 def resolve_loop_count(token: str, structure: dict, aliases: dict[str, str]) -> int | str:

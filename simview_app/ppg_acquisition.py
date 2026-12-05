@@ -6,6 +6,7 @@ import re
 
 from .ppg_jcamp import ARRAY_HEADER
 from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
+from .ppg_loops import scheduled_loop_cuts
 from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
@@ -25,9 +26,16 @@ TOPSPIN_SINGLE_AQ = re.compile(rf"(?:(\w+)\s*,\s*)?aq([1-8]){TOPSPIN_AQ_CLOCKS}"
 TOPSPIN_AQ_TOKEN = "__simview_aq_"
 TOPSPIN_LABEL = re.compile(r"(\w+)\s*,\s*")
 TOPSPIN_SCAN_CYCLE = re.compile(
-    r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(?:(rcyc|rcycnp)[1-8]?\s*=\s*(\w+)|(eosc|eoscnp)([1-8])?\b)(?:\s+.*)?", re.I,
+    r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?"
+    r"(?:(rcyc|rcycnp)(?P<loop_receiver>[1-8])?\s*=\s*(?P<target>\w+)"
+    r"|(eosc|eoscnp)(?P<single_receiver>[1-8])?\b)(?:\s+.*)?", re.I,
 )
 TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
+TOPSPIN_DWELL_CONTROL = re.compile(
+    r"\b(?:(START_NEXT_SCAN|DWELL_HOLD|DWELL_RELEASE)(?:_F([1-8]))?|setrtp([1-8])\s*(\|0|\|1|\^1))(?!\w)", re.I,
+)
+DWELL_OPERATIONS = {"start_next_scan": "start", "dwell_hold": "hold", "dwell_release": "release",
+                    "|0": "start", "|1": "hold", "^1": "release"}
 TOPSPIN_PHASE_TERM = r"ph\d+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 TOPSPIN_PHASE_EXPRESSION = rf"ph\d+(?:\s*[+-]\s*(?:{TOPSPIN_PHASE_TERM}))*"
 TOPSPIN_DIRECT_PHASE = rf"ph\s*=\s*({SCALAR_EXPRESSION})"
@@ -138,6 +146,31 @@ def topspin_aq_duration(parameters, receiver):
     return parameters.get(f"aq{receiver}", parameters.get("aq"))
 
 
+def topspin_dwell_controls(code):
+    if '"' in code or code.startswith("#"):
+        return ()
+    return tuple((channel or hardware or "1", DWELL_OPERATIONS[(macro or selector).casefold()])
+                 for macro, channel, hardware, selector in TOPSPIN_DWELL_CONTROL.findall(code))
+
+
+def topspin_dwell_setups(codes, adc_actions, controls):
+    """Associate each externally started receiver with its preceding setup."""
+    starts = set()
+    setups = {}
+    for index in range(len(codes) - 1, -1, -1):
+        if cycle := TOPSPIN_SCAN_CYCLE.fullmatch(codes[index]):
+            starts.discard(cycle["loop_receiver"] or cycle["single_receiver"] or "1")
+        elif go := TOPSPIN_GO.fullmatch(codes[index]):
+            starts.discard(go[3] or go[6] or "1")
+        starts.update(channel for channel, action in controls[index] if action == "start")
+        if adc_actions[index]:
+            matched = {channel or "1" for _, channel, _ in adc_actions[index][1]} & starts
+            if matched:
+                setups[index] = matched
+                starts.difference_update(matched)
+    return setups
+
+
 def topspin_scan_closer(record, target, group):
     return {**record, "text": f"lo to {target} times ns + {TOPSPIN_DUMMY_COUNT}",
             "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": group}
@@ -156,17 +189,22 @@ def expand_topspin_acquisition(records, parameters):
     adc_actions = [topspin_adc_actions(code) for code in codes]
     if not (any(adc_actions) or any(TOPSPIN_GO.fullmatch(code) for code in codes)):
         return records
+    dwell_controls = [topspin_dwell_controls(code) for code in codes]
+    dwell_setups = topspin_dwell_setups(codes, adc_actions, dwell_controls)
+    dwell_receivers = set().union(*dwell_setups.values())
     labels = {}
     cycles = []
     for index, code in enumerate(codes):
         if label := re.match(r"(\w+)\s*,", code):
             labels[label[1]] = index
-        if (cycle := TOPSPIN_SCAN_CYCLE.fullmatch(code)) and cycle[4] in labels:
-            cycles.append((labels[cycle[4]], index))
+        if (cycle := TOPSPIN_SCAN_CYCLE.fullmatch(code)) and cycle["target"] in labels:
+            cycles.append((labels[cycle["target"]], index))
     prepared = []
     dummies = parameters.get("ds", 0)
     dummies = int(dummies) if isinstance(dummies, (int, float)) and math.isfinite(dummies) and dummies >= 0 else 0
     for index, (record, code) in enumerate(zip(records, codes)):
+        if actions := tuple((channel, action) for channel, action in dwell_controls[index] if channel in dwell_receivers):
+            record = {**record, "topspin_dwell_actions": actions}
         if match := TOPSPIN_PREPARE.fullmatch(code):
             label, delay, command = match.groups()
             count = dummies if command.casefold() == "ze" else 0
@@ -210,15 +248,18 @@ def expand_topspin_acquisition(records, parameters):
             for _, receiver, phase in receivers:
                 prepared.append({**record, "text": f"{prefix}aq_topspin", "topspin_acquisition": True,
                                  "topspin_explicit_adc": True, "topspin_scan_group": group,
+                                 "topspin_dwell_setup": (receiver or "1") in dwell_setups.get(index, ()),
                                  "topspin_receiver": f"rx{receiver}" if receiver else "job0",
                                  "topspin_receiver_phase": phase})
                 prefix = ""
         elif match := TOPSPIN_SCAN_CYCLE.fullmatch(code):
-            label, delay, looped, target, single, receiver = match.groups()
+            label, delay, looped, loop_receiver, target, single, single_receiver = match.groups()
+            receiver = loop_receiver or single_receiver or "1"
             prefix = f"{label}, " if label else ""
             phase_step = " ippall" if (looped or single).casefold() in {"rcyc", "eosc"} else ""
             prepared.append({**record, "text": f"{prefix}{delay or '1.4u'}{phase_step}",
-                             "topspin_scan_finish": receiver in (None, "1")})
+                             "topspin_scan_finish": receiver == "1",
+                             "topspin_dwell_end": receiver if receiver in dwell_receivers else None})
             if looped:
                 prepared.append(topspin_scan_closer(record, target, index))
         elif (wait := TOPSPIN_SINGLE_AQ.fullmatch(code)) or (parallel := TOPSPIN_PARALLEL_AQ.fullmatch(code)):
@@ -322,6 +363,9 @@ def attach_receiver_gates(events, structure):
             event["duration"] = 0.0 if explicit else duration or 0.0
             if explicit:
                 event.pop("duration_token", None)
+            if event.get("topspin_dwell_setup"):
+                event["adc_phase"] = event.get("adc_setup_phase")
+                continue
             if event.get("topspin_dummy"):
                 event["kind"] = "delay"
                 if not explicit:
@@ -359,3 +403,82 @@ def attach_receiver_gates(events, structure):
         elif (setup_token := ADC_SETUP.search(code)):
             pending[job_key(setup_token[1])] = event
             event.setdefault("duration", 0.0)
+
+
+@dataclass
+class TopSpinDwellReceiver:
+    setup: dict | None = None
+    held: bool | None = False
+    remaining: float | None = 0.0
+    opened: float | None = None
+    first_window: bool = True
+
+
+def topspin_dwell_windows(scheduled, parameters):
+    """Schedule digitally gated acquisition time without consuming time during a hold."""
+    if not any(event.get("topspin_dwell_setup") for event, _, _ in scheduled):
+        return []
+    windows = []
+    timeline, cuts = scheduled_loop_cuts(scheduled)
+
+    def add_window(state, left, duration):
+        event = state.setup
+        receiver = event["topspin_receiver"]
+        window = {**event, "kind": "acquisition", "duration": 0.0, "adc_start": receiver, "adc_gate": duration,
+                  "adc_phase": event.get("adc_phase") if state.first_window else None}
+        windows.append((window, left, left))
+        state.first_window = False
+
+    def close(state, time):
+        if state.opened is None:
+            return
+        duration = min(max(0.0, time - state.opened), state.remaining)
+        if duration > 1e-12:
+            add_window(state, state.opened, duration)
+            state.remaining -= duration
+        state.opened = None
+
+    def open_gate(state, time):
+        if state.held is not False or state.opened is not None:
+            return
+        if state.remaining is None:
+            add_window(state, time, None)
+            state.remaining = 0.0
+        elif state.remaining > 1e-12:
+            state.opened = time
+
+    def apply_event(event, start, receivers, initial_hold):
+        if event.get("topspin_dwell_setup"):
+            receiver = event["topspin_receiver"].removeprefix("rx") if event["topspin_receiver"] != "job0" else "1"
+            state = receivers.setdefault(receiver, TopSpinDwellReceiver(held=initial_hold))
+            close(state, start)
+            state.setup = event
+            state.remaining = 0.0
+        if (receiver := event.get("topspin_dwell_end")) and receiver in receivers:
+            state = receivers[receiver]
+            close(state, start)
+            state.setup = None
+            state.remaining = 0.0
+        for receiver, action in event.get("topspin_dwell_actions", ()):
+            state = receivers.setdefault(receiver, TopSpinDwellReceiver(held=initial_hold))
+            if action == "hold":
+                close(state, start)
+                state.held = True
+            elif action == "release":
+                state.held = False
+                open_gate(state, start)
+            elif state.setup and not state.setup.get("topspin_dummy"):
+                close(state, start)
+                duration = topspin_aq_duration(parameters, receiver)
+                state.remaining = duration if isinstance(duration, (int, float)) and 0 < duration < math.inf else None
+                state.first_window = True
+                open_gate(state, start)
+    boundaries = [0, *cuts, len(timeline)]
+    for section, (left, right) in enumerate(zip(boundaries, boundaries[1:])):
+        receivers = {}
+        boundary_time = timeline[right][1] if right < len(timeline) else math.inf
+        for event, start, _ in sorted(timeline[left:right], key=lambda row: row[1]):
+            apply_event(event, start, receivers, False if section == 0 else None)
+        for state in receivers.values():
+            close(state, boundary_time)
+    return windows

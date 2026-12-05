@@ -1351,6 +1351,41 @@ def test_full_ppg_parallel_receivers_have_separate_cursor_lanes(qapp):
     plot.close()
 
 
+@pytest.mark.parametrize(("start", "hold", "release"), [
+    ("START_NEXT_SCAN", "DWELL_HOLD", "DWELL_RELEASE"),
+    ("setrtp1|0", "setrtp1|1", "setrtp1^1"),
+])
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_draws_paused_topspin_adc_until_the_sample_quota_is_met(qapp, tmp_path, start, hold, release, expand):
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqus").write_text("##$TD= 6\n##$DW= 10\n##$DE= 0\n##$NS= 1\n")
+    (tmp_path / "pulseprogram").write_text(
+        f"ACQ_START(ph30,ph31)\n0u {hold}\n0u {start}\n10u\n0u {release}\n20u\n"
+        f"0u {hold}\nrepeat, 10u\nlo to repeat times 3\n0u {release}\n10u\n0u {hold}\n5u\n1u {release}\n"
+        "100u\neoscnp\nexit\nph30=0\nph31=2\n")
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    gui.unresolved_condition = None
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        windows = [plot.cursor_time_from_x(curve.cursor_samples[1]) * 1e6 for curve in plot.listDataItems()
+                   if getattr(curve, "cursor_channel", None) == "ADC" and curve.toolTip().startswith("ADC ·")]
+        expected = [(10, 30), (60, 70), (75, 105)] if expand else [(10, 30)]
+        assert np.asarray(windows) == pytest.approx(np.asarray(expected))
+        markers = [curve.toolTip() for curve in plot.listDataItems()
+                   if curve.toolTip().startswith("Rx job0 phase")]
+        assert len(markers) == 1 and "180°" in markers[0]
+    finally:
+        plot.close()
+
+
 def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []
