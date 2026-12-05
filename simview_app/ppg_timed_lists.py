@@ -1,4 +1,4 @@
-"""Read TopSpin delay and frequency lists for the pulse-program preview."""
+"""Read TopSpin timing and frequency lists for the pulse-program preview."""
 
 from dataclasses import dataclass
 import math
@@ -8,8 +8,8 @@ import re
 from .ppg_jcamp import parameter_text
 
 
-TIMED_LIST_FILE = re.compile(r"define\s+list\s*<\s*(delay|frequency)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
-TIMED_LIST_INITIALIZER = re.compile(r"(define\s+list\s*<\s*(delay|frequency|phase)\s*>\s+(\w+)\s*=\s*)\{", re.I)
+TIMED_LIST_FILE = re.compile(r"define\s+list\s*<\s*(delay|pulse|frequency)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
+TIMED_LIST_INITIALIZER = re.compile(r"(define\s+list\s*<\s*(delay|pulse|frequency|phase)\s*>\s+(\w+)\s*=\s*)\{", re.I)
 FREQUENCY_LIST_USE = re.compile(
     r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", re.I,
 )
@@ -65,7 +65,7 @@ def timed_list_tokens(kind, filename, raw, roots):
         filename = parameter_text(raw.get(filename[1:], ""))
     if not filename or filename in {".", ".."} or Path(filename).name != filename:
         return ()
-    families = {"delay": ("vd",), "phase": ("phase",)}.get(kind)
+    families = {"delay": ("vd",), "pulse": ("vp",), "phase": ("phase",)}.get(kind)
     if families is None:
         families = (f"f{channel[1]}",) if channel else tuple(f"f{i}" for i in range(1, 9))
     for root in roots:
@@ -83,13 +83,13 @@ def list_tokens(text):
                     if not line.lstrip().startswith(("$$", "#"))).replace(",", " ").split()
 
 
-def delay_values(tokens):
+def delay_values(tokens, default_unit="s"):
     values = []
     for token in tokens:
         match = DELAY.fullmatch(token)
         if not match:
             return []
-        seconds = float(match[1]) * DELAY_UNITS[(match[2] or "s")[0].casefold()]
+        seconds = float(match[1]) * DELAY_UNITS[(match[2] or default_unit)[0].casefold()]
         if not math.isfinite(seconds) or seconds < 0:
             return []
         values.append(seconds)

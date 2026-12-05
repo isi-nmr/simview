@@ -6,7 +6,7 @@ import re
 
 from .ppg_decoupling import rf_control_actions
 from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
-from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count, timing_targets
+from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, has_pulse_list_index_assignments, resolve_loop_count, timing_targets
 from .ppg_phases import phase_pointer_changes
 
 MAX_CONDITIONAL_STEPS = 250_000
@@ -94,6 +94,7 @@ def rendered_list_names(structure):
     phases = {name for name, _ in structure.get("rf_phase_lists", {})}
     gradients = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
+             | set(structure.get("compiled_pulse_lists", {}))
              | set(structure.get("frequency_program_lists", {}))
              | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
     return names, phases, gradients
@@ -104,7 +105,7 @@ def bind_executed_pointer_positions(records, structure, aliases):
     if not records or "loop_list_indices" in records[0]:
         return records
     uses_lists = structure.get("execute_counted_loops") and (
-        structure.get("compiled_delay_lists") or structure.get("frequency_program_lists"))
+        structure.get("compiled_delay_lists") or structure.get("compiled_pulse_lists") or structure.get("frequency_program_lists"))
     if not uses_lists and not any("runtime_pointer_reset" in row for row in records):
         return records
     names, phases, gradients = rendered_list_names(structure)
@@ -156,7 +157,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         (jump := CONDITIONAL_JUMP.fullmatch(code.strip())) and labels.get(jump[2], -1) > index
         for index, code in enumerate(codes)
     )
-    dynamic_timing = follow_jumps and bool(timing_targets(codes))
+    dynamic_timing = follow_jumps and (bool(timing_targets(codes)) or has_pulse_list_index_assignments(codes, structure))
     unsupported_relation = follow_jumps and any(record.get("unsupported_relation") for record in records)
     topspin_acquisition = follow_jumps and any(
         record.get("topspin_acquisition") or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc")

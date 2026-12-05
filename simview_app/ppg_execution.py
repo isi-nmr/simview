@@ -10,7 +10,8 @@ from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
-    TIMING_LITERAL, counter_references, integer_value, numeric_value, relation_round, timing_instructions, timing_targets,
+    TIMING_LITERAL, counter_references, has_pulse_list_index_assignments, integer_value, numeric_value, relation_round,
+    timing_instructions, timing_targets,
 )
 from .ppg_phases import (
     DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_GROUP, apply_phase_pointer_change, current_phase_entry, direct_phase_key,
@@ -411,7 +412,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                      for index, jump in jumps.items() if start <= index < end):
                 zero_skip.add(end)
 
-    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands) and not any(
+    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands
+            or has_pulse_list_index_assignments(codes, structure)) and not any(
             record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
         return records, False

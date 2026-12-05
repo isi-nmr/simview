@@ -22,7 +22,7 @@ NUMERIC_LABEL = re.compile(r"^(\d+)(?=\s|;|$)")
 SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
-    r"define\s+(delay|pulse|list\s*<\s*(?:delay|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
+    r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
     r"\{\s*\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
@@ -226,7 +226,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         parameters["de"] = pre_scan_delay_us * 1e-6
     records = expand_topspin_acquisition(expand_topspin_mc(records, parameters, nus_schedule), parameters)
     records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories)
-    delays, delay_lists, frequencies = {}, {}, {}
+    delays, delay_lists, pulse_lists, frequencies = {}, {}, {}, {}
     frequency_program_lists = {}
     delay_relation_lists = {}
     initial_timing = {}
@@ -269,6 +269,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                     if values := delay_values(tokens):
                         delay_lists[name.casefold()] = values
                         delay_relation_lists[name] = values
+                elif kind.casefold() == "pulse":
+                    pulse_lists[name] = delay_values(tokens, default_unit="u")
                 elif values := frequency_values(tokens):
                     frequency_program_lists[name] = values
                 continue
@@ -319,6 +321,9 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         elif "delay" in kind and isinstance(value, list) and value:
             delay_lists[name.casefold()] = value
             delay_relation_lists[name] = value
+        elif "pulse" in kind:
+            pulse_lists[name] = ([sample * 1e-6 for sample in value]
+                                 if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else [])
         elif "frequency" in kind and isinstance(value, list):
             frequencies[name.casefold()] = np.asarray(value, dtype=float)
         elif "loopcounter" in kind and isinstance(value, (list, int, float)):
@@ -338,7 +343,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         if isinstance(values, list) and values and len(values) % 9 == 0 and np.isfinite(values).all():
             parameters["grad_matrix"] = np.asarray(values).reshape(-1, 3, 3).transpose(0, 2, 1).tolist()
             break
-    timed_relation_lists = {**delay_relation_lists, **relation_frequency_lists(records, frequency_program_lists, parameters)}
+    timed_relation_lists = {**delay_relation_lists, **{name: values for name, values in pulse_lists.items() if values},
+                            **relation_frequency_lists(records, frequency_program_lists, parameters)}
     for name, entries in timed_relation_lists.items():
         parameters.update({f"{name}.entries": entries, f"{name}.len": len(entries)})
         if all(value is not None for value in entries):
@@ -359,6 +365,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      compiled_delays=delays,
                      initial_timing=initial_timing,
                      compiled_delay_lists=delay_lists, delay_names=delay_names,
+                     compiled_pulse_lists={name.casefold(): values for name, values in pulse_lists.items()},
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
                      frequency_lists_hz=frequencies,

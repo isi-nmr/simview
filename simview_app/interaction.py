@@ -33,7 +33,7 @@ from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
-from .ppg_rf import rf_trains, schedule_rf_trains
+from .ppg_rf import CURRENT_POWER, rf_trains, schedule_rf_trains
 from .schematic_rf import (
     compiled_rf_shape, cpd_envelope, cpd_waveform_samples, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels,
 )
@@ -703,7 +703,8 @@ class InteractionMixin:
         )
         loop_aliases = {}
         delay_aliases = {}
-        pulse_names = set()
+        pulse_lists = structure.get("compiled_pulse_lists", {})
+        pulse_names = set(pulse_lists)
         delay_names = {"de", *(name.casefold() for name in structure.get("delay_names", []))}
         for record in records:
             code = str(record.get("text", "")).partition(";")[0].strip()
@@ -867,7 +868,7 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             rf_commands = rf_control_actions(codes[record_index])
-            trains = rf_trains(codes[record_index], pulse_names, is_delay) if "(" in text else []
+            trains = rf_trains(codes[record_index], pulse_names, is_delay, pulse_lists) if "(" in text or pulse_lists else []
             if phase_setup := record.get("runtime_phase_setup"):
                 duration_token, _ = phase_setup
                 kind = "delay"
@@ -932,11 +933,13 @@ class InteractionMixin:
                 if "adc_memory_buffer" in record:
                     event["adc_memory_buffer"] = record["adc_memory_buffer"]
             if kind == "rf" and trains:
+                if CURRENT_POWER.search(text):
+                    event["rf_uses_current_power"] = True
                 scheduled = []
                 pulses = []
                 for channel, alignment, segments in trains:
                     track = []
-                    for is_pulse, token, shape, symbol in segments:
+                    for is_pulse, token, shape, symbol, power in segments:
                         duration = self.resolve_ppg_duration(token, delay_aliases, list_indices=list_indices,
                                                              runtime_timing=record.get("runtime_timing"))
                         segment = {"duration": duration}
@@ -944,6 +947,8 @@ class InteractionMixin:
                             segment = {**event, "duration_token": token, "duration": duration,
                                        "rf_shape": shape, "rf_channel": channel, "rf_phase": symbol,
                                        "rf_shape_index": shape_positions.get(shape, 0)}
+                            if power:
+                                segment["rf_power_register"] = power
                             pulses.append(segment)
                         track.append(segment)
                     scheduled.append((alignment, track))
@@ -2758,6 +2763,8 @@ class InteractionMixin:
                 f"{matching.get('name')}, duration={self.format_time(matching.get('duration'))}, "
                 f"flip={matching.get('flip_angle')}°"
             )
+        if power := event.get("rf_power_register"):
+            origin += f"\nPower selector · {power}"
         return (
             f"PPG RF pulse: {symbol}\nDuration: {self.format_time(event.get('duration'))}\n"
             f"{origin}\n"
@@ -2831,7 +2838,9 @@ class InteractionMixin:
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
         compiled_delays = structure.get("compiled_delays", {})
-        delay_lists = structure.get("compiled_delay_lists", {})
+        duration_lists = structure.get("compiled_delay_lists", {})
+        if pulse_lists := structure.get("compiled_pulse_lists"):
+            duration_lists = {**duration_lists, **pulse_lists}
         list_indices = list_indices or {}
         runtime_timing = runtime_timing or {}
         aliases = {name.casefold(): value for name, value in (aliases or {}).items()}
@@ -2859,8 +2868,10 @@ class InteractionMixin:
                     return value
                 if name in compiled_delays:
                     return float(compiled_delays[name])
-                if name in delay_lists and delay_lists[name]:
-                    values = delay_lists[name]
+                if name in duration_lists:
+                    values = duration_lists[name]
+                    if not values:
+                        raise ValueError
                     return float(values[list_indices.get(name, 0) % len(values)])
                 if name in aliases:
                     if name in resolving:
@@ -2881,7 +2892,7 @@ class InteractionMixin:
                 if isinstance(value, (int, float)): return float(value)
                 raise ValueError
             if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-                values = delay_lists.get(node.value.id.casefold(), parameters.get(node.value.id))
+                values = duration_lists.get(node.value.id.casefold(), parameters.get(node.value.id))
                 index = evaluate(node.slice)
                 if isinstance(values, list) and index.is_integer() and 0 <= index < len(values):
                     return float(values[int(index)])

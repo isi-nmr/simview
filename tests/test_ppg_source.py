@@ -1130,6 +1130,63 @@ def test_ppg_topspin_saved_frequency_and_delay_lists_follow_selected_point(tmp_p
         [4000, 0, 8000, 1000, 12000, 2000] if expand else [8000, 1000], abs=1e-8)
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_pulse_lists_follow_loops_and_keep_same_line_entries(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    library = tmp_path / "lists/vp"
+    library.mkdir(parents=True)
+    (library / "pulses").write_text("1m\n60\n120u\n")
+    (tmp_path / "acqus").write_text("##$VPLIST= <pulses>\n##$ExcDurList= ( 3 )\n40 60 80\n")
+    (tmp_path / "pulseprogram").write_text(
+        'define list<pulse> Widths={10 20 ; microseconds\n30}\n'
+        'define list<pulse> FileWidths=<$VPLIST>\n'
+        'define list<pulse> excLen={$ExcDurList}\n'
+        'repeat, Widths^ Widths\n'
+        '(FileWidths[1] ph1 pl29):f2\n'
+        'excLen:sp0 (currentpower):f1\n'
+        '0u excLen.inc\nlo to repeat times 3\n'
+        '"Widths.idx = Widths.len - 1"\nWidths ph1\n'
+        '"p2 = FileWidths.max"\n(p2 pl1 ph1):f1\nexit\nph1=1\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = viewer.build_full_ppg_schematic_events()
+    rf = [event for event in events if event["kind"] == "rf"]
+    values = [[pulse["duration"] * 1e6 for pulse in event.get("rf_pulses", (event,))] for event in rf]
+    expected = [[10, 10], [60], [40], [20, 20], [60], [60], [30, 30], [60], [80]] if expand else [
+        [20, 20], [60], [60]]
+    for actual, expected_pulses in zip(values, [*expected, [30], [1000]], strict=True):
+        assert actual == pytest.approx(expected_pulses)
+    assert all(event.get("rf_uses_current_power") and event["rf_channel"] == 1
+               for event in rf if event.get("rf_shape") == "sp0")
+    assert len([event for event in rf if event.get("rf_shape") == "sp0"]) == (3 if expand else 1)
+    assert [event["rf_power_register"] for event in rf if event.get("rf_power_register")] == [
+        *(["pl29"] * (3 if expand else 1)), "pl1"]
+
+
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_pulse_list_applies_calculated_index_and_reports_missing_duration(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('define list<pulse> Widths={10 25}\n'
+            'define list<pulse> Missing=<missing>\n'
+            '"Widths.idx = Widths.len - 1"\nWidths\nMissing\nexit\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), {}, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    chosen, unresolved = [event for event in events if event["kind"] == "rf"]
+    assert chosen["duration"] == pytest.approx(25e-6)
+    assert unresolved["duration"] is None
+
+
 def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

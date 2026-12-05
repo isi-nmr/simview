@@ -105,6 +105,12 @@ def duration_base(token):
     return token.partition("*")[0].partition("[")[0].strip()
 
 
+def has_pulse_list_index_assignments(codes, structure):
+    lists = structure.get("compiled_pulse_lists", {})
+    return bool(lists) and any((match := COUNTER_INDEX_ASSIGNMENT.fullmatch(code.strip()))
+                               and lists.get(match[1].casefold()) for code in codes)
+
+
 def counter_references(expressions, aliases):
     """Find the named counters read by expressions and their aliases."""
     names = set()
