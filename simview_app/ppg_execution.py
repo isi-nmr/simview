@@ -1,5 +1,6 @@
 """Expand the counted parts of a live PPG before SimView schedules its events."""
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 import operator
 import re
@@ -161,7 +162,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             first_labels.setdefault(label[1], index)
     labels = {}
     branches = {}
-    pointer_loop_starts = {}
+    counted_starts = defaultdict(list)
+    pointer_loops = set()
     block_starts = {}
     jumps = {}
     structured = {loop["source_record_index"] for index, loop in loops.items()
@@ -182,8 +184,9 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 # The single-band method leaves this zero-time blip-list shift unset.
                 continue
             branches[index] = start, expression, delay
+            counted_starts[start].append(index)
             if not delay and all(POINTER_ONLY.fullmatch(item) for item in codes[start:index]):
-                pointer_loop_starts[start] = index, expression
+                pointer_loops.add(index)
         elif match := CONDITIONAL_JUMP.fullmatch(code):
             condition, target = match.groups()
             destination = labels.get(target, first_labels.get(target))
@@ -217,6 +220,15 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         elif (re.search(r"\b(?:goto|lo\s+to)\b", code, re.I) or re.match(r'if\s+"', code, re.I)
               or re.match(r"loop\b", code, re.I) and index not in structured):
             raise ValueError(f"Unsupported jump at {records[index]['source']}:{records[index]['line']}")
+
+    zero_skip = set(pointer_loops)
+    for start, ends in counted_starts.items():
+        # A shared label can also begin alternative loops on different jump paths.
+        # Only skip from that label if the path cannot go around this closer.
+        for end in ends:
+            if len(ends) == 1 or all(start <= jump.destination <= end
+                                     for index, jump in jumps.items() if start <= index < end):
+                zero_skip.add(end)
 
     timed = timing_targets(codes)
     if not branches and not jumps and not timed:
@@ -308,13 +320,22 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         record = records[index]
         if iteration and not iteration.start <= index <= iteration.end:
             iteration = None
-        if index in pointer_loop_starts:
-            end, expression = pointer_loop_starts[index]
+        skipped_end = None
+        for end in reversed(counted_starts.get(index, ())):
+            if end in remaining or end in pending_totals:
+                continue
+            expression = branches[end][1]
             if iteration:
                 iteration.count_dependencies.update(counter_references((expression,), aliases))
-            if end not in remaining and integer_value(expression, parameters, aliases, runtime) == 0:
-                index = end + 1
-                continue
+            count = integer_value(expression, parameters, aliases, runtime)
+            if count == 0 and end in zero_skip:
+                skipped_end = end
+                break
+            if count is not None:
+                pending_totals[end] = count
+        if skipped_end is not None:
+            index = skipped_end + 1
+            continue
         if index in block_starts:
             start, end, expression = block_starts[index]
             if iteration:
@@ -382,12 +403,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if index not in remaining:
                 if iteration and expression is not None:
                     iteration.count_dependencies.update(counter_references((expression,), aliases))
-                count = value(expression, record) if expression is not None else 0
+                count = pending_totals.pop(index, None)
+                if count is None:
+                    count = value(expression, record) if expression is not None else 0
                 if count <= 0:
                     raise ValueError(f"Unresolved loop entry at {record['source']}:{record['line']}")
                 totals[index] = count
                 remaining[index] = count - 1
-                pending_totals.pop(index, None)
             if observe:
                 if not observe(index, counted_state, delay, timing):
                     return expanded, True

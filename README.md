@@ -88,6 +88,8 @@ Quoted runtime conditions can combine numeric expressions, comparisons,
 modulo, `abs`, and `trunc` with `!`, `&&`, and `||`.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
+Counted loops take their count at entry. A zero count skips the body when the
+loop closer is unambiguous.
 The preview reports unresolved conditions and stops at its instruction limit.
 Hardware-triggered branches require input from the scanner or a capture.
 

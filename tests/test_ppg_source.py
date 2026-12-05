@@ -357,6 +357,61 @@ def test_ppg_runtime_delay_assignment_without_branches(tmp_path, expand):
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2, 3]
 
 
+@pytest.mark.parametrize(("expand", "expected"), [
+    (False, [1, 10, 40]),
+    (True, [1, 10, 10, 10, 40]),
+])
+def test_ppg_counted_loop_captures_count_on_entry(tmp_path, expand, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '1u\n"l0 = 3"\nrepeat, 10u\n"l0 = 0"\nlo to repeat times l0\n'
+        'if "l0 == 0" goto done\n99u\ndone, 40u\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == expected
+    if not expand:
+        assert next(event["count"] for event in events if event["kind"] == "loop") == 3
+
+
+@pytest.mark.parametrize("expand", [False, True])
+@pytest.mark.parametrize("counter", ["0", "l0"])
+def test_ppg_zero_count_skips_timing_and_updates(tmp_path, expand, counter):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '1u\n"l0 = 0"\nskip, 99u\n"l0 += 1"\n'
+        f'13u lo to skip times {counter}\n'
+        'if "l0 == 0" goto done\n99u\ndone, 40u\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [1, 40]
+
+
+@pytest.mark.parametrize(("expand", "expected"), [(False, [1, 5]), (True, [1, 1, 5])])
+def test_ppg_zero_count_in_nested_loops_with_same_label(tmp_path, expand, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = 'repeat, 99u\nlo to repeat times 0\n1u\nlo to repeat times 2\n5u\nexit\n'
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == expected
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
