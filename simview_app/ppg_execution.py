@@ -1,6 +1,6 @@
 """Expand the counted parts of a live PPG before SimView schedules its events."""
 
-from collections import defaultdict
+from collections import ChainMap, defaultdict
 from dataclasses import dataclass, field
 import operator
 import re
@@ -367,7 +367,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 zero_skip.add(end)
 
     timed = timing_targets(codes)
-    if not branches and not jumps and not timed:
+    if not branches and not jumps and not timed and not any(record.get("unsupported_relation") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
     timing = {name.casefold(): parameters.get(name) for name in timed}
@@ -400,6 +400,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     totals = {}
     pending_totals = {}
     runtime = {}
+    temporaries = {}
     counter_lists = structure["loop_counter_lists"] if structure.get("variable_loop_counts") else {}
     counter_names = {name.casefold(): name for name in counter_lists}
     counter_positions = dict.fromkeys(counter_names, 0)
@@ -414,8 +415,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if (assignment := INDEX_ASSIGNMENT.fullmatch(code)) and assignment[1].casefold() in counter_names:
                 pointer_assignments[index] = assignment.groups()
 
-    def value(expression, record):
-        number = integer_value(expression, parameters, aliases, runtime)
+    def value(expression, record, values=None):
+        number = integer_value(expression, parameters, aliases, runtime if values is None else values)
         if number is None:
             raise ValueError(f"Unresolved counter {expression} at {record['source']}:{record['line']}")
         return number
@@ -469,6 +470,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if index == len(records):
             return expanded, False
         record = records[index]
+        if record.get("unsupported_relation"):
+            raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
+        if record.get("relation_start"):
+            temporaries.clear()
         if iteration and not iteration.start <= index <= iteration.end:
             iteration = None
         skipped_end = None
@@ -500,8 +505,15 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             continue
         if index in assignments:
             name, expression = assignments[index]
-            if name in timed:
-                seconds = numeric_value(expression, parameters, aliases, runtime)
+            values = ChainMap(temporaries, runtime) if "relation_start" in record else runtime
+            if name.startswith("$"):
+                number = numeric_value(expression, parameters, aliases, values)
+                if number is None:
+                    raise ValueError(f"Unresolved temporary {name} at {record['source']}:{record['line']}")
+                temporaries[name] = int(bool(number)) if name.startswith("$b") else number
+                iteration = None
+            elif name in timed:
+                seconds = numeric_value(expression, parameters, aliases, values)
                 try:
                     runtime[name] = float(seconds) if seconds is not None else None
                 except OverflowError:
@@ -509,7 +521,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 timing = {**timing, name.casefold(): runtime[name]}
                 iteration = None
             else:
-                runtime[name] = value(expression, record)
+                runtime[name] = value(expression, record, values)
             if iteration:
                 step = re.fullmatch(rf"{name}\s*([+-])\s*(\d+)", expression)
                 if step:

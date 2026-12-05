@@ -119,9 +119,10 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         for index, code in enumerate(codes)
     )
     dynamic_timing = follow_jumps and bool(timing_targets(codes))
+    unsupported_relation = follow_jumps and any(record.get("unsupported_relation") for record in records)
     zero_count = follow_jumps and any(loop["count"] == 0 and COUNTED.fullmatch(codes[end].strip())
                                       for end, loop in loops.items())
-    if not starts and not forward_jump and not dynamic_timing and not zero_count:
+    if not (starts or forward_jump or dynamic_timing or zero_count or unsupported_relation):
         return records, loops, (), False
     costs = display_costs(codes)
     # Bound bookkeeping records separately from instructions eligible for display.
@@ -171,7 +172,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
             result[-1]["runtime_timing"] = timing
 
     dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
-    if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing or zero_count):
+    if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing or zero_count or unsupported_relation):
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded, changes,
                 append_record, result, displayed_loops, costs, record_limit)

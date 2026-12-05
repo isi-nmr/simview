@@ -335,6 +335,44 @@ def test_ppg_topspin_relation_functions_drive_branches_loops_and_timing(tmp_path
     assert "Unresolved" not in viewer.execution_status
 
 
+def test_ppg_executes_ordered_relation_assignments_with_temporary_variables(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '"$d0 = 5.5u; $d0 *= 2; $b0 = $d0 > 10u; d1 = $d0 + $b0 * 1u; l0 = 2 + $b0" ; setup\n'
+        'repeat, d1\nlo to repeat times l0\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    assert next(event["count"] for event in events if event["kind"] == "loop") == 3
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [12]
+
+
+def test_ppg_temporary_relation_variables_do_not_leak_between_calls(tmp_path):
+    text = '"$d0 = 3; l0 = $d0"\n"l0 = $d0"\nrepeat, 10u\nlo to repeat times l0\nexit\n'
+    structure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    structure["execute_counted_loops"] = True
+    with pytest.raises(ValueError, match=r"Unresolved counter \$d0 at demo.ppg:2"):
+        execute_records(structure["records"], structure)
+
+
+def test_ppg_reports_unsupported_statements_within_a_relation(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    viewer = Preview()
+    records = program_records('"l0 = 1; while (l0) l0 = 0"\n10u\nexit\n', tmp_path / "demo.ppg")
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    viewer.build_full_ppg_schematic_events()
+    assert "Unsupported relation statement at demo.ppg:1" in viewer.execution_status
+
+
 @pytest.mark.parametrize(("expression", "expected"), [
     ("trunc(-114, 10)", -110), ("round(-1.3, 0.2)", -1.4),
     ("tdmax(2, 9, 3)", 2), ("kronecker_delta(2, 3)", 0),

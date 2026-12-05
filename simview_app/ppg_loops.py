@@ -12,13 +12,15 @@ import numpy as np
 
 COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
-ASSIGNMENT = re.compile(r'"\s*(\w+)\s*([+*/-]?)=\s*(.+)"')
+ASSIGNMENT = re.compile(r'"\s*(\w+|\$[db][0-9])\s*([+*/-]?)=\s*(.+)"')
 COUNTER_INSTRUCTION = re.compile(r"\b([idr])u([0-9]|[12][0-9]|3[01])\b", re.I)
 TIMING_DECLARATION = re.compile(r"define\s+(?:delay|pulse)\s+(\w+)\b", re.I)
 TIMING_REGISTER = re.compile(r"[dp]\d+", re.I)
 TIMING_LITERAL = re.compile(r"(?<![\w.])((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(ns?|us?|ms?|s)\b", re.I)
 TIMING_UNITS = {"n": "1e-9", "u": "1e-6", "m": "1e-3", "s": "1"}
-IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
+RELATION_TEMPORARY = re.compile(r"\$([db][0-9])\b")
+RELATION_TEMPORARY_PREFIX = "_ppg_temporary_"
+IDENTIFIER = re.compile(r"\$[db][0-9]\b|(?<!\$)\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
                ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
@@ -95,6 +97,7 @@ def numeric_expression(expression):
     # Python's unary ~ has the precedence of the PPG logical ! operator.
     expression = re.sub(r"!(?!=)", "~", expression)
     expression = re.sub(r"([<>])\s+=", r"\1=", expression)
+    expression = RELATION_TEMPORARY.sub(lambda match: RELATION_TEMPORARY_PREFIX + match[1], expression)
     expression = expression.translate(str.maketrans("{}", "()")).replace("&&", " and ").replace("||", " or ")
     return ast.parse(expression.strip(), mode="eval").body
 
@@ -103,6 +106,8 @@ def numeric_value(expression, parameters, aliases, runtime):
     def evaluate(node, active=()):
         if isinstance(node, ast.Name):
             name = node.id
+            if name.startswith(RELATION_TEMPORARY_PREFIX):
+                name = "$" + name[len(RELATION_TEMPORARY_PREFIX):]
             if name not in runtime and name in aliases and name not in active:
                 return evaluate(numeric_expression(aliases[name]), (*active, name))
             value = values[name]
@@ -137,7 +142,7 @@ def numeric_value(expression, parameters, aliases, runtime):
             return Fraction(function(*(evaluate(argument, active) for argument in node.args)))
         else:
             raise ValueError
-        if type(value) not in (int, float):
+        if type(value) not in (int, float, Fraction):
             raise ValueError
         return Fraction(value)
 
