@@ -644,6 +644,40 @@ def test_full_ppg_uses_explicit_ramp_time(qapp: QtWidgets.QApplication) -> None:
     plot.close()
 
 
+@pytest.mark.parametrize("delay_us, shape, suffix, sample_us, expected", [
+    (20, "100u", "(p1):f1\n80u\n", [10, 30, 70, 90, 120], [10, 20, 30, 40, 40]),
+    (120, "shapeTime", "10u\n", [5, 15, 25, 50, 110, 125], [10, 20, 30, 40, 40, 40]),
+    (20, "100u", "", [10, 30, 60, 90], [10, 20, 30, 40]),
+    (20, "100u", "30u\n0u grad_off<0u>\n50u\n", [30, 45, 70], [20, 20, None]),
+])
+def test_full_ppg_gradient_shape_uses_its_own_duration(qapp, tmp_path, delay_us, shape, suffix, sample_us, expected):
+    from simview_app.schematic_cursor import waveform_values_at
+
+    text = ('"shapeTime = 40u"\ndefine list<grad_shape> shape = {0.25, 0.5, 0.75, 1}\n'
+            f'{delay_us}u grad_shape<magnet_coord,{shape}>{{40*shape(),0,0}}\n{suffix}exit\n')
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    gui.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {"P": "(1..1)\n60"}, "demo.ppg")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    events = gui.build_full_ppg_schematic_events()
+    gradient = events[0]
+    assert gradient["duration"] == pytest.approx(delay_us * 1e-6)
+    assert gradient["gradient_shape_duration"] == pytest.approx((40 if shape == "shapeTime" else 100) * 1e-6)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        for time_us, amplitude in zip(sample_us, expected, strict=True):
+            x = plot.cursor_x_from_time(time_us * 1e-6)
+            _, values, _ = waveform_values_at(plot, x, plot.cursor_lanes["Gx"] + .1)
+            assert values.get("Gx") == (f"{amplitude}%" if amplitude is not None else None)
+        if not suffix:
+            assert max(plot.cursor_event_times) == pytest.approx(100e-6)
+    finally:
+        plot.close()
+
+
 def test_full_ppg_topspin_rectangular_gradients_switch_and_hold(qapp, tmp_path):
     from utils.simUtilsBrkr import read_pulse_program_structure
 

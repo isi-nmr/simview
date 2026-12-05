@@ -31,7 +31,10 @@ from .ppg_decoupling import (
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
-from .ppg_loops import ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, ppg_frequency_offsets, resolve_loop_count
+from .ppg_loops import (
+    ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
+    resolve_loop_count,
+)
 from .ppg_phases import assign_rf_phases
 from .ppg_rf import FIXED_PULSE, rf_trains, schedule_rf_trains, watts_power
 from .schematic_rf import (
@@ -1055,17 +1058,12 @@ class InteractionMixin:
                     event["gradient_list_indices"] = record["gradient_list_indices"]
                 if "runtime_gradient_registers" in record:
                     event["runtime_gradient_registers"] = record["runtime_gradient_registers"]
-                if options and event["gradient_command"] in {"grad_ramp", "grad_off"}:
-                    qualifiers = ("magnet_coord", "rps_coord", "xyzb0", "shims")
-                    ramp_token = next(
-                        (option for option in event["gradient_options"] if option.casefold() not in qualifiers),
-                        None,
+                if override := gradient_duration_option(event["gradient_options"]):
+                    key = "gradient_shape" if event["gradient_command"] == "grad_shape" else "gradient_ramp"
+                    event[f"{key}_token"] = override
+                    event[f"{key}_duration"] = self.resolve_ppg_duration(
+                        override, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"),
                     )
-                    if ramp_token:
-                        event["gradient_ramp_token"] = ramp_token
-                        event["gradient_ramp_duration"] = self.resolve_ppg_duration(
-                            ramp_token, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"),
-                        )
                 if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", text, re.IGNORECASE):
                     event["duration"] = 0.0
                 if original := record.get("topspin_rectangular_gradient"):
@@ -1804,10 +1802,15 @@ class InteractionMixin:
             scheduled.append((event, start, end))
         dwell_windows = topspin_dwell_windows(scheduled, structure.get("parameters", {}))
         scheduled.extend(dwell_windows)
+        if parallel_clock or dwell_windows:
+            scheduled.sort(key=lambda row: row[1])
         # A nonblocking ADC gate can remain active after the final instruction.
         adc_end = max((start + gate for event, start, _ in scheduled
                        if (gate := event.get("adc_gate")) is not None and gate > 0), default=0.0)
-        end = max(physical_edges[-1], max(parallel_clock.values(), default=0.0), adc_end)
+        last_gradient = next(((event, start) for event, start, _ in reversed(scheduled)
+                              if event["kind"] in {"gradient", "epi_readout"} or "parallel_gradient" in event), None)
+        gradient_end = last_gradient[1] + (last_gradient[0].get("gradient_shape_duration") or 0.) if last_gradient else 0.
+        end = max(physical_edges[-1], max(parallel_clock.values(), default=0.0), adc_end, gradient_end)
         if end > physical_edges[-1]:
             display_edges.append(display_edges[-1] + (end - physical_edges[-1]) / _PPG_SECONDS_PER_UNIT)
             physical_edges.append(end)
@@ -1823,10 +1826,9 @@ class InteractionMixin:
             (event.get("duration") is None
              and (event["kind"] in {"rf", "gradient", "acquisition"} or event.get("duration_token")))
             or ("parallel_gradient" in event and event["parallel_gradient"]["duration"] is None)
+            or ("gradient_shape_token" in event and event["gradient_shape_duration"] is None)
             for event in events
         )
-        if parallel_clock or dwell_windows:
-            scheduled.sort(key=lambda row: row[1])
         positioned = [(event, float(display_time(start)), float(display_time(end))) for event, start, end in scheduled]
         # Gradient commands run asynchronously across subsequent PPG instructions.
         # Map their physical sample times through the same delay scale as the program.
@@ -1926,6 +1928,24 @@ class InteractionMixin:
             label = TimingCaption(caption, color, tooltip)
             timing_labels.append((left, max(right, left + total_width * 1e-6), label, False))
 
+        def draw_gradient_hold(left, right):
+            for axis_index, states in enumerate(gradient_states):
+                axis = _PPG_GRADIENTS[axis_index]
+                lane = lanes.get(axis)
+                start = max(left, gradient_ramp_ends[axis_index])
+                if lane is None or start >= right:
+                    continue
+                for state in dict.fromkeys(states):
+                    if state is not None and abs(state) <= 1e-12:
+                        continue
+                    height = unresolved_height if state is None else _PPG_GRADIENT_LANE_HEIGHT * state
+                    pen = placeholder_pen if state is None else pg.mkPen(gradient_colors[axis_index], width=1.1)
+                    hold = plot.plot([start, right], [lane + height] * 2, pen=pen)
+                    hold.setProperty("ppgGradientAxis", axis)
+                    cursor_samples(hold, axis, [start, right], [100 * state] * 2 if state is not None else "Unresolved", "%")
+                    if state is None:
+                        hold.setToolTip("Gradient hold: amplitude unresolved. Dashed trace is a placeholder.")
+
         slice_deadline = perf_counter() + .012
         for index, (event, left, right) in enumerate(positioned):
             if batch_paths and perf_counter() >= slice_deadline:
@@ -2007,24 +2027,7 @@ class InteractionMixin:
                                 "#4b5563", right, right, event)
             if kind not in {"gradient", "epi_readout"}:
                 hold_end = min(right, float(display_time(next_gradient_times[index])))
-                for axis_index, states in enumerate(gradient_states):
-                    lane = lanes.get(_PPG_GRADIENTS[axis_index])
-                    hold_start = max(left, gradient_ramp_ends[axis_index])
-                    if lane is None or hold_start >= hold_end:
-                        continue
-                    for state in dict.fromkeys(states):
-                        if state is not None and abs(state) <= 1e-12:
-                            continue
-                        height = unresolved_height if state is None else _PPG_GRADIENT_LANE_HEIGHT * state
-                        hold = plot.plot(
-                            [hold_start, hold_end], [lane + height] * 2,
-                            pen=placeholder_pen if state is None else pg.mkPen(gradient_colors[axis_index], width=1.1),
-                        )
-                        hold.setProperty("ppgGradientAxis", _PPG_GRADIENTS[axis_index])
-                        cursor_samples(hold, _PPG_GRADIENTS[axis_index], [hold_start, hold_end],
-                                       [100 * state] * 2 if state is not None else "Unresolved", "%")
-                        if state is None:
-                            hold.setToolTip("Gradient hold: amplitude unresolved. Dashed trace is a placeholder.")
+                draw_gradient_hold(left, hold_end)
             if kind == "rf":
                 pulses = event.get("rf_pulses", (event,))
                 alignment = {"center": .5, "ralign": 1.0}.get(event.get("rf_alignment"), 0.0)
@@ -2092,18 +2095,33 @@ class InteractionMixin:
                     gradient_ramp_ends = [grad_right] * 3
             elif kind == "gradient":
                 waveform = event.get("compiled_gradient_samples")
-                if waveform is not None and duration is not None and duration > 0:
+                explicit_shape = "gradient_shape_duration" in event
+                shape_duration = event.get("gradient_shape_duration", duration)
+                if waveform is not None and shape_duration is not None and shape_duration > 0:
                     sample_count = waveform.shape[-1]
                     if waveform.ndim == 3:
                         sweeps = [values[:, np.argmax(np.ptp(values, axis=0))] for values in waveform]
                         selected = self.representative_gradient_indices(sweeps, waveform.shape[1])
                         waveform = waveform[:, selected]
-                    times = np.arange(sample_count) * duration / sample_count
+                    times = np.arange(sample_count) * shape_duration / sample_count
+                    shape_right = right
+                    waveform_event = event
+                    if explicit_shape:
+                        end = min(physical_start + shape_duration, next_gradient_times[index])
+                        if end <= physical_start:
+                            continue
+                        count = np.searchsorted(times, end - physical_start, side="left")
+                        times, waveform = times[:count], waveform[..., :count]
+                        shape_right = float(display_time(end))
+                        waveform_event = {**event, "duration": shape_duration}
+                        event_times.update((physical_start, end))
                     gradient_states = self.render_recorded_ppg_gradient(
-                        plot, event, left, right, (times, waveform), gradient_states, gradient_colors, lanes,
+                        plot, waveform_event, left, shape_right, (times, waveform), gradient_states, gradient_colors, lanes,
                         origin="compiled", sample_positions=display_time(physical_start + times),
                     )
-                    gradient_ramp_ends = [right] * 3
+                    gradient_ramp_ends = [shape_right] * 3
+                    if explicit_shape:
+                        draw_gradient_hold(shape_right, min(right, float(display_time(next_gradient_times[index]))))
                     continue
                 profiles = self.pulseProgramStructure.get("recorded_gradient_profiles", {})
                 profile = profiles.get(event.get("internal_line"))

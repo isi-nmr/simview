@@ -137,6 +137,9 @@ tables can load from local JCAMP files. Built-in `step`, `sin`, `cos`,
 `sinp`, `sin90`, `cos90`, and alternating polarity declarations generate
 the requested sample count. TopSpin also supports `r1d`–`r3d` ramps.
 The preview uses the ParaVision and TopSpin sample grids for `sinp`.
+In `1u grad_shape<100u>{...}`, the next pulse-program instruction begins
+after `1u` while the gradient samples span `100u`. The waveform holds its
+final value until another gradient command takes over.
 Parenthesized RF trains preserve serial pulses and delays on each channel.
 Parallel trains use their global or reference-track alignment and advance
 the diagram by the full duration of the group.

@@ -906,6 +906,25 @@ def test_ppg_named_gradient_functions_and_tables(tmp_path, topspin, expected):
     assert gradient["compiled_gradient_samples"][0].tolist() == [30] * 4
 
 
+def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ('"shapeTime = 10u"\n1,\n"shapeTime += 10u"\n'
+            '100u grad_shape<shapeTime>{0,0,10}\nlo to 1 times 2\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), {}, "program")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["gradient_shape_duration"] for event in events if event["kind"] == "gradient"] == pytest.approx([20e-6, 30e-6])
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    event, = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    assert event["gradient_shape_duration"] == pytest.approx(30e-6)
+
+
 def test_ppg_multiline_inline_gradient_vectors(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

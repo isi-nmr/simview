@@ -17,6 +17,8 @@ DURATION_MULTIPLIER = rf"(?:\s*\*\s*(?:{NUMBER}|[A-Za-z_]\w*))?"
 DURATION_REGISTER = rf"[A-Za-z_]\w*(?:\[\d+\])?{DURATION_MULTIPLIER}"
 CARRIER_DURATION = rf"(?:{DURATION_REGISTER}|{NUMBER}(?:ns?|us?|ms?|s)?)"
 LEADING_DURATION = re.compile(rf"^(?:\w+\s*,\s*)?({CARRIER_DURATION})(?=\^|\s|$)", re.I)
+GRADIENT_TIMING_OPTIONS = re.compile(r"\bgrad_(?:ramp|shape|off)\s*<([^>]+)>", re.I)
+GRADIENT_QUALIFIERS = {"magnet_coord", "object_coord", "rps_coord", "xyzb0", "shims"}
 COUNTED = re.compile(rf"(?:\w+\s*,\s*)?(?:({CARRIER_DURATION})\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
 ASSIGNMENT = re.compile(r'"\s*(\w+|\$[db][0-9])\s*([+*/-]?)=\s*(.+)"')
@@ -95,6 +97,9 @@ def timing_targets(codes):
     referenced = {duration_base(match[1]).casefold() for code in codes
                   if '"' not in code and (match := LEADING_DURATION.match(code.strip()))
                   and not match.string[match.end():].lstrip().startswith("=")}
+    referenced.update(duration_base(token).casefold() for code in codes
+                      if '"' not in code and (match := GRADIENT_TIMING_OPTIONS.search(code))
+                      and (token := gradient_duration_option(match[1].split(","))))
     assigned = {match[1] for code in codes if (match := ASSIGNMENT.fullmatch(code.strip()))
                 and (match[1].casefold() in declared or match[1].casefold() in referenced
                      or TIMING_REGISTER.fullmatch(match[1]))}
@@ -103,6 +108,11 @@ def timing_targets(codes):
 
 def duration_base(token):
     return token.partition("*")[0].partition("[")[0].strip()
+
+
+def gradient_duration_option(options):
+    return next((token for option in options if (token := option.strip()) and token.casefold() not in GRADIENT_QUALIFIERS),
+                None)
 
 
 def has_pulse_list_index_assignments(codes, structure):
