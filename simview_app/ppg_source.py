@@ -9,6 +9,7 @@ from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
+from .ppg_rf import combine_rf_groups
 from .ppg_timed_lists import (
     TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_timed_list_initializers, delay_values,
     frequency_values, list_tokens, relation_frequency_lists, timed_list_tokens,
@@ -200,7 +201,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
     normalized_records = []
-    for index, record in enumerate(combine_timed_list_initializers(records)):
+    for index, record in enumerate(combine_rf_groups(combine_timed_list_initializers(records))):
         for statement in relation_records(record, index):
             code, separator, comment = statement["text"].partition(";")
             joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)

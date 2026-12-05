@@ -27,6 +27,7 @@ from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
+from .ppg_rf import rf_trains, schedule_rf_trains
 from .schematic_rf import compiled_rf_shape, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_paths import MIN_BATCHED_EVENTS, SchematicTrace, schematic_paths
@@ -694,11 +695,14 @@ class InteractionMixin:
         )
         loop_aliases = {}
         delay_aliases = {}
+        pulse_names = set()
         delay_names = {"de", *(name.casefold() for name in structure.get("delay_names", []))}
         for record in records:
             code = str(record.get("text", "")).partition(";")[0].strip()
             if alias := ALIAS.fullmatch(code):
                 loop_aliases[alias[1]] = alias[2].strip()
+            if pulse := re.match(r"define\s+pulse\s+(\w+)\b", code, re.IGNORECASE):
+                pulse_names.add(pulse[1].casefold())
             declaration = re.fullmatch(r"define\s+delay\s+(\w+)(?:\s*=\s*(.+))?", code, re.IGNORECASE)
             if declaration:
                 name, expression = declaration.groups()
@@ -853,12 +857,13 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             rf_control = re.search(r"\b(cpd[s]?\d+|do)\s*:\s*f(\d+)\b", codes[record_index], re.IGNORECASE)
+            trains = rf_trains(codes[record_index], pulse_names, is_delay) if "(" in text else []
             if phase_setup := record.get("runtime_phase_setup"):
                 duration_token, _ = phase_setup
                 kind = "delay"
             elif _PPG_GRADIENT_POINT.search(codes[record_index]) or re.search(r"\bgroff\b", codes[record_index], re.IGNORECASE):
                 kind = "gradient"
-            elif re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
+            elif trains or re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
                 kind = "rf"
             elif any(command.search(codes[record_index]) for command in (ACQUIRE, ADC_GATE, ADC_END, ADC_SETUP)):
                 kind = "acquisition"
@@ -904,7 +909,30 @@ class InteractionMixin:
                     event["adc_fid_index"] = record["adc_fid_index"]
                 if "adc_memory_buffer" in record:
                     event["adc_memory_buffer"] = record["adc_memory_buffer"]
-            if kind == "rf":
+            if kind == "rf" and trains:
+                scheduled = []
+                pulses = []
+                for channel, alignment, segments in trains:
+                    track = []
+                    for is_pulse, token, shape, symbol in segments:
+                        duration = self.resolve_ppg_duration(token, delay_aliases, list_indices=list_indices,
+                                                             runtime_timing=record.get("runtime_timing"))
+                        segment = {"duration": duration}
+                        if is_pulse:
+                            segment = {**event, "duration_token": token, "duration": duration,
+                                       "rf_shape": shape, "rf_channel": channel, "rf_phase": symbol,
+                                       "rf_shape_index": shape_positions.get(shape, 0)}
+                            pulses.append(segment)
+                        track.append(segment)
+                    scheduled.append((alignment, track))
+                event.update(pulses[0])
+                if len(scheduled) == 1 and len(scheduled[0][1]) == 1:
+                    duration_token = event["duration_token"]
+                else:
+                    event.update(rf_pulses=pulses, rf_trains=scheduled, rf_alignment=scheduled[0][0],
+                                 duration=schedule_rf_trains(scheduled))
+                    duration_token = None
+            elif kind == "rf":
                 pulses = []
                 for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", codes[record_index], re.IGNORECASE):
                     fields = re.match(rf"\s*(\w+)\s*(?::\s*(\w+)\s*|(sp\w*)\s+)?({TOPSPIN_PULSE_PHASE}|\w+)?",
@@ -1649,7 +1677,9 @@ class InteractionMixin:
                         pulse["duration"] = shape["duration"]
                 if pulse is event and (pulse["compiled_rf"] is None or pulse["compiled_rf"][1]["phase"] is None):
                     recorded_candidates.append(pulse)
-            if "rf_pulses" in event:
+            if "rf_trains" in event:
+                event["duration"] = schedule_rf_trains(event["rf_trains"])
+            elif "rf_pulses" in event:
                 event["duration"] = max(pulse.get("duration") or 0.0 for pulse in event["rf_pulses"]) or None
         recorded_rf = recorded_rf_envelopes(
             recorded_candidates, self.__dict__.get("pulseProgramTimeline"),
@@ -1883,7 +1913,7 @@ class InteractionMixin:
                     pulse_duration = pulse.get("duration")
                     pulse_left, pulse_right = left, right
                     if pulse_duration is not None and pulse_duration > 0:
-                        inset = alignment * (physical_end - physical_start - pulse_duration)
+                        inset = pulse.get("rf_start_offset", alignment * (physical_end - physical_start - pulse_duration))
                         pulse_edges = (physical_start + inset, physical_start + inset + pulse_duration)
                         event_times.update(pulse_edges)
                         if pulse is not event:

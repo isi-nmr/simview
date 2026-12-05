@@ -1166,6 +1166,26 @@ def test_ppg_topspin_named_phase_lists_and_delay_setups_follow_channel_state(tmp
         [15, 75, 45, 135, 75, 15, 135, 225, 75] if expand else [15, 75, 45, 135, 75])
 
 
+def test_ppg_topspin_sequential_and_aligned_rf_trains(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\n5 (p6 ph1 p7 ph2 p6 ph1)\n'
+            '(center\n(p1 ph1):f1\n(5u p2 ph2 5u):f2\n(100u)\n)\n'
+            '(refalign (p1 ph1):f1 ralign (p2 ph2):f2)\n'
+            'gosc\nexit\nph1=0\nph2=1\n')
+    raw = {"NS": "1", "P": "(1..7)\n20 30 0 0 0 10 20", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    rf = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
+    assert [round(event["duration"] * 1e6) for event in rf] == [40, 100, 30]
+    assert [[(pulse["rf_channel"], round(pulse["rf_start_offset"] * 1e6), pulse["programmed_phase_entry"][0])
+             for pulse in event["rf_pulses"]] for event in rf] == [
+        [(1, 0, 0), (1, 10, 90), (1, 30, 0)], [(1, 40, 0), (2, 35, 90)], [(1, 10, 0), (2, 0, 90)]]
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
