@@ -435,6 +435,7 @@ def test_live_ppg_loop_arrows_follow_nested_program_lists(qapp, isolated_setting
 def test_source_shape_edit_keeps_zero_iteration_visible_and_renders_the_new_samples(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.expand_ppg_loops = False
+    gui.ppg_expanded_loops = {}
     records = program_records(
         "define delay Window = {$Duration}\n"
         "define list<grad_shape> Shape = {$Samples}\n"
