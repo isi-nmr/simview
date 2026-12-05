@@ -57,8 +57,9 @@ TOPSPIN_DUMMY_COUNTS = {receiver: f"__simview_topspin_dummy_scans_{receiver}" fo
 TOPSPIN_SCAN_END_DELAY = "1.4u"
 TOPSPIN_BUFFER_ACTION = re.compile(r"(?<!\S)st(0)?([1-8])?(?!\S)", re.I)
 TOPSPIN_FILE_ACTION = re.compile(
-    r"(?<!\S)(?:(rf)\s+(#\d+|##)(?:\s+([+-]?\d+|l\d+)\b)?"
-    r"|(wr|if|df)\s+(#\d+|##)|(ifp|dfp|rfp))(?!\S)", re.I,
+    r"(?<!\S)(?:(?P<reset>rf)\s+(?P<reset_target>#\d+|##)(?:\s+(?P<position>[+-]?\d+|l\d+)\b)?"
+    r"|(?P<operation>wr|if|df)(?:(?P<attached>[1-8])|\s+(?P<separate>[1-8]))?\s+(?P<target>#\d+|##)"
+    r"|(?P<dataset>ifp|dfp|rfp))(?!\S)", re.I,
 )
 
 
@@ -68,13 +69,14 @@ class TopSpinFileWrite:
     expno: int | None
     first_fid: int
     fid_count: int
+    receiver: int
 
 
 class TopSpinOutputFiles:
-    """Track SER positions in blocks of NBL records."""
+    """Track the SER file position in FIDs for each output dataset."""
 
     def __init__(self, parameters):
-        self.block_size = topspin_buffer_count(parameters)
+        self.block_sizes = {receiver: topspin_buffer_count(parameters, receiver) for receiver in TOPSPIN_DUMMY_COUNTS}
         experiments = parameters.get("MULEXPNO", ())
         if not isinstance(experiments, (list, tuple)):
             experiments = ()
@@ -86,7 +88,7 @@ class TopSpinOutputFiles:
 
     def apply(self, actions, resolve_position):
         writes = []
-        for operation, target, argument in actions:
+        for operation, target, argument, receiver in actions:
             if target is None:
                 if operation == "rfp":
                     self.current = 0
@@ -95,15 +97,15 @@ class TopSpinOutputFiles:
                 continue
             slot = self.slots[self.current] if target == "##" else int(target[1:])
             position = self.positions.get(slot, 0)
+            block_size = self.block_sizes[receiver]
             if operation == "wr":
                 if position < 0:
                     raise ValueError(f"Negative file position for dataset #{slot}")
-                writes.append(TopSpinFileWrite(slot, self.experiments.get(slot),
-                                               position * self.block_size, self.block_size))
+                writes.append(TopSpinFileWrite(slot, self.experiments.get(slot), position, block_size, receiver))
             elif operation == "rf":
-                self.positions[slot] = resolve_position(argument) if argument else 0
+                self.positions[slot] = resolve_position(argument) * block_size if argument else 0
             else:
-                self.positions[slot] = position + (1 if operation == "if" else -1)
+                self.positions[slot] = position + (block_size if operation == "if" else -block_size)
         return tuple(writes)
 
 
@@ -111,8 +113,10 @@ def topspin_file_actions(code):
     if '"' in code or code.startswith("#"):
         return ()
     actions = []
-    for reset, reset_target, position, operation, target, dataset in TOPSPIN_FILE_ACTION.findall(code.casefold()):
-        actions.append((reset or operation or dataset, reset_target or target or None, position or None))
+    for action in TOPSPIN_FILE_ACTION.finditer(code.casefold()):
+        receiver = int(action["attached"] or action["separate"] or "1")
+        actions.append((action["reset"] or action["operation"] or action["dataset"],
+                        action["reset_target"] or action["target"], action["position"], receiver))
     return tuple(actions)
 
 

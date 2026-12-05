@@ -2200,7 +2200,7 @@ class InteractionMixin:
                 first = write.first_fid + 1
                 fids = f"FID {first}" if write.fid_count == 1 else f"FIDs {first}–{first + write.fid_count - 1}"
                 event_times.add(physical_end)
-                annotate_timing("Write", f"{dataset} · {fids}", "Acquisition buffer transfer to disk",
+                annotate_timing("Write", f"{dataset} · {fids}", f"Receiver f{write.receiver} acquisition buffer transfer to disk",
                                 "#4b5563", right, right, event)
             if kind not in {"gradient", "epi_readout"}:
                 hold_end = min(right, float(display_time(next_gradient_times[index])))

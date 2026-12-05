@@ -1586,6 +1586,27 @@ def test_ppg_topspin_selects_memory_buffers_and_runs_dummy_scans_per_buffer(tmp_
     assert (write.first_fid, write.fid_count) == (0, 2)
 
 
+def test_ppg_topspin_numbered_writes_use_the_receivers_saved_buffer_size(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    first, second = tmp_path / "1", tmp_path / "8"
+    first.mkdir()
+    second.mkdir()
+    (first / "acqus").write_text("##$NBL= 2\n##$TD= 4\n##$DW= 10\n##$MULEXPNO= (0..1)\n1 8\n")
+    (second / "acqus").write_text("##$NBL= 3\n##$TD= 4\n##$DW= 10\n")
+    (first / "pulseprogram").write_text(
+        "ze1\nze2\ngosc1 ph1\ngoscnp2 ph1\n30m wr1 #0 if1 #0 zd1\n30m wr2 #1 if2 #1 zd2\n"
+        "30m wr 2 #1\n30m wr #0\nexit\nph1=0\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
+    viewer.expand_ppg_loops = True
+    writes = [write for event in viewer.build_full_ppg_schematic_events() for write in event.get("topspin_file_writes", ())]
+    assert [(write.receiver, write.expno, write.first_fid, write.fid_count) for write in writes] == [
+        (1, 1, 0, 2), (2, 8, 0, 3), (2, 8, 3, 3), (1, 1, 2, 2),
+    ]
+
+
 def test_ppg_topspin_skip_balanced_buffer_switches_in_collapsed_repeat(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
