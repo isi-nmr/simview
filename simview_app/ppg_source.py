@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
-from .ppg_decoupling import cpd_program_names
+from .ppg_decoupling import cpd_program_names, cpd_program_sources
 from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
@@ -168,6 +168,8 @@ def bind_acquisition_registers(parameters, raw):
     for name in tuple(parameters):
         if re.fullmatch(r"TD[0-8]?|(?:BF|SFO)[1-8]|NS|DS|NBL|DECIM|GRPDLY", name):
             parameters.setdefault(name.casefold(), parameters[name])
+        if re.fullmatch(r"PCPD[1-8]", name) and isinstance(parameters[name], (int, float)):
+            parameters[name.casefold()] = parameters[name] * 1e-6
     for name in ("DW", "DWOV"):
         if isinstance(value := parameters.get(name), (int, float)):
             parameters.setdefault(name.casefold(), value * 1e-6)
@@ -345,6 +347,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     if "aq" in parameters:
         delay_names.append("aq")
     delay_names.extend(name for name in parameters if name.startswith(TOPSPIN_AQ_TOKEN))
+    cpd_names = cpd_program_names(raw)
     structure = dict(source=source, records=records, parameters=parameters, parameter_dimensions=dimensions,
                      compiled_delays=delays,
                      initial_timing=initial_timing,
@@ -356,7 +359,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      timed_relation_lists=timed_relation_lists,
                      gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
-                     receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_program_names(raw),
+                     receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")), cpd_program_names=cpd_names,
+                     cpd_program_sources=cpd_program_sources(cpd_names.values(), timed_list_roots),
                      rf_phase_lists=phase_tables(records, parameters, raw, timed_list_roots))
     for time, unit, origin in ((parameters.get("PVM_RampTime"), 1e-3, "PVM_RampTime"),
                                (gradient_ramp_us, 1e-6, "scanner RAMPTM")):

@@ -1231,6 +1231,26 @@ def test_ppg_topspin_scan_decoupling_stops_at_its_programmed_boundary(tmp_path):
     assert channels[1:7] == [(2, 3), (), (), (4, 5), (4,), ()]
 
 
+def test_ppg_topspin_loads_and_resolves_cpd_pulses_for_the_selected_channel(tmp_path):
+    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
+
+    library = tmp_path / "lists" / "cpd"
+    library.mkdir(parents=True)
+    (library / "demo").write_text("1 2u\n2 pcpd:0\npcpd*2:sp2:180\nlo to 2 times 2\njump to 1\n")
+    (tmp_path / "acqus").write_text("##$CPDPRG2= <demo>\n##$PCPD= (0..2)\n0 4 10\n##$NS= 1\n")
+    (tmp_path / "pulseprogram").write_text("ze\n0u cpds2:f2\n50u\n0u do:f2\nexit\n")
+    structure = read_pulse_program_structure(str(tmp_path), None)
+    cycle = resolve_cpd_cycle(structure["cpd_program_sources"]["demo"], structure["parameters"], 2)
+    assert cycle is not None
+    spans = list(cpd_pulse_spans(cycle, 50e-6))
+    assert [(round(left * 1e6), round(right * 1e6), pulse.phase, pulse.shape) for left, right, pulse in spans] == [
+        (2, 12, 0, None), (12, 32, 180, "sp2"), (32, 42, 0, None), (42, 50, 180, "sp2")]
+    resumed = list(cpd_pulse_spans(cycle, 20e-6, elapsed=45e-6))
+    assert [(round(left * 1e6), round(right * 1e6)) for left, right, _ in resumed] == [(0, 17), (19, 20)]
+    assert len(list(cpd_pulse_spans(cycle, 300.0, limit=7))) == 7
+    assert resolve_cpd_cycle("1 pcpd:0\npl=pl2\njump to 1\n", structure["parameters"], 2) is None
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

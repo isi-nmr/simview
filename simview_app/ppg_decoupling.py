@@ -1,14 +1,25 @@
 """Continuous-wave and composite decoupling state for pulse-program previews."""
 
 from dataclasses import dataclass
+import math
+from pathlib import Path
 import re
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, parameter_text
+from .ppg_timed_lists import DELAY, DELAY_UNITS, NUMBER
 
 
 COMMAND = r"(?:cpd(?:ngs|ng|hd|s)?\d+|cw|hd|do)"
 DIRECT_CONTROL = re.compile(rf"(?<![\w:])({COMMAND})\s*:\s*f([1-8])\b", re.I)
 GROUPED_CONTROL = re.compile(rf"\(\s*(?:(\S+)\s+)?({COMMAND})(?:\s+[^()]*)?\)\s*:\s*f([1-8])\b", re.I)
+CPD_ASSET_DIRS = ("cpd", "cpd.dexam", "cpd.hwt", "cpd.isolids")
+CPD_TIME = re.compile(
+    rf"(pcpd\d*|[pd]\d+|{NUMBER}(?:[nmu]s?|s)p?)"
+    rf"(?:\s*\*\s*({NUMBER}))?(?:\s*:\s*(sp\d+))?(?:\s*:\s*({NUMBER}))?", re.I,
+)
+CPD_LABEL = re.compile(r"^(?:(\d+)\s+|(\w+)\s*,\s*)")
+CPD_LOOP = re.compile(r"lo\s+to\s+(\w+)\s+times\s+(\w+)", re.I)
+CPD_JUMP = re.compile(r"(?:jump|go)\s+to\s+(\w+)", re.I)
 
 
 @dataclass(frozen=True)
@@ -16,6 +27,20 @@ class RfControl:
     channel: int
     command: str
     program: str | None
+    activation: int = 0
+
+
+@dataclass(frozen=True)
+class CpdPulse:
+    duration: float
+    phase: float | None
+    shape: str | None
+
+
+@dataclass(frozen=True)
+class CpdCycle:
+    prefix: tuple[CpdPulse, ...]
+    repeat: tuple[CpdPulse, ...]
 
 
 def rf_control_actions(code):
@@ -42,7 +67,135 @@ def cpd_program_names(raw):
     return names
 
 
-def apply_rf_controls(active, commands, programs):
+def cpd_program_sources(names, roots):
+    sources = {}
+    for name in set(names):
+        if not name or name in {".", ".."} or Path(name).name != name:
+            continue
+        candidates = (path for root in roots for path in
+                      (*(root / kind / name for kind in CPD_ASSET_DIRS), root / name))
+        for path in candidates:
+            try:
+                if path.is_file() and path.stat().st_size <= 256 * 1024:
+                    sources[name] = path.read_text(encoding="latin-1")
+                    break
+            except OSError:
+                continue
+    return sources
+
+
+def cpd_timed_instruction(code, parameters, channel):
+    match = CPD_TIME.fullmatch(code)
+    if not match:
+        return None
+    token, factor, shape, phase = match.groups()
+    token = token.casefold()
+    register = re.fullmatch(r"pcpd\d*|[pd]\d+", token)
+    if register:
+        name = f"pcpd{channel}" if token == "pcpd" else token
+        pulse = name.startswith("p")
+        duration = parameters.get(name)
+    else:
+        pulse = token.endswith("p")
+        fixed = DELAY.fullmatch(token.removesuffix("p"))
+        duration = float(fixed[1]) * DELAY_UNITS[fixed[2][0]]
+    if not isinstance(duration, (int, float)):
+        return None
+    duration *= float(factor) if factor else 1.0
+    degrees = float(phase or 0) if pulse else None
+    if (not math.isfinite(duration) or duration < 0
+            or (degrees is not None and not math.isfinite(degrees))
+            or (not pulse and (phase or shape))):
+        return None
+    return CpdPulse(duration, degrees % 360 if pulse else None, shape.casefold() if shape else None)
+
+
+def resolve_cpd_cycle(source, parameters, channel):
+    """Resolve the timed instructions of a static CPD program."""
+    labels = {}
+    instructions = []
+    for line in source.splitlines():
+        code = line.partition(";")[0].strip().casefold()
+        if not code:
+            continue
+        if label := CPD_LABEL.match(code):
+            labels[label[1] or label[2]] = len(instructions)
+            code = code[label.end():].strip()
+        if code:
+            instructions.append(code)
+
+    pulses = []
+    seen = {}
+    remaining = {}
+    index = 0
+    for _ in range(10_000):
+        if index == len(instructions):
+            return CpdCycle(tuple(pulses), ()) if any(p.duration for p in pulses) else None
+        state = index, tuple(sorted(remaining.items()))
+        if state in seen:
+            first = seen[state]
+            if not any(p.duration for p in pulses[first:]):
+                return None
+            return CpdCycle(tuple(pulses[:first]), tuple(pulses[first:]))
+        seen[state] = len(pulses)
+        code = instructions[index]
+        if loop := CPD_LOOP.fullmatch(code):
+            count = parameters.get(loop[2])
+            if loop[2].isdecimal():
+                count = int(loop[2])
+            target = labels.get(loop[1])
+            if (target is None or target >= index or not isinstance(count, (int, float))
+                    or not math.isfinite(count) or count < 1 or int(count) != count):
+                return None
+            repeats = remaining.setdefault(index, int(count) - 1)
+            if repeats:
+                remaining[index] -= 1
+                index = target
+                continue
+            del remaining[index]
+        elif jump := CPD_JUMP.fullmatch(code):
+            if jump[1] not in labels:
+                return None
+            index = labels[jump[1]]
+            continue
+        elif (pulse := cpd_timed_instruction(code, parameters, channel)) is not None:
+            if pulse.duration:
+                pulses.append(pulse)
+        else:
+            return None
+        index += 1
+    return None
+
+
+def cpd_pulse_spans(cycle, duration, *, elapsed=0.0, limit=512):
+    """Yield the visible portion of each pulse in seconds from the interval start."""
+    prefix_duration = sum(pulse.duration for pulse in cycle.prefix)
+    if elapsed < prefix_duration:
+        groups = (cycle.prefix, cycle.repeat)
+        offset = -elapsed
+    elif cycle.repeat:
+        period = sum(pulse.duration for pulse in cycle.repeat)
+        groups = (cycle.repeat,)
+        offset = -((elapsed - prefix_duration) % period)
+    else:
+        return
+    while groups and offset < duration and limit:
+        for pulse in groups[0]:
+            end = offset + pulse.duration
+            if pulse.phase is not None and end > 0 and offset < duration:
+                yield max(offset, 0.0), min(end, duration), pulse
+                limit -= 1
+                if not limit:
+                    return
+            offset = end
+            if offset >= duration:
+                return
+        # A delay-only cycle cannot contribute any more pulses.
+        groups = (groups[1:] if len(groups) > 1
+                  else (cycle.repeat,) if any(pulse.phase is not None for pulse in cycle.repeat) else ())
+
+
+def apply_rf_controls(active, commands, programs, activation=0):
     if not commands:
         return active
     active = active.copy()
@@ -51,7 +204,7 @@ def apply_rf_controls(active, commands, programs):
             active.pop(channel, None)
             continue
         program = re.search(r"\d+$", command)
-        active[channel] = RfControl(channel, command, programs.get(int(program[0])) if program else None)
+        active[channel] = RfControl(channel, command, programs.get(int(program[0])) if program else None, activation)
     return active
 
 

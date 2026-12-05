@@ -22,7 +22,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, TOPSPIN_PULSE_PHASE, attach_receiver_gates
-from .ppg_decoupling import rf_control_actions, rf_control_delay, rf_control_intervals
+from .ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle, rf_control_actions, rf_control_delay, rf_control_intervals
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
@@ -1780,17 +1780,36 @@ class InteractionMixin:
         plot.setXRange(0.0, total_width, padding=0.015)
         for value in sorted(set(lanes.values())):
             plot.plot([0.0, total_width], [value, value], pen=pg.mkPen("#777777"))
-        if (rf_lane := lanes.get("RF")) is not None:
+        rf_lane = lanes.get("RF")
+        phase_lane = lanes.get("RF phase")
+        if rf_lane is not None or phase_lane is not None:
+            cpd_sources = structure.get("cpd_program_sources", {})
+            cpd_cycles = {}
+            seen_activations = set()
+            pulse_budget = 4096 if not any(event["kind"] == "loop" and not event.get("expanded")
+                                           for event in events) else 0
             for control, start, end in rf_control_intervals(scheduled):
-                actual_channel = control.channel
-                y = rf_lane - 0.10 - 0.035 * (actual_channel - 1)
-                x = display_time([start, end])
-                title = f"{control.command.upper()} · f{actual_channel}"
+                title = f"{control.command.upper()} · f{control.channel}"
                 if control.program:
                     title += f" · {control.program}"
-                trace = plot.plot(x, [y, y], pen=pg.mkPen("#a855f7", width=2, style=Qt.PenStyle.DashLine))
-                trace.setToolTip(f"{title}\nDuration: {self.format_ppg_duration(end - start)}")
-                cursor_samples(trace, title, x, "Active", channel="RF")
+                if rf_lane is not None:
+                    y = rf_lane - 0.10 - 0.035 * (control.channel - 1)
+                    x = display_time([start, end])
+                    trace = plot.plot(x, [y, y], pen=pg.mkPen("#a855f7", width=2, style=Qt.PenStyle.DashLine))
+                    trace.setToolTip(f"{title}\nDuration: {self.format_ppg_duration(end - start)}")
+                    cursor_samples(trace, title, x, "Active", channel="RF")
+                if (not pulse_budget or control in seen_activations or not control.command.startswith("cpds")
+                        or control.program not in cpd_sources):
+                    continue
+                seen_activations.add(control)
+                key = control.program, control.channel
+                if key not in cpd_cycles:
+                    cpd_cycles[key] = resolve_cpd_cycle(
+                        cpd_sources[control.program], structure["parameters"], control.channel)
+                if cycle := cpd_cycles[key]:
+                    spans = list(cpd_pulse_spans(cycle, end - start, limit=min(pulse_budget, 128)))
+                    pulse_budget -= len(spans)
+                    self.render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane)
 
         loop_row_ends: list[float] = []
         timing_labels: list[tuple[float, float, TimingCaption, bool]] = []
@@ -2396,6 +2415,32 @@ class InteractionMixin:
                 tooltip, channel="RF phase",
             )
         return color
+
+    @staticmethod
+    def render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane):
+        if not spans:
+            return
+        edges = display_time(start + np.asarray([(left, right) for left, right, _ in spans]))
+        left, right = edges.T
+        gap = np.full(len(spans), np.nan)
+        pen = pg.mkPen("#a855f7", width=1.5)
+        caption = f"{title}\nProgrammed CPD pulse timing and phase before transmitter offsets"
+        shapes = sorted({pulse.shape for _, _, pulse in spans if pulse.shape})
+        if shapes:
+            caption += f"\nShape selectors: {', '.join(shapes)}"
+        if rf_lane is not None:
+            y = np.full(len(spans), rf_lane + 0.22)
+            x = np.column_stack((left, left, right, right, gap)).ravel()
+            trace = plot.plot(x, np.column_stack((y - .18, y, y, y - .18, gap)).ravel(),
+                              pen=pen, connect="finite")
+            trace.setToolTip(caption)
+        if phase_lane is not None:
+            phase = np.asarray([pulse.phase for _, _, pulse in spans])
+            y = phase_lane + _RF_PHASE_HEIGHT * phase / 360
+            x = np.column_stack((left, right, gap)).ravel()
+            trace = plot.plot(x, np.column_stack((y, y, gap)).ravel(), pen=pen, connect="finite")
+            trace.setToolTip(caption)
+            cursor_samples(trace, title, edges.ravel(), np.column_stack((phase, gap)).ravel(), "°", channel="RF phase")
 
     @staticmethod
     def render_schematic_rf_phase(

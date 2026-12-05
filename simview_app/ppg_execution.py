@@ -485,6 +485,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     temporaries = {}
     phase_offsets = {}
     rf_controls = {}
+    rf_scan_activation = 0
     cpd_programs = structure.get("cpd_program_names", {})
     mc_phase_changes = {}
     phase_overrides = {}
@@ -573,7 +574,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     iteration = None
     index = 0
-    for _ in range(instruction_limit):
+    for instruction_number in range(instruction_limit):
         if index == len(records):
             return expanded, False
         record = records[index]
@@ -796,12 +797,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
             state = {}
-            rf_controls = apply_rf_controls(rf_controls, rf_commands.get(index), cpd_programs)
+            rf_controls = apply_rf_controls(rf_controls, rf_commands.get(index), cpd_programs, instruction_number)
             scan_controls = record.get("rf_scan_controls")
             if scan_controls and record.get("rf_scan_start"):
+                rf_scan_activation = instruction_number
                 affected = {channel for _, channel in scan_controls}
                 rf_controls = {channel: control for channel, control in rf_controls.items() if channel not in affected}
-            active = apply_rf_controls(rf_controls, scan_controls, cpd_programs)
+            active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation)
             if active:
                 state["rf_active"] = tuple(active[channel] for channel in sorted(active))
             if record.get("topspin_acquisition") and buffer_count > 1:
