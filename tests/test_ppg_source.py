@@ -515,11 +515,13 @@ def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path
     assert [event["adc_start"] for event in events if event.get("adc_gate")] == ["rx1", "rx2"]
 
 
+@pytest.mark.parametrize("wait", ["(aq1) (aq2)", "aq2 DWELL_GEN2", "aq2 cpdngs18:f2",
+                                  "(aq1 cpdngs17:f1) (aq2 DWELL_GEN2)"])
 @pytest.mark.parametrize("start", [
     "ACQ_START1(ph29,ph30) ACQ_START2(ph29,ph31)",
     "(de adc1 ph30 syrec1) (1u 1u ph29:r):f1 (de adc2 ph31 syrec2) (1u 1u ph29:r):f2",
 ])
-def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, start):
+def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, start, wait):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
 
@@ -531,7 +533,7 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     )
     (second / "acqus").write_text("##$TD= 24\n##$SW_h= 2000\n")
     (first / "pulseprogram").write_text(
-        f'zd\n2 1m\n{start}\n(aq1) (aq2)\neoscnp2\nrcyc=2\nexit\nph30=0 1\nph31=2 3\n'
+        f'zd\n2 1m\n{start}\n{wait}\neoscnp2\nrcyc=2\nexit\nph30=0 1\nph31=2 3\n'
     )
     viewer = Preview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
@@ -541,6 +543,12 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     assert [event["adc_start"] for event in gates] == ["rx1", "rx2"] * 2
     assert [event["adc_gate"] for event in gates] == pytest.approx([0.004, 0.006] * 2)
     assert [event["adc_phase"] for event in gates] == [("ph30", 0), ("ph31", 180), ("ph30", 90), ("ph31", 270)]
+    wait_token = "aq1, aq2" if wait.startswith("(") else "aq2"
+    waits = [event for event in events if event.get("duration_token") == wait_token]
+    assert [event["duration"] for event in waits] == pytest.approx([0.006, 0.006])
+    if "DWELL_GEN2" in wait or "cpdngs18" in wait:
+        expected = ["cpdngs17", "cpdngs18"] if wait.startswith("(") else ["cpdngs18"]
+        assert all([control.command for control in event.get("cpd_clock", ())] == expected for event in waits)
     assert sum(event.get("duration") or 0 for event in events) == pytest.approx(0.0170256)
     clock = 0.0
     starts = []
@@ -554,7 +562,7 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     events = viewer.build_full_ppg_schematic_events()
     missing = [event for event in events if event.get("adc_start") == "rx2"]
     assert len(missing) == 2 and all(event.get("adc_gate") is None for event in missing)
-    assert all(event.get("duration") is None for event in events if event.get("duration_token") == "aq1, aq2")
+    assert all(event.get("duration") is None for event in events if event.get("duration_token") == wait_token)
 
 
 @pytest.mark.parametrize("clause", ["F1QF(id0)", "F1QF(caldel(d0, +in0))"])

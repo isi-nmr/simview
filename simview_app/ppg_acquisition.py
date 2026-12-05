@@ -5,7 +5,7 @@ import math
 import re
 
 from .ppg_jcamp import ARRAY_HEADER
-from .ppg_decoupling import rf_control_actions
+from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
 from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
@@ -19,8 +19,9 @@ TOPSPIN_ADC = re.compile(
     r"(?:(\w+)\s*,\s*)?(?:\(\s*)?(?:(?!(?:goto|lo|subr|define)\b)(\S+)\s+)?adc([1-8])?\b(.*)", re.I,
 )
 TOPSPIN_ACQ_START = re.compile(r"ACQ_START([1-8])?\s*\(\s*ph\d+\s*,\s*(ph\d+)\s*\)", re.I)
-TOPSPIN_PARALLEL_AQ = re.compile(r"(?:\(\s*aq[1-8]\s*\)\s*)+", re.I)
-TOPSPIN_SINGLE_AQ = re.compile(r"(?:(\w+)\s*,\s*)?aq([1-8])(?:\s+DWELL_GEN\w*(?::f\d+)?)*", re.I)
+TOPSPIN_AQ_CLOCKS = rf"(?:\s+{DWELL_CLOCK_COMMAND})*"
+TOPSPIN_PARALLEL_AQ = re.compile(rf"(?:(\w+)\s*,\s*)?((?:\(\s*aq[1-8]{TOPSPIN_AQ_CLOCKS}\s*\)\s*)+)", re.I)
+TOPSPIN_SINGLE_AQ = re.compile(rf"(?:(\w+)\s*,\s*)?aq([1-8]){TOPSPIN_AQ_CLOCKS}", re.I)
 TOPSPIN_AQ_TOKEN = "__simview_aq_"
 TOPSPIN_LABEL = re.compile(r"(\w+)\s*,\s*")
 TOPSPIN_SCAN_CYCLE = re.compile(
@@ -220,9 +221,9 @@ def expand_topspin_acquisition(records, parameters):
                              "topspin_scan_finish": receiver in (None, "1")})
             if looped:
                 prepared.append(topspin_scan_closer(record, target, index))
-        elif (wait := TOPSPIN_SINGLE_AQ.fullmatch(code)) or TOPSPIN_PARALLEL_AQ.fullmatch(code):
-            label = wait[1] if wait else None
-            receivers = [wait[2]] if wait else re.findall(r"aq([1-8])", code, re.I)
+        elif (wait := TOPSPIN_SINGLE_AQ.fullmatch(code)) or (parallel := TOPSPIN_PARALLEL_AQ.fullmatch(code)):
+            label = (wait or parallel)[1]
+            receivers = [wait[2]] if wait else re.findall(r"\baq([1-8])\b", parallel[2], re.I)
             duration = [topspin_aq_duration(parameters, receiver) for receiver in receivers]
             token = TOPSPIN_AQ_TOKEN + "_".join(receivers)
             parameters[token] = (max(duration)
@@ -230,6 +231,7 @@ def expand_topspin_acquisition(records, parameters):
                                  else None)
             prefix = f"{label}, " if label else ""
             prepared.append({**record, "text": prefix + token, "source_text": record["text"],
+                             "rf_wait_controls": rf_control_actions(code),
                              "topspin_wait_label": ", ".join(f"aq{receiver}" for receiver in receivers)})
         elif actions := topspin_file_actions(code):
             prepared.append(topspin_buffer_record({**record, "topspin_file_actions": actions}, code))

@@ -6,7 +6,7 @@ import operator
 import re
 
 from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_buffer_count
-from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions
+from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
@@ -311,7 +311,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     for index, code in enumerate(codes):
         if '"' in code:
             continue
-        if commands := rf_control_actions(code) or records[index].get("rf_final_controls"):
+        if commands := rf_control_actions(code) or records[index].get("rf_final_controls") or records[index].get("rf_wait_controls"):
             rf_commands[index] = commands
         changes = [match for match in DIRECT_FREQUENCY.findall(code) if match[0].strip().casefold() not in frequency_names]
         if changes:
@@ -764,13 +764,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 totals[index] = count
                 remaining[index] = count - 1
             if observe:
-                state = {"rf_active": tuple(rf_controls.values())} if rf_controls else None
+                state = rf_control_state(rf_controls)
                 if not observe(index, counted_state, delay, timing, state):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)
             elif delay:
-                expanded.append(timed_record({**record, "text": delay, "rf_active": tuple(rf_controls.values())}))
+                expanded.append(timed_record({**record, "text": delay, **rf_control_state(rf_controls)}))
             if can_skip and (iteration is None or iteration.end == index):
                 limit = min(remaining[index], skip_limit(index, *counted_state(index)))
                 if iteration:
@@ -819,12 +819,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 affected = {channel for _, channel in scan_controls}
                 rf_controls = {channel: control for channel, control in rf_controls.items() if channel not in affected}
             active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation, bilevel_selection)
-            if active:
-                state["rf_active"] = tuple(active[channel] for channel in sorted(active))
-                started = tuple(control for control in state["rf_active"]
-                                if control.activation == instruction_number and control.command.startswith("cpd"))
-                if started:
-                    state["rf_started"] = started
+            state.update(rf_control_state(active, instruction_number))
             if record.get("topspin_acquisition") and buffer_count > 1:
                 state["adc_memory_buffer"] = memory_buffer + 1
             if dummy_scan:

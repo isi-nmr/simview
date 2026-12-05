@@ -773,6 +773,7 @@ class InteractionMixin:
                 "duration": duration,
                 "duration_token": token if is_delay(token) else None,
                 "rf_active": record.get("rf_active", ()),
+                "cpd_clock": record.get("cpd_clock", ()),
             }
 
         events: list[dict] = []
@@ -900,10 +901,7 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
-            if "rf_active" in record:
-                event["rf_active"] = record["rf_active"]
-            if "rf_started" in record:
-                event["rf_started"] = record["rf_started"]
+            event.update((key, record[key]) for key in ("rf_active", "cpd_clock", "rf_started") if key in record)
             if phase_setup:
                 event["phase_setup"] = phase_setup[1]
             if writes := record.get("topspin_file_writes"):
@@ -1804,14 +1802,14 @@ class InteractionMixin:
                 title = f"{control.command.upper()} · f{control.channel}"
                 if control.program:
                     title += f" · {control.program}"
-                if rf_lane is not None:
+                if rf_lane is not None and control.automatic_gate:
                     y = rf_lane - 0.10 - 0.035 * (control.channel - 1)
                     x = display_time([start, end])
                     trace = plot.plot(x, [y, y], pen=pg.mkPen("#a855f7", width=2, style=Qt.PenStyle.DashLine))
                     trace.setToolTip(f"{title}\nDuration: {self.format_ppg_duration(end - start)}")
                     cursor_samples(trace, title, x, "Active", channel="RF")
-                restarts = control.command.startswith("cpds") or control.bilevel_register is not None
-                slot = re.fullmatch(r"cpds?(\d+)", control.command)
+                restarts = control.command.startswith(("cpds", "cpdngs")) or control.bilevel_register is not None
+                slot = re.fullmatch(r"cpd(?:ng)?s?(\d+)", control.command)
                 if not pulse_budget or not slot or control.program not in cpd_sources:
                     continue
                 section = 0
@@ -1836,10 +1834,11 @@ class InteractionMixin:
                 cycle = initial if restarts else cpd_positions.get(position_key, initial)
                 if cycle is not None:
                     duration = end - start
-                    spans = list(cpd_pulse_spans(cycle, duration, limit=min(pulse_budget, 128)))
-                    pulse_budget -= len(spans)
                     cpd_positions[position_key] = resumed_cpd_cycle(cycle, duration)
-                    self.render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane, control.channel)
+                    if control.automatic_gate:
+                        spans = list(cpd_pulse_spans(cycle, duration, limit=min(pulse_budget, 128)))
+                        pulse_budget -= len(spans)
+                        self.render_cpd_pulses(plot, display_time, start, spans, title, rf_lane, phase_lane, control.channel)
 
         loop_row_ends: list[float] = []
         timing_labels: list[tuple[float, float, TimingCaption, bool]] = []

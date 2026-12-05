@@ -14,6 +14,9 @@ from .ppg_timed_lists import DELAY, DELAY_UNITS, NUMBER
 COMMAND = r"(?:cpd(?:ngs|ng|hd|s)?\d+|cw|hd|do)"
 DIRECT_CONTROL = re.compile(rf"(?<![\w:])({COMMAND})\s*:\s*f([1-8])\b", re.I)
 GROUPED_CONTROL = re.compile(rf"\(\s*(?:(\S+)\s+)?({COMMAND})(?:\s+[^()]*)?\)\s*:\s*f([1-8])\b", re.I)
+DWELL_CLOCK_COMMAND = r"(?:DWELL_GEN[1-4]?|cpdngs?\d+)(?:\s*:\s*f[1-8])?"
+DWELL_CLOCK_ALIAS = re.compile(r"\bDWELL_GEN([1-4])?\b(?:\s*\)?\s*:\s*f([1-8])\b)?", re.I)
+DEFAULT_DWELL_CLOCK = re.compile(r"\bcpdngs17\b(?!\s*[:)])", re.I)
 CPD_ASSET_DIRS = ("cpd", "cpd.dexam", "cpd.hwt", "cpd.isolids")
 CPD_TIME = re.compile(
     rf"(pcpd\d*|[pd]\d+|{NUMBER}(?:[nmu]s?|s)p?)"
@@ -36,6 +39,10 @@ class RfControl:
     activation: int = 0
     bilevel_register: tuple[str, int] | None = None
 
+    @property
+    def automatic_gate(self):
+        return not self.command.startswith("cpdng")
+
 
 @dataclass(frozen=True)
 class CpdPulse:
@@ -57,6 +64,9 @@ def rf_control_actions(code):
         return ()
     commands = [(match.start(), match[1], match[2]) for match in DIRECT_CONTROL.finditer(code)]
     commands.extend((match.start(), match[2], match[3]) for match in GROUPED_CONTROL.finditer(code))
+    commands.extend((match.start(), f"cpdngs{16 + int(match[1] or '1')}", match[2] or match[1] or "1")
+                    for match in DWELL_CLOCK_ALIAS.finditer(code))
+    commands.extend((match.start(), "cpdngs17", "1") for match in DEFAULT_DWELL_CLOCK.finditer(code))
     return tuple((command.casefold(), int(channel)) for _, command, channel in sorted(commands))
 
 
@@ -298,7 +308,7 @@ def apply_rf_controls(active, commands, programs, activation=0, bilevel=None):
         return active
     active = active.copy()
     for command, channel in commands:
-        if command == "do" or command.startswith("cpdng"):
+        if command == "do":
             active.pop(channel, None)
             continue
         slot = re.search(r"\d+$", command)
@@ -308,13 +318,24 @@ def apply_rf_controls(active, commands, programs, activation=0, bilevel=None):
     return active
 
 
+def rf_control_state(active, activation=None):
+    state = {}
+    for channel in sorted(active):
+        control = active[channel]
+        lane = "rf_active" if control.automatic_gate else "cpd_clock"
+        state.setdefault(lane, []).append(control)
+        if control.activation == activation and control.command.startswith("cpd"):
+            state.setdefault("rf_started", []).append(control)
+    return {key: tuple(controls) for key, controls in state.items()}
+
+
 def rf_control_intervals(scheduled):
-    """Merge touching intervals for each active transmitter and command."""
+    """Merge touching intervals for each transmitter and CPD clock command."""
     intervals = {}
     for event, start, end in scheduled:
         if end <= start:
             continue
-        for control in event.get("rf_active", ()):
+        for control in (*event.get("rf_active", ()), *event.get("cpd_clock", ())):
             spans = intervals.setdefault(control, [])
             if spans and start <= spans[-1][1] + 1e-12:
                 spans[-1] = spans[-1][0], max(end, spans[-1][1])

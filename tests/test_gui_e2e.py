@@ -703,10 +703,11 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command,
         plot.close()
 
 
-def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp) -> None:
+@pytest.mark.parametrize("start_command", ["cpds2", "cpdngs2"])
+def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp, start_command) -> None:
     from simview_app.schematic_cursor import waveform_values_at
 
-    program = ("0u cpds2:f2", "13u", "100u do:f2", "0u cpd2:f2 cpd2:f3", "17u",
+    program = (f"0u {start_command}:f2", "13u", "100u do:f2", "0u cpd2:f2 cpd2:f3", "17u",
                "0u do:f2 do:f3", "11u", "0u cpds2:f2", "10u", "0u do:f2")
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []
@@ -727,7 +728,9 @@ def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp) -> None:
             x = plot.cursor_x_from_time(time * 1e-6)
             return waveform_values_at(plot, x, plot.cursor_lanes["RF phase"] + 0.4)[1]
 
-        assert phase_at(12) == {"CPDS2 · f2 · cycle": "180°"}
+        assert phase_at(12) == ({"CPDS2 · f2 · cycle": "180°"} if start_command == "cpds2" else {})
+        if start_command == "cpdngs2":
+            assert all("CPDNGS2" not in curve.toolTip() for curve in plot.listDataItems())
         assert phase_at(80) == {}
         assert phase_at(114) == {"CPD2 · f2 · cycle": "180°", "CPD2 · f3 · cycle": "0°"}
         assert phase_at(125) == {"CPD2 · f2 · cycle": "270°", "CPD2 · f3 · cycle": "180°"}
