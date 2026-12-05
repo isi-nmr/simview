@@ -2414,6 +2414,42 @@ def test_ppg_runtime_delay_assignment_without_branches(tmp_path, expand):
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [2, 3]
 
 
+@pytest.mark.parametrize("with_calibration", [False, True])
+@pytest.mark.parametrize("expand", [False, True])
+def test_ppg_topspin_explicit_receiver_preparation_uses_saved_timing(tmp_path, with_calibration, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    hardware = "##$DE1= 4.5\n##$DEPA= 3.5\n##$DERX= 1.5\n##$DEADC= 0\n"
+    (tmp_path / "acqus").write_text("##$DE= 9\n" + (hardware if with_calibration else ""))
+    (tmp_path / "pulseprogram").write_text(
+        'ze\nde\nde1\ndepa\nderx\ndeadc\n"d5=depa+2u"\nd5\n'
+        '(de1 adc1 ph31 syrec1) (deadc adc2 ph31 syrec2)\nexit\nph31=0\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    delays = [(event["text"], event.get("duration")) for event in events
+              if 2 <= event["line"] <= 8 and event["kind"] == "delay" and event.get("duration_token")]
+    assert [name for name, _ in delays] == ["de", "de1", "depa", "derx", "deadc", "d5"]
+    expected_us = [9, 4.5, 3.5, 1.5, 0, 5.5] if with_calibration else [9, None, None, None, None, None]
+    for (_, duration), expected in zip(delays, expected_us, strict=True):
+        if expected is None:
+            assert duration is None
+        else:
+            assert duration == pytest.approx(expected * 1e-6)
+    setup = next(event for event in events if event.get("topspin_adc_setup"))
+    assert setup["adc_setup_time_unavailable"] == (not with_calibration)
+    values = setup["topspin_adc_setup"][1]
+    if with_calibration:
+        assert setup["duration"] == pytest.approx(4.5e-6)
+        assert values == pytest.approx({"de1": 4.5e-6, "deadc": 0.})
+    else:
+        assert setup["duration"] is None
+        assert values == {"de1": None, "deadc": None}
+
+
 @pytest.mark.parametrize(("expand", "expected"), [
     (False, [1, 10, 40]),
     (True, [1, 10, 10, 10, 40]),

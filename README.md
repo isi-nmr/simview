@@ -115,6 +115,9 @@ TopSpin `go`/`gonp` use the saved scan count and show the receiver gate
 after `DE`. `ze` enables dummy scans and `zd` suppresses them. Single-scan
 `gosc`/`goscnp` use the same timing without a scan loop. Phase advancement
 follows the selected command.
+Explicit TopSpin `de1`, `depa`, `derx`, and `deadc` instructions and
+relations use the saved spectrometer timings in microseconds. The preview
+marks any missing subdelay as unresolved.
 Explicit `adc` and `ACQ_START` open a gate at the acquisition point. A
 separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
 `eosc`/`eoscnp` finish one scan without adding a loop.
