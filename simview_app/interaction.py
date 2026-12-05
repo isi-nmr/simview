@@ -22,8 +22,8 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import (
-    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PULSE_PHASE, attach_receiver_gates,
-    receiver_gain_changes, receiver_timing_issues, topspin_dwell_windows, topspin_receiver_phase_segments,
+    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS, TOPSPIN_PULSE_PHASE,
+    attach_receiver_gates, receiver_gain_changes, receiver_timing_issues, topspin_dwell_windows, topspin_receiver_phase_segments,
 )
 from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
@@ -1167,6 +1167,17 @@ class InteractionMixin:
                 known = [duration for duration in resolved.values() if duration is not None]
                 event.update(duration=max(known, default=None), duration_token="ADC setup", text=record["source_text"],
                              topspin_adc_setup=(group, resolved), adc_setup_time_unavailable=len(known) != len(resolved))
+            if (channel := record.get("topspin_prescan_receiver")) and event.get("duration") is not None:
+                actions = []
+                timing = record.get("runtime_timing", {})
+                for delay in TOPSPIN_PRESCAN_ACTIONS:
+                    if delay == "deadc" and record.get("topspin_dummy"):
+                        continue
+                    remaining = timing.get(delay, structure["parameters"].get(delay))
+                    if isinstance(remaining, (int, float)) and 0 <= remaining <= event["duration"]:
+                        actions.append((delay, remaining))
+                if actions:
+                    event["topspin_prescan"] = channel, actions
             if kind == "rf":
                 registers = record.get("runtime_power_registers", structure["parameters"])
                 channel_power = dict(record.get("runtime_rf_power", {}))
@@ -2389,6 +2400,15 @@ class InteractionMixin:
                 position = float(display_time(time))
                 annotate_timing(f"Rx f{channel} reference phase", f"{degrees:g}°", f"Reference phase · {symbol}",
                                 _RF_PHASE_COLOR, position, position, event)
+            if prescan := event.get("topspin_prescan"):
+                channel, actions = prescan
+                for delay, remaining in actions:
+                    time = physical_end - remaining
+                    event_times.add(time)
+                    position = float(display_time(time))
+                    description = f"{delay.upper()} · {self.format_ppg_duration(remaining)} before sampling"
+                    annotate_timing(f"Rx f{channel} preparation", TOPSPIN_PRESCAN_ACTIONS[delay], description,
+                                    _PPG_FREQUENCY_COLOR, position, position, event)
             for write in event.get("topspin_file_writes", ()):
                 dataset = f"Expno {write.expno}" if write.expno is not None else f"Dataset #{write.slot}"
                 first = write.first_fid + 1

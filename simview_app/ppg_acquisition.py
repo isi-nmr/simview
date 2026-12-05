@@ -64,6 +64,12 @@ TOPSPIN_PULSE = re.compile(
 TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNTS = {receiver: f"__simview_topspin_dummy_scans_{receiver}" for receiver in range(1, 9)}
 TOPSPIN_SCAN_END_DELAY = "1.4u"
+TOPSPIN_PRESCAN_ACTIONS = {
+    "de1": "LO switch",
+    "depa": "Preamplifier observe",
+    "derx": "Receiver gate open",
+    "deadc": "Digitizer enable",
+}
 TOPSPIN_BUFFER_ACTION = re.compile(r"(?<!\S)st(0)?([1-8])?(?!\S)", re.I)
 TOPSPIN_FILE_ACTION = re.compile(
     r"(?<!\S)(?:(?P<reset>rf)\s+(?P<reset_target>#\d+|##)(?:\s+(?P<position>[+-]?\d+|l\d+)\b)?"
@@ -262,7 +268,8 @@ def expand_topspin_acquisition(records, parameters):
                 phases = tuple(symbol.casefold() for symbol in phase.groups() if symbol)
             else:
                 phases = (phase,) if (phase := topspin_receiver_phase(main)) else ()
-            prepared.append({**record, "text": f"{prefix}de"})
+            channel = int(receiver or "1")
+            prepared.append({**record, "text": f"{prefix}de", "topspin_prescan_receiver": channel})
             prepared.append({**record, "text": "aq_topspin", "topspin_acquisition": True,
                              "topspin_scan_group": index if looped else None,
                              "topspin_receiver": f"rx{receiver}" if receiver else "job0",
@@ -270,7 +277,6 @@ def expand_topspin_acquisition(records, parameters):
                              "rf_scan_controls": scan_controls, "rf_scan_start": True})
             advance_phase = (looped or single).casefold() in {"go", "gosc"}
             phase_step = " ippall" if advance_phase else ""
-            channel = int(receiver or "1")
             prepared.append({**record, "text": TOPSPIN_SCAN_END_DELAY + phase_step, "topspin_scan_finish": channel,
                              "topspin_receiver_end": channel,
                              "rf_scan_controls": tail_controls, "rf_final_controls": final_controls})

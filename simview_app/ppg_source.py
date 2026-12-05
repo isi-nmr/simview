@@ -5,8 +5,8 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import (
-    TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_gain_values, receiver_jobs, receiver_numeric_fields,
-    scan_tag_commands,
+    TOPSPIN_AQ_TOKEN, TOPSPIN_PRESCAN_ACTIONS, expand_topspin_acquisition, receiver_gain_values, receiver_jobs,
+    receiver_numeric_fields, scan_tag_commands,
 )
 from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
 from .ppg_gradients import prepare_topspin_gradients
@@ -50,7 +50,6 @@ SETUP_RETURN = re.compile(r"goto\s+\w+", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
-TOPSPIN_PRESCAN_SUBDELAYS = ("de1", "depa", "derx", "deadc")
 
 
 def macro_instructions(line):
@@ -297,7 +296,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
         parameters["de"] = pre_scan_delay_us * 1e-6
     if topspin:
-        for delay in TOPSPIN_PRESCAN_SUBDELAYS:
+        for delay in TOPSPIN_PRESCAN_ACTIONS:
             microseconds = parameters.get(delay.upper())
             parameters[delay] = (microseconds * 1e-6
                                  if isinstance(microseconds, (int, float)) and 0 <= microseconds < math.inf
@@ -478,7 +477,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             parameters[f"{name}.max"] = max(entries)
     delay_names = [*delays, *delay_lists]
     if topspin:
-        delay_names.extend(TOPSPIN_PRESCAN_SUBDELAYS)
+        delay_names.extend(TOPSPIN_PRESCAN_ACTIONS)
     delay_names.extend(name for name in parameters if re.fullmatch(r"(?:dw(?:ov)?|aq)[1-8]?", name))
     delay_names.extend(name for name in parameters if name.startswith(TOPSPIN_AQ_TOKEN))
     cpd_names = cpd_program_names(raw)

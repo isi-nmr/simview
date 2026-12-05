@@ -118,6 +118,9 @@ follows the selected command.
 Explicit TopSpin `de1`, `depa`, `derx`, and `deadc` instructions and
 relations use the saved spectrometer timings in microseconds. The preview
 marks any missing subdelay as unresolved.
+For `go`, `gonp`, `gosc`, and `goscnp`, the timing row marks each
+known receiver preparation action at its offset before the ADC gate. These
+markers are available as snap points in time measurement mode.
 Explicit `adc` and `ACQ_START` open a gate at the acquisition point. A
 separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
 `eosc`/`eoscnp` finish one scan without adding a loop.

@@ -272,6 +272,21 @@ def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_
         assert "execution limit" not in view.execution_status
 
 
+def test_ppg_topspin_go_skips_the_digitizer_enable_marker_during_dummy_scans(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = "ze\nstart, 10u\ngo=start\nexit\n"
+    raw = {"DS": "1", "NS": "1", "DE": "10", "DE1": "4.5", "DEADC": ".5", "TD": "4", "DW": "5"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    preparations = [event["topspin_prescan"][1] for event in viewer.build_full_ppg_schematic_events()
+                    if event.get("topspin_prescan")]
+    assert [[name for name, _ in actions] for actions in preparations] == [["de1"], ["de1", "deadc"]]
+
+
 @pytest.mark.parametrize(("expand", "expected"), [
     (False, [1, 10, 10, 30]),
     (True, [1, 10, 10, 1, 10, 30]),

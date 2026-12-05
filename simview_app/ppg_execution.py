@@ -7,7 +7,8 @@ import operator
 import re
 
 from .ppg_acquisition import (
-    SCAN_TAG_COUNTERS, TOPSPIN_DUMMY_COUNTS, TopSpinOutputFiles, topspin_buffer_count, topspin_receiver_channel,
+    SCAN_TAG_COUNTERS, TOPSPIN_DUMMY_COUNTS, TOPSPIN_PRESCAN_ACTIONS, TopSpinOutputFiles, topspin_buffer_count,
+    topspin_receiver_channel,
 )
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
 from .ppg_gradients import GRADIENT_VALUE_REGISTER, has_gradient_register_assignments, with_gradient_list_indices
@@ -430,6 +431,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     jumps = {}
     receiver_delays = [delay for record in records if (group := record.get("topspin_adc_delay_group"))
                        for delay in group[1] if delay is not None]
+    if any(record.get("topspin_prescan_receiver") for record in records):
+        receiver_delays.extend(TOPSPIN_PRESCAN_ACTIONS)
     rotor_stores = {index: match[2].casefold() for index, code in enumerate(codes) if '"' not in code
                     and (match := ROTOR_OPERATION.search(code)) and match[2]}
     rotor_period = nominal_rotor_period(parameters) if rotor_stores and rotor_trigger_input(codes) else None
@@ -959,6 +962,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if (end := topspin_loops.get(record["topspin_scan_group"])) is not None:
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[acquisition_receiver], 0) > 0
+            elif receiver := record.get("topspin_prescan_receiver"):
+                dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[receiver], 0) > 0
             state = {}
             if record.get("scan_tag_job"):
                 state["runtime_scan_tags"] = tuple(integer_value(name, parameters, aliases, values) for name in SCAN_TAG_COUNTERS)

@@ -1633,6 +1633,41 @@ def test_full_ppg_parallel_adc_preserves_the_delayed_receiver_dwell_quota(qapp):
         plot.close()
 
 
+@pytest.mark.parametrize("expand", [False, True])
+def test_full_ppg_places_topspin_go_preparation_before_the_adc_gate(qapp, tmp_path, expand):
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqus").write_text(
+        "##$TD= 4\n##$DW= 5\n##$DE= 10\n##$DE1= 4.5\n##$DEPA= 3.5\n##$DEADC= 0\n"
+    )
+    (tmp_path / "pulseprogram").write_text('10u\ngosc\n"de=8u"\n"de1=3u"\ngoscnp\nexit\n')
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        for action, expected in {
+            "LO switch": [15.5, 46.4],
+            "Preamplifier observe": [16.5, 45.9],
+            "Receiver gate open": [],
+            "Digitizer enable": [20, 49.4],
+        }.items():
+            markers = [curve for curve in plot.listDataItems()
+                       if curve.toolTip().startswith(f"Rx f1 preparation · {action}")]
+            times = [plot.cursor_time_from_x(curve.getData()[0][0]) * 1e6 for curve in markers]
+            assert times == pytest.approx(expected)
+            for time in times:
+                assert any(abs(snap * 1e6 - time) < 1e-8 for snap in plot.cursor_event_times)
+        gates = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert [plot.cursor_time_from_x(curve.cursor_samples[1][0]) * 1e6 for curve in gates] == pytest.approx([20, 49.4])
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize(("start", "hold", "release"), [
     ("START_NEXT_SCAN", "DWELL_HOLD", "DWELL_RELEASE"),
     ("setrtp1|0", "setrtp1|1", "setrtp1^1"),
