@@ -802,7 +802,8 @@ def test_ppg_topspin_interleaves_inside_the_indirect_point(tmp_path):
 
 
 @pytest.mark.parametrize("sampling", ["1", "2", "nus-reversed"])
-def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path, sampling):
+@pytest.mark.parametrize("tppi", [False, True])
+def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path, sampling, tppi):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
 
@@ -811,7 +812,7 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
         f"##$FnTYPE= {2 if sparse else 1}\n##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n"
         "##$DE= 10\n##$D= (0..1)\n5e-6 10e-6\n##$IN= (0..1)\n2e-6 3e-6\n##$P= (1..2)\n20 20\n")
     for axis in (2, 3):
-        (tmp_path / f"acqu{axis}s").write_text("##$TD= 4\n##$NusTD= 8\n##$FnMODE= 4\n")
+        (tmp_path / f"acqu{axis}s").write_text(f"##$TD= 4\n##$NusTD= 8\n##$FnMODE= {3 if axis == 2 and tppi else 4}\n")
     reverse = sampling != "2"
     if sparse:
         (tmp_path / "nuslist").write_text("1 2\n3 0\n0 1\n" if reverse else "2 1\n0 3\n1 0\n")
@@ -826,10 +827,12 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
     events = viewer.build_full_ppg_schematic_events()
     assert sum(bool(event.get("adc_gate")) for event in events) == 4 * len(points)
     delays = [round(event["duration"] * 1e6) for event in events if event["text"] in {"d0", "d1"}]
-    assert delays == [value for first, second in points for _ in range(4) for value in (5 + 2 * first, 10 + 3 * second)]
     phases = [(0, 0), (90, 0), (0, 90), (90, 90)] if reverse else [(0, 0), (0, 90), (90, 0), (90, 90)]
+    assert delays == [value for first, second in points for phase_a, _ in phases
+                      for value in (5 + 2 * first + (phase_a // 90 if tppi else 0), 10 + 3 * second)]
     assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")] == [
-        phase for pair in phases * len(points) for phase in pair]
+        phase for first, _ in points for phase_a, phase_b in phases
+        for phase in ((phase_a + 180 * first if tppi else phase_a) % 360, phase_b)]
     if sparse:
         viewer.expand_ppg_loops = False
         loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("loop_label") == "NUS points")
@@ -890,6 +893,23 @@ def test_ppg_topspin_mc_calculated_pointers_control_lists_and_phase(tmp_path, ex
         assert delays == [10, 20]
         assert frequencies == [20]
         assert next(event["count"] for event in events if event.get("target") == "echo") == 3
+
+
+def test_ppg_topspin_sums_live_phase_tables_and_numeric_offsets(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\n2 1m\n(p1 ph1+ph2)\np2:f2 ph1 + ph2 + 22.5\ngo=2\n'
+            '600u mc #0 to 2 F1PH(calph(ph1), calph(ph2))\nexit\nph1=3\nph2=0\n')
+    raw = {"NS": "1", "TD1": "4", "FnMODE1": "4", "TD": "8", "SW_h": "1000", "DE": "10",
+           "P": "(1..2)\n20 25"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    pulses = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
+    assert [event["rf_channel"] for event in pulses] == [1, 2] * 4
+    assert [event["programmed_phase_entry"][0] for event in pulses] == [270, 292.5, 0, 22.5, 0, 22.5, 90, 112.5]
 
 
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):

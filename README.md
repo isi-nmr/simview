@@ -123,6 +123,9 @@ For indexed `mc` clauses, `FnTYPE=1` groups quadrature acquisitions by complex p
 `FnTYPE=2` uses the saved `nuslist` or the named `NUSLIST` and shows its order as
 an independently navigable loop. `calclist` and `calphptr` set list and phase
 pointers from the current point or quadrature index, wrapping at the table length.
+Full-point and NUS previews group the two TPPI records at each point while
+retaining the half-dwell increment. RF commands can add phase-table entries
+and constant offsets, as in `p5:f1 ph5+ph6`.
 Unsupported clauses and combinations are reported at the source line.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.

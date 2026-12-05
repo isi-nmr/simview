@@ -165,7 +165,8 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
     return terms, commands, weights
 
 
-def phase_sensitive_stages(source, group, dimension, clause, arguments, parameters, phase_bases, multidimensional):
+def phase_sensitive_stages(source, group, dimension, clause, arguments, parameters, phase_bases, *,
+                           multidimensional, sampling):
     raw_mode = parameters.get(f"FnMODE{dimension}")
     mode = (PHASE_MODES.get(raw_mode) if isinstance(raw_mode, (int, float))
             else str(raw_mode).casefold().replace("_", "-"))
@@ -173,7 +174,9 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
         raise ValueError("Missing or unsupported FnMODE")
     td = f"td{dimension}"
     size = parameters.get(td)
-    pair = mode != "tppi" and size != 1
+    # Traditional TPPI counts individual FIDs. Full-point and NUS
+    # coordinates index pairs of those FIDs, preserving the half-step.
+    pair = size != 1 and (mode != "tppi" or sampling != "traditional")
     if pair and isinstance(size, (int, float)) and size % 2:
         raise ValueError("Phase-sensitive pairs require an even TD")
     outer = f"__simview_mc_{group}_point"
@@ -270,12 +273,10 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
                 if mode == "nus":
                     if original_size:
                         dimension_parameters = {**parameters, f"td{dimension}": original_size}
-                if dimension_parameters.get(f"FnMODE{dimension}") in {3, "tppi", "TPPI"}:
-                    raise ValueError("Advanced sampling with TPPI is unavailable")
                 if re.search(r"\b(?:[idr](?:p|d)\d+|[id]grad)\b", arguments, re.I):
                     raise ValueError("Advanced sampling requires indexed mc calculations")
             loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, dimension_parameters,
-                                                    phase_bases, multidimensional=len(clauses) > 1)
+                                                    phase_bases, multidimensional=len(clauses) > 1, sampling=mode)
         elif clause == "QF":
             commands, initial = mc_actions(arguments, source, name)
             actions = [command for command in commands if command.casefold() != "zd"]

@@ -3,7 +3,7 @@
 import math
 import re
 
-from .ppg_acquisition import ADC_SETUP_PHASE
+from .ppg_acquisition import ADC_SETUP_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
 PHASE_CONTINUATION = re.compile(r"[\s\d.+\-eE{}*^]+")
@@ -132,6 +132,10 @@ def phase_pointer_changes(code, legacy_registers):
             yield name, operation
 
 
+PHASE_EXPRESSION = re.compile(TOPSPIN_PHASE_EXPRESSION, re.I)
+PHASE_OFFSET = re.compile(rf"([+-])\s*({TOPSPIN_PHASE_TERM})", re.I)
+
+
 def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
     """Track phase pointers on the displayed instruction stream."""
     phases = {}
@@ -163,6 +167,27 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
                 return phase, position + 1, len(table)
         return None
 
+    def programmed_entry(symbol, channel, offsets):
+        if not symbol or not PHASE_EXPRESSION.fullmatch(symbol):
+            return phase_entry(symbol, channel, offsets)
+        first = re.match(r"ph\d+", symbol)[0]
+        entry = phase_entry(first, channel, offsets)
+        if entry is None:
+            return None
+        degrees, position, size = entry
+        for sign, target in PHASE_OFFSET.findall(symbol[len(first):]):
+            if target.startswith("ph"):
+                component = phase_entry(target, channel, offsets)
+                if component is None:
+                    return None
+                offset = component[0]
+            else:
+                offset = float(target)
+                if not math.isfinite(offset):
+                    return None
+            degrees += offset if sign == "+" else -offset
+        return degrees % 360, position, size
+
     markers = []
     packed_end = -1
     for index, record in enumerate(records):
@@ -176,7 +201,7 @@ def assign_rf_phases(events, records, tables, *, aliases, resolve_pulses):
             packed_end = event["end_record_index"]
         if resolve_pulses and event and event["kind"] == "rf":
             for pulse in event.get("rf_pulses", (event,)):
-                if entry := phase_entry(pulse.get("rf_phase"), pulse["rf_channel"], offsets):
+                if entry := programmed_entry(pulse.get("rf_phase"), pulse["rf_channel"], offsets):
                     pulse["programmed_phase_entry"] = entry
         if event and (symbol := event.get("adc_phase_symbol")) and (entry := phase_entry(symbol, 0, offsets)):
             event["adc_setup_phase"] = (symbol, entry[0])
@@ -230,7 +255,8 @@ class ProgramPhaseView:
         name = event["rf_phase"]
         canonical = structure.get("rf_phase_aliases", {}).get(name, name)
         structure["rf_phase_lists"] = {(canonical, 0): [degrees]}
-        self.phase_entry_description = f"phase-cycle entry {position} of {size}"
+        self.phase_entry_description = ("combined phase-cycle entries" if PHASE_OFFSET.search(name)
+                                        else f"phase-cycle entry {position} of {size}")
         try:
             return super().render_ppg_rf_pulse(plot, event, left, right, caption, recorded, placeholder_pen, **lanes)
         finally:

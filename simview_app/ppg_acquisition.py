@@ -25,9 +25,13 @@ TOPSPIN_SCAN_CYCLE = re.compile(
     r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(?:(rcyc|rcycnp)[1-8]?\s*=\s*(\w+)|(eosc|eoscnp)([1-8])?\b)(?:\s+.*)?", re.I,
 )
 TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
+TOPSPIN_PHASE_TERM = r"ph\d+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+TOPSPIN_PHASE_EXPRESSION = rf"ph\d+(?:\s*[+-]\s*(?:{TOPSPIN_PHASE_TERM}))*"
 TOPSPIN_PULSE = re.compile(
-    r"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+(ph\d+))?(?:\s*:\s*f(\d+)(?:\s+(ph\d+))?)?", re.I,
+    rf"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+({TOPSPIN_PHASE_EXPRESSION}))?"
+    rf"(?:\s*:\s*f(\d+)(?:\s+({TOPSPIN_PHASE_EXPRESSION}))?)?", re.I,
 )
+TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
 
 
@@ -63,6 +67,14 @@ def topspin_scan_closer(record, target, group):
          "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": group},
         {**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = 0"'},
     ]
+
+
+def topspin_pulse(code):
+    if parenthesized := TOPSPIN_PAREN_PULSE.fullmatch(code):
+        label, pulse, channel = parenthesized.groups()
+        prefix = f"{label}, " if label else ""
+        code = f"{prefix}{pulse.strip()}:f{channel or '1'}"
+    return TOPSPIN_PULSE.fullmatch(code)
 
 
 def expand_topspin_acquisition(records, parameters):
@@ -137,7 +149,7 @@ def expand_topspin_acquisition(records, parameters):
             prefix = f"{label}, " if label else ""
             prepared.append({**record, "text": prefix + token, "source_text": record["text"],
                              "topspin_wait_label": ", ".join(f"aq{receiver}" for receiver in receivers)})
-        elif match := TOPSPIN_PULSE.fullmatch(code):
+        elif match := topspin_pulse(code):
             label, pulse, phase, channel, channel_phase = match.groups()
             prefix = f"{label}, " if label else ""
             phase = phase or channel_phase
