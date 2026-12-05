@@ -48,6 +48,46 @@ def test_ppg_resolves_indexed_register_conditions(tmp_path, preparation, expecte
     assert viewer.evaluate_ppg_condition("L[7] == Missing[0]", parameters) is None
 
 
+@pytest.mark.parametrize("expand", [False, True])
+@pytest.mark.parametrize(("condition", "expected"), [
+    ("1 == 1", "10u"),
+    ("1 == 0", "20u"),
+    ("-0e0", "20u"),
+    ("2 == Repetitions", "10u"),
+    ("+2.5e-2 < Repetitions", "10u"),
+])
+def test_ppg_resolves_literal_branches(tmp_path, expand, condition, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f"if ({condition}) {{\n10u\n}} else {{\n20u\n}}\n"
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"Repetitions": "2"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    assert [event["text"] for event in viewer.build_full_ppg_schematic_events() if event.get("duration")] == [expected]
+    assert viewer.unresolved_condition is None
+
+
+@pytest.mark.parametrize(("guard", "condition"), [
+    ('if (Missing == On)', "Missing == On"),
+    ('if "Missing == On"', "Missing == On"),
+    ('if (0 < Missing)', "0 < Missing"),
+])
+def test_collapsed_ppg_reports_unresolved_branch(tmp_path, guard, condition):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f"{guard} {{\n10u\n}} else {{\n20u\n}}\n"
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    assert [event["text"] for event in viewer.build_full_ppg_schematic_events() if event.get("duration")] == ["10u"]
+    assert viewer.execution_status == f"Schematic preview. Unresolved condition {condition}."
+
+
 def test_rf_shape_list_follows_the_displayed_iteration(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

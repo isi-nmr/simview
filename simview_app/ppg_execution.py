@@ -60,7 +60,7 @@ class LoopRepeat:
         return low
 
 
-def fold_counter_blocks(records):
+def fold_counter_blocks(records, parameters, counter_lists):
     """Translate runtime if/else blocks into conditional jumps."""
     normalized = []
     for record in records:
@@ -72,6 +72,13 @@ def fold_counter_blocks(records):
         else:
             normalized.append(record)
     codes = [record["text"].partition(";")[0].strip() for record in normalized]
+    counters = set(counter_lists)
+    counters.update(match[1] for code in codes
+                    if (match := ASSIGNMENT.fullmatch(code) or ALIAS.fullmatch(code)))
+
+    def counter_operand(token):
+        return token in counters or integer_value(token, parameters, {}, {}) is not None
+
     statements = [index for index, code in enumerate(codes) if code]
     positions = {index: position for position, index in enumerate(statements)}
     blocks = {}
@@ -87,6 +94,9 @@ def fold_counter_blocks(records):
         guard = COUNTER_BLOCK.fullmatch(codes[index])
         if not guard:
             continue
+        name, comparison, value = guard.groups()
+        if not (counter_operand(name) and counter_operand(value)):
+            continue
         following = position + 1
         opening = statements[following] if following < len(statements) else None
         if opening not in blocks:
@@ -97,7 +107,6 @@ def fold_counter_blocks(records):
         alternate_open = (statements[following + 1] if alternate is not None and codes[alternate].lower() == "else"
                           and following + 1 < len(statements) else None)
         alternative = blocks.get(alternate_open)
-        name, comparison, value = guard.groups()
         inverse = INVERSE_COMPARISON["".join(comparison.split())]
         past_then = f"__simview_after_guard_{index}"
         branch = {**normalized[index], "text": f'if "{name} {inverse} {value}" goto {past_then}'}
@@ -391,12 +400,16 @@ class ProgramExecutionView:
             # An idle editor has an assembled scan but no active acquisition.
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}
         collapsed = live and not getattr(self, "expand_ppg_loops", True)
-        planned = fold_counter_blocks(records) if live else records
+        counter_lists = self.pulseProgramStructure.get("loop_counter_lists", ())
+        planned = fold_counter_blocks(records, parameters, counter_lists) if live else records
         selected = super().select_active_ppg_records(planned, parameters, compiled_lines)
         if not live:
             return selected
         if collapsed:
-            self.execution_status = "Time measurements cover displayed iterations. Right-click a loop label to expand it."
+            if self.unresolved_condition is not None:
+                self.execution_status = f"Schematic preview. Unresolved condition {self.unresolved_condition}."
+            else:
+                self.execution_status = "Time measurements cover displayed iterations. Right-click a loop label to expand it."
             return selected
         try:
             if self.unresolved_condition is not None:

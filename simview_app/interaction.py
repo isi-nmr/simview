@@ -35,8 +35,10 @@ from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, th
 
 _PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _PPG_PREDICATE_PARAMETER = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*\[\s*(?:\d+|[A-Za-z_]\w*)\s*\])*"
+_PPG_PREDICATE_NUMBER = re.compile(rf"[-+]?{_PPG_NUMBER}")
+_PPG_PREDICATE_OPERAND = rf"{_PPG_PREDICATE_PARAMETER}|{_PPG_PREDICATE_NUMBER.pattern}"
 _PPG_PREDICATE = re.compile(
-    rf"({_PPG_PREDICATE_PARAMETER})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_PARAMETER}|[-+]?{_PPG_NUMBER}))?"
+    rf"({_PPG_PREDICATE_OPERAND})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_OPERAND}))?"
 )
 _PPG_SWITCH_VALUES = {"off": 0, "no": 0, "false": 0, "on": 1, "yes": 1, "true": 1}
 _PPG_TIME = re.compile(rf"{_PPG_NUMBER}[nums]?", re.IGNORECASE)
@@ -1162,6 +1164,8 @@ class InteractionMixin:
         left_name, operator, right_token = match.groups()
 
         def operand(token, *, literal=False):
+            if _PPG_PREDICATE_NUMBER.fullmatch(token):
+                return float(token)
             if "[" not in token:
                 return parameters.get(token, token if literal else None)
             dimensions = getattr(self, "pulseProgramStructure", {}).get("parameter_dimensions", {})
@@ -1181,6 +1185,8 @@ class InteractionMixin:
         if operator is None:
             if left_enum is not None:
                 return left_enum != 0
+            if isinstance(left, (int, float)):
+                return left != 0
             return str(left).strip("<> ").lower() not in {
                 "", "0", "0.0", "off", "no", "false", "none",
             }
@@ -1192,7 +1198,7 @@ class InteractionMixin:
         if left_enum is not None:
             if right_enum is not None:
                 left, right = left_enum, right_enum
-            elif isinstance(right, (int, float)) or re.fullmatch(rf"[-+]?{_PPG_NUMBER}", right_token):
+            elif isinstance(right, (int, float)):
                 left = left_enum
         elif right_enum is not None and isinstance(left, (int, float)):
             right = right_enum
@@ -1213,6 +1219,8 @@ class InteractionMixin:
                 float(_PPG_SWITCH_VALUES.get(str(value).strip("<> ").casefold(), value)) for value in (left, right)
             )
         except (TypeError, ValueError):
+            if operator not in ("==", "!="):
+                return None
             left, right = str(left).strip("<>"), str(right).strip("<>")
         return {
             "==": left == right, "!=": left != right, ">": left > right,
@@ -1324,7 +1332,10 @@ class InteractionMixin:
                 continue
             quoted = re.fullmatch(r'if\s+"([^"]+)"', text, re.IGNORECASE)
             if quoted:
-                evaluated = self.evaluate_ppg_condition(quoted[1], runtime_parameters)
+                expression = quoted[1]
+                evaluated = self.evaluate_ppg_condition(expression, runtime_parameters)
+                if evaluated is None and active_stack[-1]["active"] and branch_has_instructions(index):
+                    self.note_unresolved_ppg_condition(expression)
                 pending_condition = True if evaluated is None else evaluated
             if re.match(r"else\b", text, re.IGNORECASE):
                 pending_condition = not bool(last_closed and last_closed["condition"])
