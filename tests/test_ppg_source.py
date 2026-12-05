@@ -878,6 +878,50 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
     assert gradient["compiled_gradient_samples"][2, 1] == -40
 
 
+@pytest.mark.parametrize("topspin, expected", [
+    (False, [2 ** -.5, 1, 2 ** -.5, 0]), (True, [0, 3 ** .5 / 2, 3 ** .5 / 2, 0]),
+])
+def test_ppg_named_gradient_functions_and_tables(tmp_path, topspin, expected):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    (tmp_path / "tiny").write_text("##NPOINTS=4\n##XYDATA= (X++(Y..Y))\n1\n1\n1\n1\n##END=\n")
+    text = ("define list<grad_scalar, 2> step\n"
+            "define list<grad_shape, 4> sinp\n"
+            "define list<grad_shape> gsh1 = <tiny>\n"
+            "1, 100u grad_shape{gsh1()*step*30, sinp()*20, 0}\nstep.inc\nlo to 1 times 2\nexit\n")
+    records = program_records(text, tmp_path / "program")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "program", gradient_directories=(tmp_path,), topspin=topspin)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    gradients = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    assert [event["compiled_gradient_samples"][0].tolist() for event in gradients] == [[0] * 4, [30] * 4]
+    for event in gradients:
+        assert event["compiled_gradient_samples"][1] == pytest.approx([20 * sample for sample in expected], abs=1e-12)
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    gradient, = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    assert gradient["compiled_gradient_samples"][0].tolist() == [30] * 4
+
+
+def test_ppg_multiline_inline_gradient_vectors(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("define list<grad_vector> fovSat = { 10, 20, 30,\n0, 0, 50,\n50, 20, 0.32 }\n"
+            "1, 100u grad_ramp{fovSat[]}\nfovSat.inc\nlo to 1 times 3\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), {}, "program")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    gradients = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    actual = [[viewer.resolve_ppg_gradient_component("fovSat[]", axis, list_indices=event["gradient_list_indices"])
+               for axis in range(3)] for event in gradients]
+    assert actual == [[10, 20, 30], [0, 0, 50], [50, 20, .32]]
+
+
 def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

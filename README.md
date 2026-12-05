@@ -132,6 +132,11 @@ Pulse-program relations can read and overwrite the current phase-table entry.
 `nsdone` follows the active acquisition buffer and starts at `-DS` for dummy scans.
 Phase lists can be inline or read from saved `phase` files. A channel can
 receive a phase during a delay, which a later pulse can inherit.
+Gradient lists can contain inline scalars or vectors, and named gradient
+tables can load from local JCAMP files. Built-in `step`, `sin`, `cos`,
+`sinp`, `sin90`, `cos90`, and alternating polarity declarations generate
+the requested sample count. TopSpin also supports `r1d`–`r3d` ramps.
+The preview uses the ParaVision and TopSpin sample grids for `sinp`.
 Parenthesized RF trains preserve serial pulses and delays on each channel.
 Parallel trains use their global or reference-track alignment and advance
 the diagram by the full duration of the group.

@@ -12,7 +12,7 @@ from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
 from .ppg_rf import combine_rf_groups
 from .ppg_timed_lists import (
-    TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_timed_list_initializers, delay_values,
+    TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_list_initializers, delay_values,
     frequency_values, list_tokens, power_values, relation_frequency_lists, timed_list_tokens,
 )
 from .ppg_topspin_mc import expand_topspin_mc
@@ -30,7 +30,7 @@ SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
 SAVED_PARALLEL_WEIGHTS = re.compile(r"\s*[^,()]+,\s*1\s*,([^,]+),([^,]+)\)\s*")
 NUMERIC_LIST_CONSTANTS = re.compile(
-    r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape|loopcounter)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
+    r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape|grad_vector|loopcounter)\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I,
 )
 COUNTER_LIST_FILE = re.compile(r"define\s+list\s*<\s*loopcounter\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
@@ -220,7 +220,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
     normalized_records = []
-    for index, record in enumerate(combine_rf_groups(combine_timed_list_initializers(records))):
+    for index, record in enumerate(combine_rf_groups(combine_list_initializers(records))):
         for statement in relation_records(record, index):
             code, separator, comment = statement["text"].partition(";")
             joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
@@ -315,13 +315,18 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                     delay_updates.add(location)
             if constants := NUMERIC_LIST_CONSTANTS.fullmatch(code):
                 kind, name, values = constants.groups()
+                kind = kind.casefold()
                 try:
                     entries = numeric_values(values.replace(",", " "), float, 1_000_000)
-                    if kind.casefold() == "loopcounter":
+                    if kind == "loopcounter":
                         bind_counter_list(name, entries)
+                    elif kind == "grad_vector":
+                        if entries and len(entries) % 3 == 0:
+                            parameters[name] = entries
+                            gradient_vectors.add(name)
                     else:
                         parameters[name] = entries
-                        if kind.casefold() != "grad_shape":
+                        if kind != "grad_shape":
                             gradient_scalars.add(name)
                 except ValueError:
                     pass

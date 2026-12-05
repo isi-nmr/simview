@@ -17,7 +17,8 @@ SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
-TOPSPIN_GRADIENT_LIST = re.compile(r"define\s+list\s*<\s*gradient\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
+GRADIENT_LIST_FILE = re.compile(r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
+GRADIENT_FUNCTION_LIST = re.compile(r"define\s+list\s*<\s*grad_(scalar|shape)\s*,\s*(\d{1,7})\s*>\s+(\w+)", re.I)
 TOPSPIN_GRADIENT = re.compile(
     rf"(?:(\w+)\s*,\s*)?(?:({NUMBER}[nums])p|({CARRIER_DURATION}))\s*:\s*gp(\d+)\s*(\*.*)?", re.I,
 )
@@ -31,6 +32,28 @@ GRADIENT_VALUE_REGISTER = re.compile(r"gp[xyz](?:[0-9]|[12][0-9]|3[01])")
 def has_gradient_register_assignments(codes):
     return any((assignment := ASSIGNMENT.fullmatch(code.strip())) and GRADIENT_VALUE_REGISTER.fullmatch(assignment[1])
                for code in codes)
+
+
+def gradient_function_samples(name, count, *, topspin):
+    """Evaluate the documented built-in gradient functions on their native grids."""
+    if not 0 < count <= 1_000_000:
+        return []
+    name = name.casefold()
+    if name == "step":
+        return np.linspace(0.0, 1.0, count).tolist()
+    if name in {"plusm", "plusminus"}:
+        return np.resize([1.0, -1.0], count).tolist()
+    if topspin and name in {"r1d", "r2d", "r3d"}:
+        return np.linspace(-1.0, 1.0, count, endpoint=False).tolist()
+    if name in {"sin", "cos"}:
+        angles = np.linspace(0.0, np.pi, count, endpoint=False)
+    elif name == "sinp":
+        angles = np.linspace(0.0 if topspin else np.pi / count, np.pi, count)
+    elif name in {"sin90", "cos90"}:
+        angles = np.linspace(np.pi / (2 * count), np.pi / 2, count)
+    else:
+        return []
+    return (np.cos(angles) if name.startswith("cos") else np.sin(angles)).tolist()
 
 
 def read_gradient_table(filename, directories):
@@ -85,10 +108,18 @@ def prepare_topspin_gradients(records, raw, parameters, directories, *, topspin=
                 instruction = f"grad_ramp<magnet_coord,0u>{{{components}}}"
             record = {**record, "text": f"{prefix}{duration or '0u'} {instruction}",
                       "topspin_rectangular_gradient": record["text"]}
-        elif table := TOPSPIN_GRADIENT_LIST.fullmatch(code):
-            if samples := read_gradient_table(table[2], directories):
-                parameters[table[1]] = samples
-                names.add(table[1])
+        elif table := GRADIENT_LIST_FILE.fullmatch(code):
+            kind, name, filename = table.groups()
+            if samples := read_gradient_table(filename, directories):
+                parameters[name] = samples
+                if kind.casefold() != "grad_shape":
+                    names.add(name)
+        elif function := GRADIENT_FUNCTION_LIST.fullmatch(code):
+            kind, count, name = function.groups()
+            if samples := gradient_function_samples(name, int(count), topspin=topspin):
+                parameters[name] = samples
+                if kind.casefold() == "scalar":
+                    names.add(name)
         elif gradient := TOPSPIN_GRADIENT.fullmatch(code):
             label = gradient[1]
             duration, instruction = shape_instruction(gradient)
