@@ -23,6 +23,7 @@ ADC_SWITCH = re.compile(r"\bswitch_(?!realtime_tables\b)(?:\s*\(\s*)?(\w+)\b", r
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gosc|goscnp)([1-8])?\b)(.*)", re.I)
 TOPSPIN_GO_PHASES = re.compile(r"\s*(ph\d+(?::r)?)(?:\s+(ph\d+:r))?(?=\s|$)", re.I)
+TOPSPIN_RECPH = re.compile(r"\brecph([1-8])?\s+(ph\d+)\b(?!\s*:)", re.I)
 TOPSPIN_ADC = re.compile(
     r"(?:(\w+)\s*,\s*)?(?:\(\s*)?(?:(?!(?:goto|lo|subr|define)\b)(\S+)\s+)?adc([1-8])?\b(.*)", re.I,
 )
@@ -52,6 +53,7 @@ TOPSPIN_PULSE = re.compile(
 )
 TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
+TOPSPIN_SCAN_END_DELAY = "1.4u"
 TOPSPIN_BUFFER_ACTION = re.compile(r"(?<!\S)st(0)?(?!\S)", re.I)
 TOPSPIN_FILE_ACTION = re.compile(
     r"(?<!\S)(?:(rf)\s+(#\d+|##)(?:\s+([+-]?\d+|l\d+)\b)?"
@@ -218,6 +220,9 @@ def expand_topspin_acquisition(records, parameters):
     for index, (record, code) in enumerate(zip(records, codes)):
         if actions := tuple((channel, action) for channel, action in dwell_controls[index] if channel in dwell_receivers):
             record = {**record, "topspin_dwell_actions": actions}
+        if '"' not in code and not code.startswith("#") and (commands := TOPSPIN_RECPH.findall(code)):
+            record = {**record, "topspin_receiver_phase_commands":
+                      tuple((int(channel or "1"), symbol.casefold()) for channel, symbol in commands)}
         if match := TOPSPIN_PREPARE.fullmatch(code):
             label, delay, command = match.groups()
             count = dummies if command.casefold() == "ze" else 0
@@ -246,7 +251,8 @@ def expand_topspin_acquisition(records, parameters):
                              "topspin_go_phases": phases,
                              "rf_scan_controls": scan_controls, "rf_scan_start": True})
             advance_phase = (looped or single).casefold() in {"go", "gosc"}
-            prepared.append({**record, "text": "3m ippall" if advance_phase else "3m", "topspin_scan_finish": True,
+            phase_step = " ippall" if advance_phase else ""
+            prepared.append({**record, "text": TOPSPIN_SCAN_END_DELAY + phase_step, "topspin_scan_finish": True,
                              "rf_scan_controls": tail_controls, "rf_final_controls": final_controls})
             if looped:
                 prepared.append(topspin_scan_closer(record, target, index))
@@ -274,7 +280,7 @@ def expand_topspin_acquisition(records, parameters):
             receiver = loop_receiver or single_receiver or "1"
             prefix = f"{label}, " if label else ""
             phase_step = " ippall" if (looped or single).casefold() in {"rcyc", "eosc"} else ""
-            prepared.append({**record, "text": f"{prefix}{delay or '1.4u'}{phase_step}",
+            prepared.append({**record, "text": f"{prefix}{delay or TOPSPIN_SCAN_END_DELAY}{phase_step}",
                              "topspin_scan_finish": receiver == "1",
                              "topspin_receiver_end": int(receiver),
                              "topspin_dwell_end": receiver if receiver in dwell_receivers else None})

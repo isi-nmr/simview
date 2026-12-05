@@ -285,7 +285,9 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
                     degrees, position, size = entry
                     correction = phase_correction(symbol, parameters)
                     pulse["programmed_phase_entry"] = ((degrees + correction) % 360, position, size)
-        if event:
+        if event and (latched_phase := record.get("runtime_receiver_cycle_phase")):
+            event["adc_cycle_phase"] = event["adc_setup_phase"] = latched_phase
+        elif event:
             go_phases = record.get("topspin_go_phases", ())
             receiver_phases = go_phases
             if not receiver_phases and (symbol := event.get("adc_phase_symbol")):

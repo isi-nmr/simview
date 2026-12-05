@@ -637,6 +637,49 @@ def test_ppg_topspin_single_scan_macros_obey_phase_advance(tmp_path):
     assert not any(event["kind"] == "loop" for event in events)
 
 
+@pytest.mark.parametrize("command", ["go=scan", "gonp=scan", "gosc", "goscnp"])
+def test_ppg_topspin_go_uses_the_documented_postscan_delay(tmp_path, command):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = f"zd\nscan, 10u\n{command} ph31\n20u\nexit\nph31=0\n"
+    raw = {"NS": "1", "DE": "4", "TD": "5", "DW": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "zg"), raw, "zg", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((3000 + 10 + 4 + 50 + 1.4 + 20) * 1e-6)
+
+
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_recph_latches_each_receiver_across_scans(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("outer, 1u\n2u recph ph31 recph2 ph30\nscan, 10u\n"
+            "(4u adc1 syrec1) (4u adc2 syrec2)\n(aq1) (aq2)\neoscnp2\nrcyc=scan\n"
+            "10u ip31\nlo to outer times 2\n4u adc2 ph29\n100u\neoscnp2\nexit\n"
+            "ph29=3\nph30=2 1 0\nph31=0 2 1\n")
+    raw = {"NS": "3", "TD": "4", "DW": "10", "aq2": "0.00006"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    if not expand:
+        loop = next(event for event in events if event["kind"] == "loop" and event["count"] == 3)
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+        events = viewer.build_full_ppg_schematic_events()
+    phases = [(event["adc_start"], *event.get("adc_phase", ())) for event in events if event.get("adc_gate")]
+    first = [("rx1", "ph31", 0), ("rx2", "ph30", 180)]
+    second = [("rx1", "ph31", 90), ("rx2", "ph30", 180)]
+    assert phases == (first * 3 + second * 3 if expand else first) + [("rx2", "ph29", 270)]
+    settings = [event["receiver_phase_setups"] for event in events if event.get("receiver_phase_setups")]
+    assert settings == [((1, "ph31", 0), (2, "ph30", 180))] + (
+        [((1, "ph31", 90), (2, "ph30", 180))] if expand else [])
+
+
 @pytest.mark.parametrize("adc", ["(de adc ph31 syrec) (1u 1u ph30:r):f1", "ACQ_START(ph30,ph31)"])
 def test_ppg_topspin_adc_and_rcyc_keep_the_acquisition_wait_single(tmp_path, adc):
     class Preview(ProgramExecutionView, InteractionMixin):
@@ -876,7 +919,8 @@ def test_ppg_topspin_mc_phase_sensitive_fids_follow_fnmode(tmp_path, mode, delay
     events = viewer.build_full_ppg_schematic_events()
     assert [round(event["duration"] * 1e6) for event in events if event["text"] == "d0"] == delays
     assert [event["programmed_phase_entry"][0] for event in events if event["kind"] == "rf"] == phases
-    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((36120 + sum(delays)) * 1e-6)
+    per_fid_us = 1000 + 20 + 10 + 4000 + 1.4 + 1000
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((4 * per_fid_us + sum(delays)) * 1e-6)
     viewer.expand_ppg_loops = False
     loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
     viewer.ppg_loop_iterations = {loop["selection_key"]: loop["count"] - 1 for loop in loops.values() if "selection_key" in loop}
@@ -1213,7 +1257,8 @@ def test_ppg_topspin_mc_nests_two_phase_sensitive_dimensions(tmp_path, order):
             point[axis] * 90 for point in points]
     delays = [round(event["duration"] * 1e6) for event in events if event["text"] in {"d0", "d1"}]
     assert delays == [value for first, second in points for value in (5 + 2 * (first // 2), 10 + 3 * (second // 2))]
-    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((3600 + 16 * 8050 + sum(delays)) * 1e-6)
+    per_fid_us = 1000 + 20 + 20 + 10 + 4000 + 1.4
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((3600 + 16 * per_fid_us + sum(delays)) * 1e-6)
     viewer.expand_ppg_loops = False
     loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
     selected = ("F1", "F1 quadrature", "F2", "F2 quadrature")

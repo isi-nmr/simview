@@ -523,11 +523,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     mc_phase_changes = {}
     phase_overrides = {}
     relation_phases = legacy_phase_tables.keys() & tracked
-    phase_tables = phase_tables_by_name(structure.get("rf_phase_lists", {})) if phase_groups else {}
+    has_recph = any(record.get("topspin_receiver_phase_commands") for record in records)
+    phase_tables = phase_tables_by_name(structure.get("rf_phase_lists", {})) if phase_groups or has_recph else {}
     phase_cursors = dict.fromkeys(relation_phases | phase_tables.keys(), 0)
     phase_registers = tuple(name for name in phase_cursors if re.fullmatch(r"ph\d+", name))
     saved_phase_cursors = phase_cursors.copy()
     channel_phases = {}
+    receiver_cycle_phases = {}
     explicit_receivers = set()
     mc_fid_positions = defaultdict(int)
     output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
@@ -906,6 +908,19 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                         for phase, offset in mc_phase_changes.items()}}
             if phase_overrides:
                 state["runtime_phase_overrides"] = phase_overrides.copy()
+            if commands := record.get("topspin_receiver_phase_commands"):
+                settings = []
+                for channel, symbol in commands:
+                    entry = current_phase_entry(symbol, channel, phase_tables, phase_cursors,
+                                                state.get("runtime_phase_offsets", {}), phase_overrides)
+                    phase = entry[0] if entry is not None else None
+                    receiver_cycle_phases[channel] = (symbol, phase)
+                    settings.append((channel, symbol, phase))
+                state["runtime_receiver_phase_setups"] = tuple(settings)
+            if receiver_cycle_phases and record.get("topspin_explicit_adc") and not record.get("topspin_receiver_phase"):
+                channel = topspin_receiver_channel(record["topspin_receiver"])
+                if (setting := receiver_cycle_phases.get(channel)) and setting[1] is not None:
+                    state["runtime_receiver_cycle_phase"] = setting
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
             if gradient_registers:

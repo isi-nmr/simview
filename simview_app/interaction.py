@@ -896,6 +896,7 @@ class InteractionMixin:
             label = label_match.group(1) if label_match else None
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
+            receiver_phase_setups = record.get("runtime_receiver_phase_setups", ())
             rf_commands = rf_control_actions(codes[record_index])
             trains = rf_trains(record.get("rf_track_code", codes[record_index]), pulse_names, is_delay, pulse_lists)
             if phase_setup := record.get("runtime_phase_setup"):
@@ -917,7 +918,7 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif receiver_switch or trigger_jump or trigger_wait or outputs or shim_ramp:
+            elif receiver_switch or receiver_phase_setups or trigger_jump or trigger_wait or outputs or shim_ramp:
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -970,6 +971,11 @@ class InteractionMixin:
             if controls := record.get("topspin_dwell_actions"):
                 event["topspin_dwell_actions"] = controls
                 if kind == "acquisition" and duration_token is None:
+                    event["duration"] = 0.0
+            if receiver_phase_setups:
+                event["receiver_phase_setups"] = receiver_phase_setups
+                if kind == "delay" and not is_delay(duration_token):
+                    duration_token = None
                     event["duration"] = 0.0
             if receiver := record.get("topspin_dwell_end"):
                 event["topspin_dwell_end"] = receiver
@@ -2127,6 +2133,11 @@ class InteractionMixin:
                 event_times.add(physical_start)
                 annotate_timing("Receiver job", job, "Load receiver settings for the next acquisition.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
+            for channel, symbol, degrees in event.get("receiver_phase_setups", ()):
+                event_times.add(physical_start)
+                value = f"{degrees:g}°" if degrees is not None else "Unresolved"
+                annotate_timing(f"Rx f{channel} phase setup", value, f"Programmed receiver phase · {symbol}",
+                                _RF_PHASE_COLOR, left, right, event)
             if trigger := event.get("trigger"):
                 event_times.add(physical_start)
                 annotate_timing(*trigger, _PPG_FREQUENCY_COLOR, left, right, event)
