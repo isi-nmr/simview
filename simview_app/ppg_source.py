@@ -19,6 +19,7 @@ from .ppg_topspin_mc import expand_topspin_mc
 
 LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
 NUMERIC_LABEL = re.compile(r"^(\d+)(?=\s|;|$)")
+MACRO_LINE_TOKEN = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|;.*|(\\n)(?!\w)''')
 SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
@@ -37,6 +38,17 @@ DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
 
 
+def macro_instructions(line):
+    """Split escaped instruction separators emitted literally by the C preprocessor."""
+    start = 0
+    if r"\n" in line:
+        for token in MACRO_LINE_TOKEN.finditer(line):
+            if token[1]:
+                yield line[start:token.start()]
+                start = token.end()
+    yield line[start:]
+
+
 def program_records(text, path, *, include_blank=False, initial_source=None):
     line = 1
     source = path.name if initial_source is None else initial_source
@@ -47,8 +59,11 @@ def program_records(text, path, *, include_blank=False, initial_source=None):
             line, path = int(marker[1]), Path(marker[2])
             source = path.name
             continue
-        if include_blank or raw.strip():
-            instruction = raw.strip()
+        # All instructions emitted by a macro call share its physical source line.
+        for instruction in macro_instructions(raw):
+            instruction = instruction.strip()
+            if not (include_blank or instruction):
+                continue
             code = instruction.partition(";")[0].strip()
             if code and not (phase_program and PHASE_CONTINUATION.fullmatch(code)):
                 phase_program = PHASE_PROGRAM.fullmatch(code) is not None

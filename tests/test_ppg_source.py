@@ -472,6 +472,36 @@ def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(t
     assert "not-saved.incl" in notes and "inactive.incl" not in notes
 
 
+@pytest.mark.parametrize("continuation", [" ", "\\\n    "])
+def test_ppg_saved_topspin_macro_newlines_schedule_sequential_events(tmp_path, continuation):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text("##$P= (1..2)\n20 40\n")
+    program = tmp_path / "pulseprogram"
+    source = (f"#define PREP(a,b) (a ph1):f1 \\n{continuation}10u \\n (b ph2):f2\n"
+              "PREP(p1,p2)\n50u\nexit\nph1= 0\nph2= 1\n")
+    program.write_text(source)
+    source_line = source.splitlines().index("PREP(p1,p2)") + 1
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["kind"] for event in events] == ["rf", "delay", "rf", "delay"]
+    assert [event["duration"] for event in events] == pytest.approx([20e-6, 10e-6, 40e-6, 50e-6])
+    assert [(event["source"], event["line"]) for event in events] == (
+        [(program.name, source_line)] * 3 + [(program.name, source_line + 1)]
+    )
+
+
+def test_ppg_macro_newlines_leave_quotes_and_comments_intact(tmp_path):
+    text = '"q = symbol\\n" ; literal\\n\n20u \\n 30u ; interleave\\n\n'
+    records = program_records(text, tmp_path / "demo.ppg")
+    assert [(record["text"], record["line"]) for record in records] == [
+        ('"q = symbol\\n" ; literal\\n', 1), ('20u', 2), ('30u ; interleave\\n', 2),
+    ]
+
+
 @pytest.mark.parametrize("origin", ["source", "header", "recorded"])
 @pytest.mark.parametrize("continuation", ["", "\\"])
 def test_ppg_topspin_joins_wrapped_relations_and_retains_source_lines(tmp_path, origin, continuation):

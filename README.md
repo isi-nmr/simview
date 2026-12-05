@@ -95,6 +95,8 @@ statements at their source line.
 Saved TopSpin source and recorded precompiled programs can contain relations
 continued with `\`. The reader also joins unescaped wraps found in older stock
 programs. A joined relation keeps its original opening line for navigation.
+The `\n` separator in ParaVision and TopSpin macros emits sequential
+instructions. Each instruction retains the macro call's source line.
 Saved TopSpin `acqus` and `acqu2s`–`acqu9s` parameters can drive relations in
 a local `pulseprogram` or `pulseprogram.precomp`. The reader converts pulse
 durations and increment registers to seconds for timing calculations.
