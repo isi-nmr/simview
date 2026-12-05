@@ -25,7 +25,9 @@ TOPSPIN_SCAN_CYCLE = re.compile(
     r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(?:(rcyc|rcycnp)[1-8]?\s*=\s*(\w+)|(eosc|eoscnp)([1-8])?\b)(?:\s+.*)?", re.I,
 )
 TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
-TOPSPIN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+(ph\d+))?(?:\s*:\s*f(\d+))?", re.I)
+TOPSPIN_PULSE = re.compile(
+    r"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+(ph\d+))?(?:\s*:\s*f(\d+)(?:\s+(ph\d+))?)?", re.I,
+)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
 
 
@@ -136,8 +138,9 @@ def expand_topspin_acquisition(records, parameters):
             prepared.append({**record, "text": prefix + token, "source_text": record["text"],
                              "topspin_wait_label": ", ".join(f"aq{receiver}" for receiver in receivers)})
         elif match := TOPSPIN_PULSE.fullmatch(code):
-            label, pulse, phase, channel = match.groups()
+            label, pulse, phase, channel, channel_phase = match.groups()
             prefix = f"{label}, " if label else ""
+            phase = phase or channel_phase
             pulse = f"{pulse} {phase}" if phase else pulse
             prepared.append({**record, "text": f"{prefix}({pulse}):f{channel or '1'}"})
         else:

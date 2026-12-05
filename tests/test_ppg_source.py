@@ -693,6 +693,57 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
     assert gradient["compiled_gradient_samples"][2, 1] == -40
 
 
+@pytest.mark.parametrize("order", ["312", "321"])
+def test_ppg_topspin_mc_nests_two_phase_sensitive_dimensions(tmp_path, order):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (f'aqseq {order}\nze\n2 1m\nd0\nd1\np1 ph1\np2:f2 ph2\ngo=2\n600u mc #0 to 2\n'
+            'F1PH(calph(ph1), caldel(d0))\nF2PH(rd0 & ip2, id1)\nexit\nph1=0\nph2=0\n')
+    raw = {"NS": "1", "TD1": "4", "TD2": "4", "FnMODE1": "5", "FnMODE2": "5",
+           "D": "(0..1)\n0.000005 0.000010", "IN": "(0..1)\n0.000002 0.000003",
+           "P": "(0..2)\n0 20 20", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    points = [(fast, slow) if order == "312" else (slow, fast) for slow in range(4) for fast in range(4)]
+    for axis, name in enumerate(("ph1", "ph2")):
+        assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase") == name] == [
+            point[axis] * 90 for point in points]
+    delays = [round(event["duration"] * 1e6) for event in events if event["text"] in {"d0", "d1"}]
+    assert delays == [value for first, second in points for value in (5 + 2 * (first // 2), 10 + 3 * (second // 2))]
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((3600 + 16 * 8050 + sum(delays)) * 1e-6)
+    viewer.expand_ppg_loops = False
+    loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+    selected = ("F1", "F1 quadrature", "F2", "F2 quadrature")
+    assert set(selected).issubset(loops)
+    viewer.ppg_loop_iterations = {loops[name]["selection_key"]: 1 for name in selected}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")] == [270, 270]
+
+
+def test_ppg_topspin_mc_combines_qf_and_echo_antiecho_points(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('"l0 = 0"\n"l11 = 2"\nze\n2 1m\nd0\n'
+            'if "l0 == 1" {\n111u\n}\necho, 1u\nlo to echo times l11\ngo=2\n'
+            '600u mc #0 to 2 F1QF(calclc(l11, 1)) F2EA(calclc(l0, 1), caldel(d0))\nexit\n')
+    raw = {"NS": "1", "TD1": "2", "TD2": "4", "FnMODE2": "6", "D": "(0..0)\n0.000005",
+           "IN": "(0..0)\n0.000002", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("adc_gate") is not None for event in events) == 8
+    assert sum(event["text"] == "111u" for event in events) == 4
+    assert sum(event["text"] == "echo, 1u" for event in events) == 20
+    assert [round(event["duration"] * 1e6) for event in events if event["text"] == "d0"] == [5] * 4 + [7] * 4
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

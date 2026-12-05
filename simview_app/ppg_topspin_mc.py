@@ -1,6 +1,7 @@
 """Expand TopSpin acquisition loops for the standalone schematic."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 import re
 
 
@@ -16,6 +17,15 @@ CALCULATED_GRADIENT = re.compile(r"calgrad\(\s*(\w+)\s*(?:,\s*([^()]+))?\)", re.
 GRADIENT_ACTION = re.compile(r"\b([id])grad\s+(\w+)\b", re.I)
 PHASE_BASE = re.compile(r"(ph\d+)\s*=\s*\(\s*(\d+)\s*\)", re.I)
 PHASE_MODES = {2: "qseq", 3: "tppi", 4: "states", 5: "states-tppi", 6: "echo-antiecho"}
+
+
+@dataclass(frozen=True)
+class McStage:
+    target: str
+    count: str
+    label: str
+    actions: list
+    weight: int = 1
 
 
 def mc_clauses(text):
@@ -67,6 +77,8 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
         raise ValueError("A phase-sensitive clause needs two arguments")
     ordinal = f"(2 * {outer} + {inner})" if inner else outer
     terms = defaultdict(list)
+    commands = [[], []]
+    weights = [max(1, part.count("&") + 1) for part in parts]
     for position, part in enumerate(parts):
         point = inner if position == 0 and inner else outer
         part = GRADIENT_ACTION.sub(lambda match: f"{match[1].casefold()}grad-{match[2]}", part)
@@ -89,6 +101,9 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
             elif delay := DELAY_ACTION.fullmatch(action):
                 target = f"d{delay[2]}"
                 step = f"{'-' if delay[1].casefold() == 'd' else ''}in{delay[2]}"
+            elif re.fullmatch(r"rd\d+", action, re.I):
+                commands[position if inner and mode != "qseq" else 0].append(action)
+                continue
             elif calculation := CALCULATION.fullmatch(action):
                 operation, target, step = calculation.groups()
                 target = target.casefold()
@@ -111,10 +126,12 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
             elif mode == "states-tppi" and position == 0 and target.startswith("ph"):
                 factor = ordinal
             terms[target].append(f"({step.strip()}) * {factor}")
-    return terms
+    if not inner or mode == "qseq":
+        weights = [max(weights), 1]
+    return terms, commands, weights
 
 
-def expand_phase_sensitive(source, start, carrier, group, dimension, clause, arguments, parameters, phase_bases):
+def phase_sensitive_stages(source, group, dimension, clause, arguments, parameters, phase_bases, multidimensional):
     raw_mode = parameters.get(f"FnMODE{dimension}")
     mode = (PHASE_MODES.get(raw_mode) if isinstance(raw_mode, (int, float))
             else str(raw_mode).casefold().replace("_", "-"))
@@ -129,7 +146,7 @@ def expand_phase_sensitive(source, start, carrier, group, dimension, clause, arg
     inner = f"__simview_mc_{group}_pair" if pair else None
     points = tuple((name, name) for name in (outer, inner) if name)
     # TD=1 intentionally measures just the first phase of a pair.
-    terms = phase_sensitive_terms(arguments, mode, outer, inner, phase_bases)
+    terms, commands, weights = phase_sensitive_terms(arguments, mode, outer, inner, phase_bases)
     calculations = []
     for target, expression in terms.items():
         phase = target.startswith("ph")
@@ -141,27 +158,61 @@ def expand_phase_sensitive(source, start, carrier, group, dimension, clause, arg
                              "topspin_mc_point": (target, base, points),
                              "topspin_mc_phase": target if phase else None, "topspin_mc_gradient": gradient})
 
+    stages = []
+    point_stage = 0
+    if pair:
+        label = "Echo / antiecho" if clause == "EA" else "Quadrature"
+        if multidimensional:
+            label = f"F{dimension} {label.lower()}"
+        stages.append(McStage(inner, "2", label, commands[0], weights[0]))
+        point_stage = 1
+    stages.append(McStage(outer, f"{td} / 2" if pair else td, f"F{dimension}",
+                          commands[point_stage], weights[point_stage]))
+    return stages, calculations
+
+
+def expand_indirect_dimensions(source, start, carrier, group, clauses, parameters, phase_bases):
+    stages, calculations = [], []
+    for dimension, clause, arguments in clauses:
+        name = f"{group}_{dimension}"
+        if clause in {"PH", "EA"}:
+            loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, parameters,
+                                                    phase_bases, multidimensional=len(clauses) > 1)
+            stages.extend(loops)
+        elif clause == "QF":
+            commands, initial = mc_actions(arguments, source, name)
+            actions = [record["text"].removeprefix("0u ") for record in commands if record["text"].casefold() != "0u zd"]
+            stages.append(McStage(name, f"td{dimension}", f"F{dimension}", actions))
+        else:
+            raise ValueError("Unsupported mc mode")
+        calculations.extend(initial)
+
     label = LABEL.match(start["text"])
     rest = start["text"][label.end():].partition(";")[0].split(maxsplit=1)
     if not rest:
         raise ValueError("Missing delay at mc target")
     first_delay, *options = rest
     carrier_delay, *tail_options = carrier.split(maxsplit=1)
-    work = f"__simview_mc_work_{group}"
     remainder = f"__simview_mc_rest_{group}"
-    before = [f"{label[1]},", f"define delay {work}", f"define delay {remainder}",
-              f'"{work} = {carrier_delay} / {2 if pair else 1}"',
-              f'"{remainder} = {first_delay} - {carrier_delay}"', " ".join([work, *options])]
-    if pair:
-        before.append(f"{inner}, {work}")
-    before.append(f"{outer}, {remainder}")
-    tail = [{**source, "text": " ".join([work, *tail_options])}, {**source, "text": "0u zd"}]
-    if pair:
-        label = "Echo / antiecho" if clause == "EA" else "Quadrature"
-        tail.extend(({**source, "text": f"lo to {inner} times 2", "loop_label": label,
-                      "topspin_mc_end": inner}, {**source, "text": work}))
-    tail.append({**source, "text": f"lo to {outer} times {td}" + (" / 2" if pair else ""),
-                 "loop_label": f"F{dimension}", "topspin_mc_end": outer, "source_text": source["text"]})
+    total_weight = sum(stage.weight for stage in stages)
+    delays = {stage.weight: f"__simview_mc_work_{group}_{stage.weight}" for stage in stages}
+    before = [f"{label[1]},", f"define delay {remainder}", f'"{remainder} = {first_delay} - {carrier_delay}"']
+    for weight, token in delays.items():
+        before.extend((f"define delay {token}", f'"{token} = {carrier_delay} * {weight} / {total_weight}"'))
+    before.append(" ".join([delays[stages[0].weight], *options]))
+    tail = []
+    # Each return path consumes the remaining fractions at entry so the
+    # delay is the same regardless of which indirect dimension advances.
+    for index, stage in enumerate(stages):
+        following = delays[stages[index + 1].weight] if index + 1 < len(stages) else remainder
+        before.append(f"{stage.target}, {following}")
+        carrier_text = " ".join([delays[stage.weight], *(tail_options if index == 0 else [])])
+        tail.append({**source, "text": carrier_text})
+        if index == 0:
+            tail.append({**source, "text": "0u zd"})
+        tail.extend({**source, "text": f"0u {action}"} for action in stage.actions)
+        tail.append({**source, "text": f"lo to {stage.target} times {stage.count}", "loop_label": stage.label,
+                     "topspin_mc_end": stage.target, "source_text": source["text"]})
     return [{**start, "text": text} for text in before] + calculations, tail
 
 
@@ -171,7 +222,7 @@ def expand_topspin_mc(records, parameters):
         return records
     labels = {}
     entries = defaultdict(list)
-    phase_entries = {}
+    indirect_entries = {}
     replacements = {}
     phase_bases = {match[1].casefold(): int(match[2]) for code in codes if (match := PHASE_BASE.match(code))}
     aqseq = next((match[1] for code in codes if (match := re.fullmatch(r"aqseq\s+(\d+)", code, re.I))), "")
@@ -194,8 +245,6 @@ def expand_topspin_mc(records, parameters):
             clauses.append(line)
             depth += line.count("(") - line.count(")")
             end += 1
-        actions, initial = [], []
-        has_f0 = False
         try:
             if target not in labels:
                 raise ValueError("Unresolved mc target")
@@ -204,29 +253,27 @@ def expand_topspin_mc(records, parameters):
             has_f0 = 0 in dimensions
             if len(dimensions) != len(parsed) or (has_f0 and len(parsed) > 1):
                 raise ValueError("Unsupported combination of mc clauses")
-            if len(parsed) == 1 and parsed[0][1] in {"PH", "EA"}:
-                dimension, clause, arguments = parsed[0]
+            ordered = sorted(parsed, reverse=aqseq == "321")
+            if not has_f0:
                 start = labels[target]
-                head, tail = expand_phase_sensitive(source, records[start], carrier, index, dimension, clause,
-                                                    arguments, parameters, phase_bases)
-                phase_entries[start] = head
+                head, tail = expand_indirect_dimensions(source, records[start], carrier, index, ordered,
+                                                        parameters, phase_bases)
+                indirect_entries[start] = head
                 replacements[index] = end, tail
                 index = end
                 continue
-            for dimension, mode, arguments in sorted(parsed, reverse=aqseq == "321"):
-                if (dimension == 0 and mode) or (dimension and mode != "QF"):
-                    raise ValueError("Unsupported mc mode")
-                group = f"{index}_{dimension}"
-                commands, calculations = mc_actions(arguments, source, group)
-                initial.extend(calculations)
-                actions.extend(command for command in commands if command["text"].casefold() != "0u zd")
-                actions.append({**source, "text": f"lo to {target} times td{dimension}",
-                                "source_text": source["text"], "loop_label": f"F{dimension}", "topspin_mc_end": group})
+            (_, mode, arguments), = ordered
+            if mode:
+                raise ValueError("Unsupported F0 mode")
+            group = f"{index}_0"
+            commands, initial = mc_actions(arguments, source, group)
+            actions = [command for command in commands if command["text"].casefold() != "0u zd"]
+            actions.append({**source, "text": f"lo to {target} times td0",
+                            "source_text": source["text"], "loop_label": "F0", "topspin_mc_end": group})
         except ValueError:
             replacements[index] = end, [{**source, "unsupported_topspin_mc": True}]
         else:
-            if has_f0:
-                parameters.setdefault("td0", 1)
+            parameters.setdefault("td0", 1)
             entries[labels[target]].extend(initial)
             replacements[index] = end, [{**source, "text": carrier}, {**source, "text": "0u zd"}, *actions]
         index = end
@@ -239,8 +286,8 @@ def expand_topspin_mc(records, parameters):
             expanded.extend(steps)
             continue
         record = records[index]
-        if index in phase_entries:
-            expanded.extend(phase_entries[index])
+        if index in indirect_entries:
+            expanded.extend(indirect_entries[index])
         elif index in entries and (label := LABEL.match(codes[index])):
             expanded.append({**record, "text": f"{label[1]},"})
             expanded.extend(entries[index])
