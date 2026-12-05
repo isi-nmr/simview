@@ -6,7 +6,7 @@ import re
 
 from .ppg_jcamp import ARRAY_HEADER
 from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
-from .ppg_loops import scheduled_loop_cuts
+from .ppg_loops import DURATION_MULTIPLIER, TIMING_DECLARATION, duration_base, scheduled_loop_cuts
 from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
@@ -41,7 +41,7 @@ TOPSPIN_PHASE_EXPRESSION = rf"ph\d+(?:\s*[+-]\s*(?:{TOPSPIN_PHASE_TERM}))*"
 TOPSPIN_DIRECT_PHASE = rf"ph\s*=\s*({SCALAR_EXPRESSION})"
 TOPSPIN_PULSE_PHASE = rf"(?:ph\s*=\s*(?:{SCALAR_EXPRESSION})|(?:{TOPSPIN_PHASE_EXPRESSION}|[A-Za-z_]\w*)\s*\^?)"
 TOPSPIN_PULSE = re.compile(
-    rf"(?:(\w+)\s*,\s*)?(p\d+(?::sp\d+)?)(?:\s+({TOPSPIN_PULSE_PHASE}))?"
+    rf"(?:(\w+)\s*,\s*)?([A-Za-z_]\w*{DURATION_MULTIPLIER}(?::sp\d+)?)(?:\s+({TOPSPIN_PULSE_PHASE}))?"
     rf"(?:\s*:\s*f(\d+)(?:\s+({TOPSPIN_PULSE_PHASE}))?)?", re.I,
 )
 TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
@@ -176,12 +176,16 @@ def topspin_scan_closer(record, target, group):
             "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": group}
 
 
-def topspin_pulse(code):
+def topspin_pulse(code, declared_pulses):
     if parenthesized := TOPSPIN_PAREN_PULSE.fullmatch(code):
         label, pulse, channel = parenthesized.groups()
         prefix = f"{label}, " if label else ""
         code = f"{prefix}{pulse.strip()}:f{channel or '1'}"
-    return TOPSPIN_PULSE.fullmatch(code)
+    if match := TOPSPIN_PULSE.fullmatch(code):
+        name = duration_base(match[2].partition(":")[0]).casefold()
+        if name in declared_pulses or re.fullmatch(r"p\d+", name):
+            return match
+    return None
 
 
 def expand_topspin_acquisition(records, parameters):
@@ -192,6 +196,8 @@ def expand_topspin_acquisition(records, parameters):
     dwell_controls = [topspin_dwell_controls(code) for code in codes]
     dwell_setups = topspin_dwell_setups(codes, adc_actions, dwell_controls)
     dwell_receivers = set().union(*dwell_setups.values())
+    declared_pulses = {match[1].casefold() for code in codes
+                       if re.match(r"define\s+pulse\b", code, re.I) and (match := TIMING_DECLARATION.match(code))}
     labels = {}
     cycles = []
     for index, code in enumerate(codes):
@@ -280,7 +286,7 @@ def expand_topspin_acquisition(records, parameters):
                 count = dummies if prepare[1].casefold() == "ze" else 0
                 prepared.append({**record, "text": "0u rppall", "phase_reset_offset": -count})
                 prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"', "topspin_scan_prepare": count})
-        elif match := topspin_pulse(code):
+        elif match := topspin_pulse(code, declared_pulses):
             label, pulse, phase, channel, channel_phase = match.groups()
             prefix = f"{label}, " if label else ""
             phase = phase or channel_phase

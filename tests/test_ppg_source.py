@@ -409,6 +409,44 @@ def test_ppg_bounds_a_nonterminating_quoted_while(tmp_path, monkeypatch):
     assert "execution limit" in viewer.execution_status
 
 
+@pytest.mark.parametrize(("pre_scan_us", "named_delay"), [(10, 90), (30, 80)])
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_named_timing_uses_the_executed_relation_branch(tmp_path, pre_scan_us, named_delay, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('"if (de > 20u) { gap = 20u; } else { gap = de; }"\n'
+            '"DELTA1 = 100u - gap"\n'
+            'DELTA1\n"gap = gap + 3u"\n"DELTA1 = 100u - gap"\nDELTA1*2\nexit\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), {"DE": str(pre_scan_us)}, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration_token"] for event in events if event["kind"] == "delay"] == ["DELTA1", "DELTA1*2"]
+    assert [event["duration"] * 1e6 for event in events if event["kind"] == "delay"] == pytest.approx(
+        [named_delay, (named_delay - 3) * 2])
+
+
+def test_ppg_topspin_duration_multipliers_preserve_scan_timing_and_phase(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('define pulse halfPulse\n"halfPulse = p1/2"\nze\n0u\nrepeat, d1 * 2 id1\n'
+            'p1*.5 ph1\nhalfPulse*2 ph1\nd1*.5 lo to repeat times 2\ngosc ph31\nexit\nph1=1\nph31=0\n')
+    raw = {"D": "(1..1)\n0.000010", "IN": "(1..1)\n0.000003", "P": "(1..1)\n20",
+           "NS": "1", "TD": "4", "DW": "10", "DE": "0"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    tokens = {"d1 * 2", "p1*.5", "halfPulse*2", "d1*.5"}
+    multiplied = [event for event in events if event.get("duration_token") in tokens]
+    assert [event["duration"] * 1e6 for event in multiplied] == pytest.approx([20, 10, 20, 6.5, 26, 10, 20, 8])
+    assert [event["programmed_phase_entry"][0] for event in multiplied if event["kind"] == "rf"] == [90] * 4
+
+
 def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

@@ -31,7 +31,7 @@ from .ppg_decoupling import (
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
-from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
+from .ppg_loops import ALIAS, LEADING_DURATION, collect_ppg_loops, duration_base, ppg_frequency_offsets, resolve_loop_count
 from .ppg_phases import assign_rf_phases
 from .ppg_rf import rf_trains, schedule_rf_trains
 from .schematic_rf import (
@@ -50,7 +50,7 @@ _PPG_PREDICATE = re.compile(
     rf"({_PPG_PREDICATE_OPERAND})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_OPERAND}))?"
 )
 _PPG_SWITCH_VALUES = {"off": 0, "no": 0, "false": 0, "on": 1, "yes": 1, "true": 1}
-_PPG_TIME = re.compile(rf"{_PPG_NUMBER}[nums]?", re.IGNORECASE)
+_PPG_TIME = re.compile(rf"{_PPG_NUMBER}(?:ns?|us?|ms?|s)?", re.IGNORECASE)
 _PPG_GRADIENT_POINT = re.compile(r"\bgrad_(?:ramp|shape|off)\b", re.IGNORECASE)
 _PPG_POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)
 _PPG_TIME_FACTORS = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "s": 1.0}
@@ -756,7 +756,7 @@ class InteractionMixin:
         def is_delay(token: str | None) -> bool:
             if token is None:
                 return False
-            name = token.partition("[")[0].casefold()
+            name = duration_base(token).casefold()
             return bool(_PPG_TIME.fullmatch(name) or re.fullmatch(r"d\d+", name)
                         or name in delay_names or name in delay_aliases)
 
@@ -2820,8 +2820,7 @@ class InteractionMixin:
 
     def get_ppg_duration_token(self, text: str) -> str | None:
         """Return the duration field preceding a PPG action."""
-        body = re.sub(r"^\s*\w+\s*,\s*", "", text).strip()
-        match = re.match(rf"([A-Za-z_]\w*(?:\[\d+\])?|{_PPG_TIME.pattern})(?=\^|\s|;|$)", body, re.IGNORECASE)
+        match = LEADING_DURATION.match(text.partition(";")[0].strip())
         return match.group(1) if match else None
 
     def resolve_ppg_duration(
@@ -2842,8 +2841,8 @@ class InteractionMixin:
             if re.fullmatch(r"[A-Za-z_]\w*", expression):
                 return ast.Expression(ast.Name(id=expression))
             converted = re.sub(
-                rf"(?<![\w.])({_PPG_NUMBER})\s*([nums])\b",
-                lambda match: f"({match[1]}*{_PPG_TIME_FACTORS[match[2].casefold()]})",
+                rf"(?<![\w.])({_PPG_NUMBER})\s*(ns?|us?|ms?|s)\b",
+                lambda match: f"({match[1]}*{_PPG_TIME_FACTORS[match[2][0].casefold()]})",
                 expression.strip(), flags=re.IGNORECASE,
             )
             return ast.parse(converted, mode="eval")
