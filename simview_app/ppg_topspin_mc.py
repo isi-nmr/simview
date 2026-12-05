@@ -65,8 +65,8 @@ def mc_actions(arguments, record, group):
             point = f"__simview_mc_point_{group}"
             calculations.append({**record, "text": f'"{target} = {base} + {point} * ({step.strip()})"',
                                  "topspin_mc_point": (target, base, ((group, point),))})
-        elif COMMAND.fullmatch(action):
-            commands.append({**record, "text": f"0u {action}"})
+        elif COMMAND.fullmatch(action) or PHASE_ACTION.fullmatch(action) or PHASE_RESET.fullmatch(action):
+            commands.append(action)
         else:
             raise ValueError("Unsupported mc action")
     return commands, calculations
@@ -205,12 +205,17 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
     stages, calculations = [], []
     for dimension, clause, arguments in clauses:
         name = f"{group}_{dimension}"
-        if clause in {"PH", "EA"}:
+        if dimension == 0:
+            if clause:
+                raise ValueError("Unsupported F0 mode")
+            commands, initial = mc_actions(arguments, source, name)
+            loops = [McStage(name, "td0", "F0", commands, arguments.count("&") + 1)]
+        elif clause in {"PH", "EA"}:
             loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, parameters,
                                                     phase_bases, multidimensional=len(clauses) > 1)
         elif clause == "QF":
             commands, initial = mc_actions(arguments, source, name)
-            actions = [record["text"].removeprefix("0u ") for record in commands if record["text"].casefold() != "0u zd"]
+            actions = [command for command in commands if command.casefold() != "zd"]
             loops = [McStage(name, f"td{dimension}", f"F{dimension}", actions)]
         else:
             raise ValueError("Unsupported mc mode")
@@ -229,6 +234,8 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
     first_delay, *options = rest
     carrier_delay, *tail_options = carrier.split(maxsplit=1)
     remainder = f"__simview_mc_rest_{group}"
+    mixed_f0 = stages[0].label == "F0"
+    write_stage = 1 if mixed_f0 else 0
     total_weight = sum(stage.weight for stage in stages)
     delays = {stage.weight: f"__simview_mc_work_{group}_{stage.weight}" for stage in stages}
     before = [f"{label[1]},", f"define delay {remainder}", f'"{remainder} = {first_delay} - {carrier_delay}"']
@@ -242,8 +249,11 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
         following = delays[stages[index + 1].weight] if index + 1 < len(stages) else remainder
         before.append(f"{stage.target}, {following}")
         carrier_text = " ".join([delays[stage.weight], *(tail_options if index == 0 else [])])
-        tail.append({**source, "text": carrier_text})
-        if index == 0:
+        carrier_record = {**source, "text": carrier_text}
+        if mixed_f0 and index == write_stage:
+            carrier_record["topspin_mc_fid_write"] = group
+        tail.append(carrier_record)
+        if index == write_stage:
             tail.append({**source, "text": "0u zd"})
         tail.extend(mc_stage_action(source, action, phase_bases) for action in stage.actions)
         tail.append({**source, "text": f"lo to {stage.target} times {stage.count}", "loop_label": stage.label,
@@ -258,6 +268,7 @@ def expand_topspin_mc(records, parameters):
     labels = {}
     entries = defaultdict(list)
     indirect_entries = {}
+    fid_groups = {}
     replacements = {}
     phase_bases = {match[1].casefold(): int(match[2]) for code in codes if (match := PHASE_BASE.match(code))}
     aqseq = next((match[1] for code in codes if (match := re.fullmatch(r"aqseq\s+(\d+)", code, re.I))), "")
@@ -284,19 +295,23 @@ def expand_topspin_mc(records, parameters):
             if target not in labels:
                 raise ValueError("Unresolved mc target")
             parsed = list(mc_clauses(" ".join(clauses))) or [(0, "", "zd")]
-            ordered = sorted((item for item in parsed if item[1] != "I"), reverse=aqseq == "321")
+            ordered = sorted((item for item in parsed if item[1] != "I"),
+                             key=lambda item: (item[0] != 0, -item[0] if aqseq == "321" else item[0]))
             interleaves = {dimension: args for dimension, mode, args in parsed if mode == "I"}
             dimensions = {dimension for dimension, _, _ in ordered}
             has_f0 = 0 in dimensions
             if (len(dimensions) != len(ordered) or len(ordered) + len(interleaves) != len(parsed)
-                    or (has_f0 and len(parsed) > 1) or 0 in interleaves or not interleaves.keys() <= dimensions):
+                    or 0 in interleaves or not interleaves.keys() <= dimensions):
                 raise ValueError("Unsupported combination of mc clauses")
-            if not has_f0:
+            if dimensions - {0}:
                 start = labels[target]
                 head, tail = expand_indirect_dimensions(source, records[start], carrier, index, ordered, interleaves,
                                                         parameters, phase_bases)
                 indirect_entries[start] = head
                 replacements[index] = end, tail
+                if has_f0:
+                    parameters.setdefault("td0", 1)
+                    fid_groups.update(dict.fromkeys(range(start + 1, index), index))
                 index = end
                 continue
             (_, mode, arguments), = ordered
@@ -304,7 +319,7 @@ def expand_topspin_mc(records, parameters):
                 raise ValueError("Unsupported F0 mode")
             group = f"{index}_0"
             commands, initial = mc_actions(arguments, source, group)
-            actions = [command for command in commands if command["text"].casefold() != "0u zd"]
+            actions = [mc_stage_action(source, command, phase_bases) for command in commands if command.casefold() != "zd"]
             actions.append({**source, "text": f"lo to {target} times td0",
                             "source_text": source["text"], "loop_label": "F0", "topspin_mc_end": group})
         except ValueError:
@@ -331,6 +346,7 @@ def expand_topspin_mc(records, parameters):
             if body := codes[index][label.end():]:
                 expanded.append({**record, "text": body})
         else:
-            expanded.append(record)
+            group = fid_groups.get(index)
+            expanded.append({**record, "topspin_mc_fid_group": group} if group is not None else record)
         index += 1
     return expanded

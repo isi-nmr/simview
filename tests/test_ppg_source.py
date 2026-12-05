@@ -595,6 +595,33 @@ def test_ppg_topspin_mc_f0_keeps_dummy_scans_in_the_first_fid(tmp_path):
     assert [event["adc_phase"] for event in events if event.get("adc_gate")] == [("ph31", 0), ("ph31", 180)] * 3
 
 
+def test_ppg_topspin_mixed_f0_reuses_the_indirect_fid_position(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('define loopcounter parity\n"parity = 6 / 4"\n"l10 = 0"\nze\n2 1m\nd0\nd9\n'
+            'if "l10 % parity == 1" {\n111u\n}\np1 ph1\ngo=2\n'
+            '600u mc #0 to 2 F1QF(id0) F0(id9 & iu10 & ip1*2)\nexit\nph1=0\n')
+    raw = {"NS": "1", "DS": "1", "TD0": "2", "TD1": "3",
+           "D": "(0..9)\n5e-6 @8*(0) 10e-6", "IN": "(0..9)\n2e-6 @8*(0) 3e-6",
+           "P": "(1..1)\n20", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(event.get("topspin_dummy", False) for event in events) == 1
+    assert [event["adc_fid_index"] for event in events if event.get("adc_gate")] == [0, 0, 1, 1, 2, 2]
+    assert sum(event["text"] == "111u" for event in events) == 3
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")] == [0, 0, 180, 0, 180, 0, 180]
+    delays = [(event["text"], round(event["duration"] * 1e6)) for event in events if event["text"] in {"d0", "d9"}]
+    assert delays == list(zip(["d0", "d9"] * 7, [5, 10, 5, 10, 5, 13, 7, 16, 7, 19, 9, 22, 9, 25]))
+    viewer.expand_ppg_loops = False
+    loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+    viewer.ppg_loop_iterations = {loops["F0"]["selection_key"]: 1, loops["F1"]["selection_key"]: 2}
+    assert [event["adc_fid_index"] for event in viewer.build_full_ppg_schematic_events() if event.get("adc_gate")] == [2]
+
+
 def test_ppg_topspin_mc_qf_resets_inner_points_and_obeys_aqseq(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
@@ -821,6 +848,7 @@ def test_ppg_fast_forwards_duration_increments_in_a_collapsed_loop(tmp_path, mon
 @pytest.mark.parametrize(("expression", "expected"), [
     ("trunc(-114, 10)", -110), ("round(-1.3, 0.2)", -1.4),
     ("tdmax(2, 9, 3)", 2), ("kronecker_delta(2, 3)", 0),
+    ("larger(8u, 5u) / 1u", 8),
     ("cos(0) + acos(1) + asin(0) + atan(0) + tan(0)", 1),
     ("exp(log(E)) + log10(100) + pow(2, 3) + LN10", 15.020866921453091),
 ])

@@ -58,7 +58,7 @@ NUMERIC_CONSTANTS = {
 }
 NUMERIC_FUNCTIONS = {
     "abs": (abs, (1,)), "trunc": (relation_trunc, (1, 2)),
-    "max": (max, (2,)), "min": (min, (2,)), "round": (relation_round, (2,)),
+    "max": (max, (2,)), "larger": (max, (2,)), "min": (min, (2,)), "round": (relation_round, (2,)),
     "tdmax": (lambda base, budget, increment: min(base, budget / increment), (3,)),
     "kronecker_delta": (kronecker_delta, (2,)), "pow": (math.pow, (2,)),
     **{name: (getattr(math, name), (1,))

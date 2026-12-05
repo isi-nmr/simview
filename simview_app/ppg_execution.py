@@ -9,7 +9,7 @@ from .ppg_acquisition import TOPSPIN_DUMMY_COUNT
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
-    counter_references, integer_value, numeric_value, timing_instructions, timing_targets,
+    counter_references, integer_value, numeric_value, relation_round, timing_instructions, timing_targets,
 )
 from .ppg_phases import phase_pointer_changes
 
@@ -294,6 +294,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
     declared_counters = {match[1] for code in codes
                          if (match := re.match(r"define\s+loopcounter\s+(\w+)\b", code, re.I))}
+    topspin = any(record.get("topspin_acquisition") for record in records)
     parameters = {**structure["parameters"], **structure.get("loop_values", {})}
     loops = collect_ppg_loops(records, structure, aliases)
     topspin_loops = {record["topspin_scan_end"]: index for index, record in enumerate(records) if "topspin_scan_end" in record}
@@ -373,8 +374,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 zero_skip.add(end)
 
     timed = timing_targets(codes)
-    if not branches and not jumps and not timed and not any(
-            record.get("unsupported_relation") or record.get("topspin_acquisition")
+    if not branches and not jumps and not timed and not topspin and not any(
+            record.get("unsupported_relation")
             or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
@@ -432,7 +433,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     runtime = {}
     temporaries = {}
     phase_offsets = {}
-    interleave_phase_offsets = {}
+    mc_phase_changes = {}
+    mc_fid_positions = defaultdict(int)
     gradient_indices = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
@@ -575,7 +577,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 timing = {**timing, name.casefold(): runtime[name]}
                 iteration = None
             elif name in declared_counters or re.fullmatch(r"l\d+", name, re.I):
-                runtime[name] = value(expression, record, values)
+                if topspin and name in declared_counters:
+                    number = numeric_value(expression, parameters, aliases, values)
+                    if number is None:
+                        raise ValueError(f"Unresolved counter {expression} at {record['source']}:{record['line']}")
+                    runtime[name] = relation_round(number, 1)
+                else:
+                    runtime[name] = value(expression, record, values)
             else:
                 number = numeric_value(expression, parameters, aliases, values)
                 if number is None:
@@ -684,12 +692,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             state = {}
             if dummy_scan:
                 state["topspin_dummy"] = True
+            elif record.get("topspin_acquisition") and (group := record.get("topspin_mc_fid_group")) is not None:
+                state["adc_fid_index"] = mc_fid_positions[group]
             if phase_offsets:
                 state["runtime_phase_offsets"] = phase_offsets
-            if interleave_phase_offsets:
+            if mc_phase_changes:
                 state["runtime_phase_offsets"] = {
                     **phase_offsets, **{phase: (phase_offsets.get(phase, 0) + offset) % 360
-                                        for phase, offset in interleave_phase_offsets.items()}}
+                                        for phase, offset in mc_phase_changes.items()}}
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
             if observe:
@@ -704,9 +714,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):
             runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
             iteration = None
+        if (group := record.get("topspin_mc_fid_write")) is not None:
+            mc_fid_positions[group] += 1
+            iteration = None
         if phase_change := record.get("topspin_mc_phase_change"):
             phase, step = phase_change
-            interleave_phase_offsets[phase] = 0 if step is None else (interleave_phase_offsets.get(phase, 0) + step) % 360
+            mc_phase_changes[phase] = 0 if step is None else (mc_phase_changes.get(phase, 0) + step) % 360
             iteration = None
         for name, operation in register_updates.get(index, ()):
             if operation == "r":
