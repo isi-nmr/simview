@@ -349,7 +349,9 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     pointer_loops = set()
     block_starts = {}
     jumps = {}
-    timed = timing_targets(codes)
+    receiver_delays = [delay for record in records if (group := record.get("topspin_adc_delay_group"))
+                       for delay in group[1] if delay is not None]
+    timed = timing_targets([*codes, *receiver_delays])
     phase_groups = {}
     phase_setup_delays = defaultdict(list)
     delay_names = {"de", *structure.get("delay_names", ())} | {name.casefold() for name in timed}
@@ -434,8 +436,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands
             or power_commands or inline_power_commands or power_assignments
             or has_pulse_list_index_assignments(codes, structure) or has_gradient_register_assignments(codes)) and not any(
-            record.get("unsupported_relation")
-            or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc") for record in records):
+            record.get("unsupported_relation") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
     timing = {name.casefold(): parameters.get(name) for name in timed}
@@ -639,8 +640,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 phase, (table[cursor % len(table)] + phase_offsets.get(phase, 0) + mc_phase_changes.get(phase, 0)) % 360)
         if record.get("unsupported_relation"):
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
-        if record.get("unsupported_topspin_adc"):
-            raise ValueError(f"Parallel ADC gates need a shared delay at {record['source']}:{record['line']}")
         if reason := record.get("unsupported_topspin_mc"):
             raise ValueError(f"Unsupported mc clause at {record['source']}:{record['line']}. {reason}")
         if record.get("relation_start"):

@@ -1560,6 +1560,78 @@ def test_full_ppg_parallel_receivers_have_separate_cursor_lanes(qapp):
     plot.close()
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_parallel_adc_resolves_receiver_delays_per_iteration(qapp, expand):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    text = ('"late = 12u"\nrepeat, 5u\n(4u adc2 ph2 syrec2) (late adc1 ph1 syrec1)\n'
+            '50u\n"late = 20u"\nlo to repeat times 2\n30u\nexit\nph1=0\nph2=2\n')
+    raw = {"TD": "4", "DW": "10", "aq2": "0.000030"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("receiver")), raw, "receiver", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    if not expand:
+        loop, = [event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop"]
+        gui.ppg_loop_iterations[loop["selection_key"]] = 1
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        expected = {"ADC Rx1": [(17, 57), (92, 132)], "ADC Rx2": [(9, 39), (76, 106)]} if expand else {
+            "ADC Rx1": [(25, 65)], "ADC Rx2": [(9, 39)]}
+        for channel, times in expected.items():
+            windows = [curve for curve in plot.listDataItems() if curve.toolTip().startswith(channel)]
+            assert np.asarray([plot.cursor_time_from_x(curve.cursor_samples[1]) * 1e6 for curve in windows]) == pytest.approx(
+                np.asarray(times))
+        assert plot.cursor_time_from_x(1e6) == pytest.approx((172 if expand else 105) * 1e-6)
+        assert not plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
+def test_full_ppg_parallel_adc_keeps_known_gate_when_other_delay_is_unavailable(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = True
+    text = "7u\n(missing adc1 ph1 syrec1) (4u adc2 ph2 syrec2)\n50u\nexit\nph1=0\nph2=2\n"
+    raw = {"TD": "4", "DW": "10", "aq2": "0.000030"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("receiver")), raw, "receiver", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        receiver, = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC Rx2")]
+        assert plot.cursor_time_from_x(receiver.cursor_samples[1]) * 1e6 == pytest.approx((11, 41))
+        assert any(curve.toolTip().startswith("ADC placeholder: ADC Rx1 timing unavailable")
+                   for curve in plot.listDataItems())
+        assert plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
+def test_full_ppg_parallel_adc_preserves_the_delayed_receiver_dwell_quota(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = True
+    text = ("(adc1 ph1 syrec1) (d0 * 2 adc2 ph2 syrec2)\n"
+            "0u DWELL_HOLD_F2\n5u START_NEXT_SCAN_F2\n0u DWELL_RELEASE_F2\n10u\n"
+            "0u DWELL_HOLD_F2\n30u\n0u DWELL_RELEASE_F2\n100u\neoscnp2\nexit\nph1=0\nph2=2\n")
+    raw = {"TD": "4", "DW": "10", "aq2": "0.000030", "D": "(0..0)\n0.000003"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("receiver")), raw, "receiver", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        for channel, times in {"ADC Rx1": [(0, 40)], "ADC Rx2": [(11, 21), (51, 71)]}.items():
+            windows = [curve for curve in plot.listDataItems() if curve.toolTip().startswith(channel)]
+            assert np.asarray([plot.cursor_time_from_x(curve.cursor_samples[1]) * 1e6 for curve in windows]) == pytest.approx(
+                np.asarray(times))
+        assert not plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize(("start", "hold", "release"), [
     ("START_NEXT_SCAN", "DWELL_HOLD", "DWELL_RELEASE"),
     ("setrtp1|0", "setrtp1|1", "setrtp1^1"),

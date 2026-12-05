@@ -919,7 +919,8 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif receiver_switch or receiver_phase_setups or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp:
+            elif (receiver_switch or receiver_phase_setups or record.get("topspin_adc_delay_group")
+                  or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp):
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -997,6 +998,8 @@ class InteractionMixin:
                              topspin_dwell_setup=record.get("topspin_dwell_setup", False),
                              topspin_receiver=record.get("topspin_receiver", "job0"),
                              adc_phase_symbol=record.get("topspin_receiver_phase"))
+                if parallel_delay := record.get("topspin_adc_delay"):
+                    event["topspin_adc_delay"] = parallel_delay
                 if "adc_fid_index" in record:
                     event["adc_fid_index"] = record["adc_fid_index"]
                 if "adc_memory_buffer" in record:
@@ -1115,6 +1118,14 @@ class InteractionMixin:
                     event["adc_gate"] = structure.get("adc_gate_durations", {}).get(duration_token.casefold())
             if wait := record.get("topspin_wait_label"):
                 event.update(duration_token=wait, text=record["source_text"])
+            if adc_setup := record.get("topspin_adc_delay_group"):
+                group, delays = adc_setup
+                resolved = {delay: 0.0 if delay is None else self.resolve_ppg_duration(
+                    delay, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"))
+                    for delay in delays}
+                known = [duration for duration in resolved.values() if duration is not None]
+                event.update(duration=max(known, default=None), duration_token="ADC setup", text=record["source_text"],
+                             topspin_adc_setup=(group, resolved), adc_setup_time_unavailable=len(known) != len(resolved))
             if kind == "rf":
                 registers = record.get("runtime_power_registers", structure["parameters"])
                 channel_power = dict(record.get("runtime_rf_power", {}))
@@ -1871,6 +1882,7 @@ class InteractionMixin:
         scheduled: list[tuple[dict, float, float]] = []
         parallel_controls = {event["gcon_control"] for event in events if "gcon_control" in event}
         parallel_clock: dict[int, float] = {}
+        parallel_adc = {}
         for event in events:
             kind = event["kind"]
             token = event.get("duration_token")
@@ -1895,7 +1907,16 @@ class InteractionMixin:
                 event_width = 0.0
             elapsed = duration if duration and duration > 0 else event_width * _PPG_SECONDS_PER_UNIT
             control = event.get("gcon_control")
-            if control in parallel_clock:
+            if receiver_delay := event.get("topspin_adc_delay"):
+                group, token = receiver_delay
+                anchor, offsets = parallel_adc.get(group, (physical_edges[-1], {}))
+                offset = offsets.get(token)
+                start = end = anchor + (offset or 0.0)
+                if offset is None:
+                    event = {**event, "adc_gate": None, "adc_setup_time_unavailable": True, "topspin_dwell_setup": False}
+                    if not event.get("topspin_dummy"):
+                        event.setdefault("adc_start", event["topspin_receiver"])
+            elif control in parallel_clock:
                 start = parallel_clock[control]
                 parallel_clock[control] = end = start + elapsed
             else:
@@ -1905,6 +1926,9 @@ class InteractionMixin:
                 display_edges.append(display_edges[-1] + event_width)
                 if is_control:
                     parallel_clock[event["record_index"]] = start
+            if adc_setup := event.get("topspin_adc_setup"):
+                group, offsets = adc_setup
+                parallel_adc[group] = start, offsets
             scheduled.append((event, start, end))
         dwell_windows = topspin_dwell_windows(scheduled, structure.get("parameters", {}))
         reference_updates = any(event.get("adc_reference_updates") for event, _, _ in scheduled)
@@ -1912,7 +1936,7 @@ class InteractionMixin:
             scheduled = topspin_receiver_phase_segments(scheduled, dwell_windows)
         else:
             scheduled.extend(dwell_windows)
-        if parallel_clock or dwell_windows or reference_updates:
+        if parallel_clock or parallel_adc or dwell_windows or reference_updates:
             scheduled.sort(key=lambda row: row[1])
         # A nonblocking ADC gate can remain active after the final instruction.
         adc_end = max((start + gate for event, start, _ in scheduled

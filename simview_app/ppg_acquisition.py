@@ -25,7 +25,7 @@ TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gos
 TOPSPIN_GO_PHASES = re.compile(r"\s*(ph\d+(?::r)?)(?:\s+(ph\d+:r))?(?=\s|$)", re.I)
 TOPSPIN_RECPH = re.compile(r"\brecph([1-8])?\s+(ph\d+)\b(?!\s*:)", re.I)
 TOPSPIN_ADC = re.compile(
-    r"(?:(\w+)\s*,\s*)?(?:\(\s*)?(?:(?!(?:goto|lo|subr|define)\b)(\S+)\s+)?adc([1-8])?\b(.*)", re.I,
+    rf"(?:(\w+)\s*,\s*)?(?:\(\s*)?(?:(?!(?:goto|lo|subr|define)\b)({CARRIER_DURATION})\s+)?adc([1-8])?\b(.*)", re.I,
 )
 TOPSPIN_ACQ_START = re.compile(r"ACQ_START([1-8])?\s*\(\s*([A-Za-z_]\w*)\s*,\s*(ph\d+)\s*\)", re.I)
 TOPSPIN_ADC_REFERENCE = re.compile(
@@ -259,21 +259,24 @@ def expand_topspin_acquisition(records, parameters):
         elif actions := adc_actions[index]:
             label, receivers = actions
             prefix = f"{label}, " if label else ""
-            delays = {delay for delay, _, _, _ in receivers}
-            if len(delays) != 1:
-                prepared.append({**record, "unsupported_topspin_adc": True})
-                continue
-            delay, = delays
-            if delay:
-                prepared.append({**record, "text": f"{prefix}{delay}"})
+            delays = tuple(dict.fromkeys(delay for delay, _, _, _ in receivers))
+            parallel = len(delays) > 1
+            if carrier := next((delay for delay in delays if delay is not None), None):
+                setup = {**record, "text": f"{prefix}{carrier}"}
+                if parallel:
+                    setup.update(topspin_adc_delay_group=(index, delays), source_text=record["text"])
+                prepared.append(setup)
                 prefix = ""
             group = next((end for start, end in cycles if start <= index < end), None)
-            for _, receiver, phase, reference in receivers:
-                prepared.append({**record, "text": f"{prefix}aq_topspin", "topspin_acquisition": True,
-                                 "topspin_explicit_adc": True, "topspin_scan_group": group,
-                                 "topspin_dwell_setup": (receiver or "1") in dwell_setups.get(index, ()),
-                                 "topspin_receiver": f"rx{receiver}" if receiver else "job0",
-                                 "topspin_receiver_phase": phase, "topspin_adc_reference": reference})
+            for delay, receiver, phase, reference in receivers:
+                acquisition = {**record, "text": f"{prefix}aq_topspin", "topspin_acquisition": True,
+                               "topspin_explicit_adc": True, "topspin_scan_group": group,
+                               "topspin_dwell_setup": (receiver or "1") in dwell_setups.get(index, ()),
+                               "topspin_receiver": f"rx{receiver}" if receiver else "job0",
+                               "topspin_receiver_phase": phase, "topspin_adc_reference": reference}
+                if parallel:
+                    acquisition["topspin_adc_delay"] = (index, delay)
+                prepared.append(acquisition)
                 prefix = ""
         elif match := TOPSPIN_SCAN_CYCLE.fullmatch(code):
             label, delay, looped, loop_receiver, target, single, single_receiver = match.groups()

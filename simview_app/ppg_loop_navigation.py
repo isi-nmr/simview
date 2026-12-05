@@ -164,7 +164,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     dynamic_timing = follow_jumps and (bool(timing_targets(codes)) or has_pulse_list_index_assignments(codes, structure))
     unsupported_relation = follow_jumps and any(record.get("unsupported_relation") for record in records)
     topspin_acquisition = follow_jumps and any(
-        record.get("topspin_acquisition") or record.get("unsupported_topspin_adc") or record.get("unsupported_topspin_mc")
+        record.get("topspin_acquisition") or record.get("unsupported_topspin_mc")
         for record in records
     )
     rf_controls = (follow_jumps and bool(structure.get("cpd_program_sources"))
