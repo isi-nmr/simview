@@ -6,7 +6,7 @@ import math
 import operator
 import re
 
-from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_buffer_count, topspin_receiver_channel
+from .ppg_acquisition import TOPSPIN_DUMMY_COUNTS, TopSpinOutputFiles, topspin_buffer_count, topspin_receiver_channel
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
 from .ppg_gradients import GRADIENT_VALUE_REGISTER, has_gradient_register_assignments, with_gradient_list_indices
 from .ppg_loops import (
@@ -51,7 +51,7 @@ class LoopRepeat:
     end: int
     other_loops: dict
     pending: dict
-    memory_buffer: int
+    memory_buffers: tuple[int, ...]
     rf_controls: dict
     records: list = field(default_factory=list)
     counters: dict = field(default_factory=dict)
@@ -490,8 +490,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                if assignment[0].casefold() in list_names}
     expressions.extend(expression for _, expression in pointer_assignments.values())
     tracked = counter_references(expressions, aliases)
-    if TOPSPIN_DUMMY_COUNT in parameters:
-        tracked.add(TOPSPIN_DUMMY_COUNT)
     tracked.update(timed)
     tracked.update(counter_references((increment for updates in timing_updates.values()
                                        for _, increment, operation in updates if operation != "r"), aliases))
@@ -534,10 +532,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     explicit_receivers = set()
     mc_fid_positions = defaultdict(int)
     output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
-    buffer_count = topspin_buffer_count(parameters)
-    memory_buffer = 0
-    default_dummies = 0
-    buffer_dummies = {}
+    buffer_counts = {receiver: topspin_buffer_count(parameters, receiver) for receiver in TOPSPIN_DUMMY_COUNTS}
+    memory_buffers = dict.fromkeys(buffer_counts, 0)
+    default_dummies = dict.fromkeys(buffer_counts, 0)
+    buffer_dummies = {receiver: {} for receiver in buffer_counts}
     track_scans = topspin and ("nsdone" in tracked or bool(cpd_bilevel))
     buffer_scans = {}
     if track_scans:
@@ -631,8 +629,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 explicit_receivers.add(topspin_receiver_channel(record["topspin_receiver"]))
             if receiver := record.get("topspin_receiver_end"):
                 explicit_receivers.discard(receiver)
-            if "topspin_scan_prepare" in record:
-                explicit_receivers.clear()
+            if preparation := record.get("topspin_scan_prepare"):
+                explicit_receivers.discard(preparation[0])
         for phase in relation_phases:
             cursor = phase_cursors[phase]
             table = legacy_phase_tables[phase]
@@ -827,7 +825,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     # The repeated path must leave enclosing and nested loop
                     # state unchanged. Its own remaining count advances here.
                     if (limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals
-                            and iteration.memory_buffer == memory_buffer and iteration.rf_controls == rf_controls):
+                            and iteration.memory_buffers == tuple(memory_buffers.values())
+                            and iteration.rf_controls == rf_controls):
                         skipped = iteration.safe_repeats(limit)
                         if skipped:
                             repeat_pointers(iteration.records, skipped)
@@ -837,7 +836,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             remaining[index] -= skipped
                     iteration = None
                 if iteration is None and limit > 1 and remaining[index]:
-                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(), memory_buffer, rf_controls)
+                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(),
+                                           tuple(memory_buffers.values()), rf_controls)
             if remaining[index]:
                 remaining[index] -= 1
                 index = start
@@ -856,10 +856,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     expanded.append({**record, **state})
         else:
             dummy_scan = False
+            acquisition_receiver = None
             if record.get("topspin_acquisition"):
+                acquisition_receiver = topspin_receiver_channel(record["topspin_receiver"])
                 if (end := topspin_loops.get(record["topspin_scan_group"])) is not None:
                     counted_state(end)
-                dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
+                dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[acquisition_receiver], 0) > 0
             state = {}
             for selector, channel, position, unit in power_commands.get(index, ()):
                 if unit is not None:
@@ -893,8 +895,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 rf_controls = {channel: control for channel, control in rf_controls.items() if channel not in affected}
             active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation, bilevel_selection)
             state.update(rf_control_state(active, instruction_number))
-            if record.get("topspin_acquisition") and buffer_count > 1:
-                state["adc_memory_buffer"] = memory_buffer + 1
+            if acquisition_receiver and buffer_counts[acquisition_receiver] > 1:
+                state["adc_memory_buffer"] = memory_buffers[acquisition_receiver] + 1
             if dummy_scan:
                 state["topspin_dummy"] = True
             elif record.get("topspin_acquisition") and (group := record.get("topspin_mc_fid_group")) is not None:
@@ -983,28 +985,36 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 expanded.append(timed_record({**record, **state} if state else record))
             if codes[index].casefold() == "exit":
                 return expanded, False
-        if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):
-            runtime[TOPSPIN_DUMMY_COUNT] = buffer_dummies[memory_buffer] = dummies - 1
-            iteration = None
-        if track_scans and record.get("topspin_scan_finish"):
+        finished_receiver = record.get("topspin_scan_finish")
+        if finished_receiver:
+            register = TOPSPIN_DUMMY_COUNTS[finished_receiver]
+            if dummies := runtime.get(register, 0):
+                buffer = memory_buffers[finished_receiver]
+                runtime[register] = buffer_dummies[finished_receiver][buffer] = dummies - 1
+                iteration = None
+        if track_scans and finished_receiver == 1:
             runtime["nsdone"] += 1
-            if buffer_count > 1:
-                buffer_scans[memory_buffer] = runtime["nsdone"]
+            if buffer_counts[1] > 1:
+                buffer_scans[memory_buffers[1]] = runtime["nsdone"]
                 iteration = None
             elif iteration:
                 iteration.counters["nsdone"] = iteration.counters.get("nsdone", 0) + 1
-        if "topspin_scan_prepare" in record:
-            default_dummies = record["topspin_scan_prepare"]
-            buffer_dummies.clear()
-            if track_scans:
+        if preparation := record.get("topspin_scan_prepare"):
+            receiver, count = preparation
+            default_dummies[receiver] = runtime[TOPSPIN_DUMMY_COUNTS[receiver]] = count
+            buffer_dummies[receiver].clear()
+            if track_scans and receiver == 1:
                 buffer_scans.clear()
-                runtime["nsdone"] = -default_dummies
+                runtime["nsdone"] = -count
             iteration = None
-        if buffer_count > 1 and (step := record.get("topspin_buffer_step")) is not None:
-            memory_buffer = (memory_buffer + step) % buffer_count if step else 0
-            runtime[TOPSPIN_DUMMY_COUNT] = buffer_dummies.get(memory_buffer, default_dummies)
-            if track_scans:
-                runtime["nsdone"] = buffer_scans.get(memory_buffer, -default_dummies)
+        for receiver, advance in record.get("topspin_buffer_steps", ()):
+            size = buffer_counts[receiver]
+            if size > 1:
+                buffer = (memory_buffers[receiver] + 1) % size if advance else 0
+                memory_buffers[receiver] = buffer
+                runtime[TOPSPIN_DUMMY_COUNTS[receiver]] = buffer_dummies[receiver].get(buffer, default_dummies[receiver])
+                if track_scans and receiver == 1:
+                    runtime["nsdone"] = buffer_scans.get(buffer, -default_dummies[receiver])
         if (group := record.get("topspin_mc_fid_write")) is not None:
             mc_fid_positions[group] += 1
             iteration = None

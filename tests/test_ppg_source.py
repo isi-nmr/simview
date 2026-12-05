@@ -712,8 +712,8 @@ def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
 
-    text = ('ze\nrepeat, 1u\nadc1 ph1\naq DWELL_GEN\nadc2 ph1\naq DWELL_GEN\n'
-            '100u eoscnp\nlo to repeat times 2\nexit\nph1=0 1\n')
+    text = ('ze1\nze2\nrepeat, 1u\nadc1 ph1\naq DWELL_GEN\nadc2 ph1\naq DWELL_GEN\n'
+            '100u eoscnp2\n100u eoscnp1\nlo to repeat times 2\nexit\nph1=0 1\n')
     raw = {"TD": "8", "SW_h": "1000", "NS": "2", "DS": "1"}
     viewer = Preview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
@@ -722,6 +722,48 @@ def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path
     events = viewer.build_full_ppg_schematic_events()
     assert sum(event.get("topspin_dummy", False) for event in events) == 2
     assert [event["adc_start"] for event in events if event.get("adc_gate")] == ["rx1", "rx2"]
+
+
+def test_ppg_topspin_receiver_preparation_and_buffers_are_independent(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("10u zd1\nze2\n10u st2\nsecond, 2u\ngo2=second ph1\ngosc1 ph1\n"
+            "10u st02\n10u st\nthird, 2u\ngonp2=third ph1\ngoscnp1 ph1\nexit\nph1=0\n")
+    raw = {"NS": "1", "DS": "1", "NBL": "2", "NBL2": "2", "TD": "4", "DW": "10", "DE": "0"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    acquisitions = [(event["topspin_receiver"], event["adc_memory_buffer"], event["topspin_dummy"])
+                    for event in events if event.get("topspin_acquisition")]
+    assert acquisitions == [("rx2", 2, True), ("rx2", 2, False), ("rx1", 1, False),
+                            ("rx2", 1, True), ("rx2", 1, False), ("rx1", 2, False)]
+    assert sum(event.get("duration") or 0 for event in events) == pytest.approx((3048 + 6 * 41.4) * 1e-6)
+
+
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_numbered_scan_loop_uses_its_own_dummy_count(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("ze1\n4u zd2\nfirst, 1u\nadc1 ph1\n(4u adc2 ph1 syrec2)\n150u\neoscnp2\nrcyc1=first\n"
+            "exit\nph1=0\n")
+    raw = {"NS": "1", "DS": "1", "TD": "4", "DW": "10", "aq2": "0.000060"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    if not expand:
+        loop, = [event for event in events if event["kind"] == "loop"]
+        assert loop["count"] == 2
+        assert [event["adc_start"] for event in events if event.get("adc_gate")] == ["rx2"]
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+        events = viewer.build_full_ppg_schematic_events()
+    assert [event["adc_start"] for event in events if event.get("adc_gate")] == (
+        ["rx2", "rx1", "rx2"] if expand else ["rx1", "rx2"])
 
 
 @pytest.mark.parametrize("wait", ["(aq1) (aq2)", "aq2 DWELL_GEN2", "aq2 cpdngs18:f2",

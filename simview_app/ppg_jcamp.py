@@ -92,6 +92,8 @@ def read_topspin_acquisition(directory):
             receiver = {}
         for name, value in topspin_receiver_times(receiver).items():
             raw[f"{name}{channel}"] = str(value) if value is not None else "unavailable"
+        if "NBL" in receiver:
+            raw[f"NBL{channel}"] = receiver["NBL"]
     return raw
 
 
