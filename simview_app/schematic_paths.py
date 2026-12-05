@@ -6,7 +6,9 @@ from PyQt6 import QtGui, QtWidgets
 from PyQt6.QtCore import Qt
 
 
-MIN_BATCHED_EVENTS = 256
+# A single event can add multiple traces. Typical collapsed PPGs benefit
+# before they reach the event counts produced by unfolded loops.
+MIN_BATCHED_EVENTS = 32
 
 
 class SchematicTrace:

@@ -83,11 +83,12 @@ def test_schematic_timeline_slider_tracks_zoom_and_pan(qapp, isolated_settings):
         gui.close()
 
 
-def test_dense_schematic_batches_paths_and_keeps_individual_readings(qapp):
+@pytest.mark.parametrize("slices", [24, 160])
+def test_schematic_batches_paths_and_keeps_individual_readings(qapp, slices):
     gui = GUIapp.__new__(GUIapp)
     program = "start, 10u grad_ramp{0,0,20}\n100u\nlo to start times NSlices\n"
     gui.pulseProgramStructure = evaluate_program(program_records(program, Path("dense.ppg")),
-                                                {"NSlices": "160"}, "dense.ppg")
+                                                {"NSlices": str(slices)}, "dense.ppg")
     gui.pulseProgramStructure["execute_counted_loops"] = True
     gui.expand_ppg_loops = True
     plot = SchematicPlotWidget()
@@ -97,9 +98,9 @@ def test_dense_schematic_batches_paths_and_keeps_individual_readings(qapp):
         regions = [item for item in plot.getPlotItem().items if isinstance(item, QtWidgets.QGraphicsPathItem)]
         assert 0 < len(regions) < len(traces) / 10
         ramps = [trace for trace in traces if trace.toolTip().startswith("Gz PPG expression:")]
-        assert len(ramps) == 160
+        assert len(ramps) == slices
         assert waveform_values_at(plot, ramps[-1].getData()[0][-1], 1.)[:2] == ("Gz", {"Gz": "20%"})
-        assert plot.cursor_time_from_x(float("inf")) == pytest.approx(.0176)
+        assert plot.cursor_time_from_x(float("inf")) == pytest.approx(slices * .00011)
     finally:
         gui.clear_schematic(plot)
         plot.close()
