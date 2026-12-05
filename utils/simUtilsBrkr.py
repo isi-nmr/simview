@@ -81,6 +81,7 @@ def read_pulse_program_structure(
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
     from simview_app.ppg_acquisition import receiver_jobs
     from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
+    from simview_app.ppg_loops import SHIM_RAMP
     from simview_app.ppg_preprocess import join_topspin_relations, preprocess_saved_topspin
     from simview_app.ppg_source import (
         add_saved_program_waveforms, evaluate_program, expand_subroutines, program_records, read_counter_list,
@@ -291,9 +292,11 @@ def read_pulse_program_structure(
     gradient_factors = _gcon_gradient_function_factors(gcon_sections)
     ramped_targets, sampled_gradients, b0_points = _read_gcon_gradient_points(
         gradient_output, gcon_sections, gradient_factors)
-    b0_source = {}
-    if origin_path is not None and any(re.search(r"<[^>]*\bxyzb0\b", record["text"].partition(";")[0], re.I)
-                                       for record in records):
+    gradient_source = {}
+    if origin_path is not None and any(
+        re.search(r"<[^>]*\bxyzb0\b", code, re.I) or SHIM_RAMP.search(code)
+        for record in records if (code := record["text"].partition(";")[0].strip())
+    ):
         raw = {}
         for filename in ("method", "acqp"):
             try:
@@ -302,7 +305,9 @@ def read_pulse_program_structure(
                 continue
         if raw:
             source = evaluate_program(records, raw, main_source)
-            b0_source = {key: source[key] for key in ("parameters", "parameter_dimensions", "gradient_scalar_lists")}
+            gradient_source = {key: source[key] for key in (
+                "parameters", "parameter_dimensions", "gradient_scalar_lists", "shim_vector_widths", "compiled_delays",
+            )}
     ramp_matches = list(re.finditer(
         r"^ramp\s+(\d+):\s+(\d+)\s+items\s*\n-+\s*\n(.*?)(?=\n\s*(?:ramp\s+\d+:|pulse increments|\Z))",
         gradient_output, re.MULTILINE | re.DOTALL,
@@ -360,7 +365,7 @@ def read_pulse_program_structure(
         "ramped_gradient_targets": ramped_targets,
         "sampled_gradient_points": sampled_gradients,
         "compiled_b0_points": b0_points,
-        "saved_b0_source": b0_source,
+        "saved_gradient_source": gradient_source,
         "recorded_gradient_profiles": read_schematic_gradient_profiles(
             local_path / "_GCube.xml", gradient_commands,
             expected_samples=max((len(ramp) - 1 for ramp in gradient_ramps), default=0),

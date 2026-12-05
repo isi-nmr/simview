@@ -818,10 +818,12 @@ class InteractionMixin:
         # commands with one readout event. Hardware groff uses no table point.
         point_targets = structure.get("ramped_gradient_targets", ())
         codes = [record["text"].partition(";")[0].strip() for record in active_records]
+        shim_commands = [SHIM_RAMP.search(code) for code in codes]
         polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.IGNORECASE) for code in codes)
         point_records = [
             index for index, code in enumerate(codes) if index not in omitted_records
             and not re.match(r"define\b", code, re.IGNORECASE) and _PPG_GRADIENT_POINT.search(code)
+            and not (shim_commands[index] and shim_commands[index][1].casefold() == "grad_ramp")
         ]
         original_points = {index: active_records[index].get("original_record_index", index) for index in point_records}
         point_order = {index: point for point, index in enumerate(dict.fromkeys(original_points.values()))}
@@ -829,10 +831,13 @@ class InteractionMixin:
                          if len(point_order) == len(point_targets) else {})
         waveforms = structure.get("sampled_gradient_points", {})
         b0_points = structure.get("compiled_b0_points", {})
-        saved_b0 = structure.get("saved_b0_source", {})
-        b0_pointers = with_gradient_list_indices(
-            active_records, saved_b0["parameters"], saved_b0["gradient_scalar_lists"],
-        ) if saved_b0 else active_records
+        saved_gradients = structure.get("saved_gradient_source", {})
+        saved_pointers = with_gradient_list_indices(
+            active_records, saved_gradients["parameters"],
+            set(saved_gradients["gradient_scalar_lists"]) | saved_gradients["shim_vector_widths"].keys(),
+        ) if saved_gradients else active_records
+        shim_context = saved_gradients or structure
+        saved_delays = saved_gradients.get("compiled_delays", {})
         gcon_blocks = {}
         for control, code in enumerate(codes):
             if not re.search(r"\bgc_control$", code, re.IGNORECASE):
@@ -871,7 +876,7 @@ class InteractionMixin:
             lowered = text.lower()
             code = codes[record_index]
             receiver_switch = ADC_SWITCH.search(code)
-            shim_ramp = SHIM_RAMP.search(code)
+            shim_ramp = shim_commands[record_index]
             legacy_shim = shim_ramp and shim_ramp[1].casefold() == "grad_ramp"
             trigger_jump = TRIGGER_JUMP.fullmatch(code)
             if marker := MODULE_MARKER.match(text):
@@ -940,13 +945,16 @@ class InteractionMixin:
                 event["shim_ramp_duration"] = (
                     self.resolve_ppg_duration(ramp, delay_aliases, list_indices=list_indices,
                                               runtime_timing=record.get("runtime_timing")) if ramp else None)
+                if ramp and event["shim_ramp_duration"] is None:
+                    event["shim_ramp_duration"] = saved_delays.get(ramp.casefold())
                 expression = shim_ramp[3].strip()
                 event.update(shim_source=expression, shim_vector=None)
                 if reference := re.fullmatch(r"(\w+)\s*\[\s*\]", expression):
                     name = reference[1]
-                    if width := structure.get("shim_vector_widths", {}).get(name):
-                        values = structure["parameters"][name]
-                        pointers = list_indices if list_indices is not None else record.get("gradient_list_indices", {})
+                    if width := shim_context.get("shim_vector_widths", {}).get(name):
+                        values = shim_context["parameters"][name]
+                        pointers = (list_indices if list_indices is not None else
+                                    saved_pointers[record_index].get("gradient_list_indices", {}))
                         index = pointers.get(name.casefold(), pointers.get(name, 0))
                         row = index % (len(values) // width)
                         event.update(shim_source=f"{name}[{row}]", shim_vector=values[row * width:(row + 1) * width])
@@ -1079,6 +1087,8 @@ class InteractionMixin:
                 event["duration_token"] = duration_token
                 resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases, list_indices=list_indices,
                                                               runtime_timing=record.get("runtime_timing"))
+                if shim_ramp and resolved_duration is None:
+                    resolved_duration = saved_delays.get(duration_token.casefold())
                 if resolved_duration is not None:
                     event["duration"] = resolved_duration
                 if re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
@@ -1133,8 +1143,8 @@ class InteractionMixin:
                 event["gradient_order"] = gradient_order
                 gradient_order += 1
                 point = point_indices.get(record_index)
-                if saved_b0:
-                    event["saved_b0_indices"] = b0_pointers[record_index].get("gradient_list_indices")
+                if saved_gradients:
+                    event["saved_gradient_indices"] = saved_pointers[record_index].get("gradient_list_indices")
                 if point in b0_points and "xyzb0" in {option.casefold() for option in event["gradient_options"]}:
                     event["b0_samples"] = b0_points[point]
                 if point is not None:

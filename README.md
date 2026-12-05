@@ -164,6 +164,8 @@ preview follows their list positions in collapsed and expanded loops.
 Dynamic shimming commands show the selected coil vector and configured
 ramp time on the timing row. Both `shim_ramp` and the older
 `grad_ramp<shims,...>` leave the imaging-gradient traces unchanged.
+Saved simulations use the archived shim vectors and prefer the
+compiler's instruction and ramp durations when available.
 ParaVision's `grad_zero_for_gs` sets the named gradient lists to zero
 in 1D setup scans. `SETUP_GOTO` marks the end of one displayed setup cycle.
 An explicit `rps_coord` in an `xyzb0` command rotates its three gradient

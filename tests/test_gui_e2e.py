@@ -1778,6 +1778,47 @@ def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional,
         gui.close()
 
 
+@pytest.mark.parametrize("command", ["shim_ramp<dsramp>", "grad_ramp<shims,dsramp>"])
+@pytest.mark.parametrize("compiled_timings", [True, False])
+def test_full_ppg_saved_dynamic_shim_recovers_vectors_and_prefers_compiled_timings(tmp_path, command, compiled_timings):
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    simulation = tmp_path / "mrScanSim"
+    simulation.mkdir()
+    (tmp_path / "acqp").touch()
+    (tmp_path / "method").write_text(
+        "##$ShimRise=0.1\n##$ShimDelay=0.3\n##$PVM_DynamicShimEnable=Yes\n"
+        "##$DynamicShims=( 2, 4 )\n0 0.1 -0.5 0.6 1 -0.8 -0.2 0.3\n")
+    (simulation / "_FCube1.output").write_text(
+        "delays [sec]: 256 items\n====\n0.00021 0.00031\npulses [usec]: 256 items\n====\n"
+        "dsramp: 2 0\ndshimdur: 2 1\n" if compiled_timings else "")
+    (simulation / "_GCube.output").write_text(
+        "n_gpoints = 1, n_slices = 1\ndigsgradchanmap = 0, 1, 2, 3\n"
+        "Gcon: Gradient Points\n----\n"
+        "Shaped 0, 0 2: 0 0 0 0 0\nShaped 0, 0 2: 0.2 0 0 0 0\nShaped 0, 0 2: 0 0 0 0 0\n")
+    (simulation / "pulseprogram.precomp").write_text(
+        'if (PVM_DynamicShimEnable == Yes)\n{\n'
+        'define delay dsramp = {$ShimRise}\n"dsramp = dsramp * 2e-3"\n'
+        'define delay dshimdur = {$ShimDelay}\n"dshimdur = dshimdur * 1e-3"\n'
+        'define list<shim_vector> dynamicShim = {$DynamicShims}\n'
+        f'dshimdur {command} {{dynamicShim[]}}\n'
+        f'0u dynamicShim.inc\ndshimdur {command} {{dynamicShim[]}}\n'
+        '}\n50u grad_shape{0,unavailable(),0}\nexit\n')
+    viewer = GUIapp.__new__(GUIapp)
+    viewer.channels = []
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(simulation), "EPI.ppg")
+    events = viewer.build_full_ppg_schematic_events()
+    first, second = [event for event in events if "shim_vector" in event]
+    assert first["shim_vector"] == [0, .1, -.5, .6]
+    assert second["shim_vector"] == [1, -.8, -.2, .3]
+    assert [first["shim_ramp_duration"], second["shim_ramp_duration"]] == pytest.approx(
+        [210e-6 if compiled_timings else 200e-6] * 2)
+    assert [first["duration"], second["duration"]] == pytest.approx(
+        [310e-6 if compiled_timings else 300e-6] * 2)
+    gradient, = [event for event in events if event["kind"] == "gradient"]
+    assert gradient["compiled_gradient_samples"].tolist() == [[0, 0], [20, 20], [0, 0]]
+
+
 def test_full_ppg_shim_ramp_preserves_the_held_imaging_gradient(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

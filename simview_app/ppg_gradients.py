@@ -424,7 +424,7 @@ class ProgramGradientView:
     def build_full_ppg_schematic_events(self):
         events = super().build_full_ppg_schematic_events()
         if not self.pulseProgramStructure.get("source_program"):
-            saved = self.pulseProgramStructure.get("saved_b0_source", {})
+            saved = self.pulseProgramStructure.get("saved_gradient_source", {})
             for event in events:
                 options = {option.casefold() for option in event.get("gradient_options", ())}
                 if "xyzb0" not in options or "b0_samples" in event:
@@ -436,7 +436,7 @@ class ProgramGradientView:
                     samples = b0_waveforms(
                         event["text"], saved["parameters"], saved["parameter_dimensions"],
                         event.get("phase_encode_indices", [0]), event.get("indexed_gradient_lists", ()),
-                        event.get("saved_b0_indices") or event.get("gradient_list_indices"),
+                        event.get("saved_gradient_indices") or event.get("gradient_list_indices"),
                     )
                     event["b0_samples"] = samples.ravel() if command == "grad_ramp" and samples is not None else samples
             return events
