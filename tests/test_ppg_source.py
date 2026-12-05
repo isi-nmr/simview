@@ -2600,6 +2600,16 @@ def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     assert structure["receiver_jobs"]["job0"].duration == pytest.approx(100e-6)
 
 
+def test_compiled_program_listing_keeps_print_message_and_source_position(tmp_path):
+    message = 'print "warning: check goto flags; continue"'
+    (tmp_path / "_FCube1.output").write_text(f'Pulse program output\n7 "\'demo.ppg\': line 17--->{message}"\n')
+    structure = read_pulse_program_structure(str(tmp_path), "demo.ppg")
+    assert structure["records"] == [{
+        "source": "demo.ppg", "line": 17, "internal_line": 7, "text": "print", "source_text": message,
+        "program_message": ("Warning", "check goto flags; continue"),
+    }]
+
+
 @pytest.mark.parametrize("averages", [2, 4])
 def test_counted_loop_reads_the_live_average_list(tmp_path, averages):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):

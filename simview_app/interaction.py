@@ -93,6 +93,7 @@ _RF_COLOR = "#7b2cbf"
 _RF_PHASE_COLOR = "#0f766e"
 _ADC_COLOR = "#1d4ed8"
 _PPG_FREQUENCY_COLOR = "#0e7490"
+_PPG_MESSAGE_COLORS = {"Error": "#b91c1c", "Warning": "#a16207"}
 _SCHEMATIC_LANES = {"RF": _RF_LANE, "RF phase": _RF_PHASE_LANE, "Gx": 3.0, "Gy": 2.0, "Gz": 1.0, "ADC": 0.0}
 _PPG_CHANNELS = ("RF", "RF phase", "Gx", "Gy", "Gz", "B0", "ADC")
 _PPG_B0_COLOR = "#a864b4"
@@ -910,6 +911,7 @@ class InteractionMixin:
             duration_token = self.get_ppg_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             receiver_phase_setups = record.get("runtime_receiver_phase_setups", ())
+            message = record.get("program_message")
             gain_changes = (tuple(receiver_gain_changes(code, receiver_gain_lists, list_indices or {}))
                             if receiver_gain_lists else ())
             rf_commands = rf_control_actions(codes[record_index])
@@ -933,7 +935,7 @@ class InteractionMixin:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif (receiver_switch or receiver_phase_setups or gain_changes or record.get("topspin_adc_delay_group")
+            elif (receiver_switch or receiver_phase_setups or gain_changes or message or record.get("topspin_adc_delay_group")
                   or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp or rotor_operation or control_action):
                 kind = "delay"
             elif subroutine_match:
@@ -1031,7 +1033,10 @@ class InteractionMixin:
                 event["execution_control"] = control_action
             if gain_changes:
                 event["receiver_gain_changes"] = gain_changes
-            if trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation or control_action or gain_changes:
+            if message:
+                event.update(program_message=message, text=record["source_text"])
+            if (trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation
+                    or control_action or gain_changes or message):
                 if trigger_jump:
                     event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
                                         f"Branch to {trigger_jump['target']} depends on the runtime input.")
@@ -2245,6 +2250,13 @@ class InteractionMixin:
                 command, description, _ = control_action
                 event_times.add(physical_start)
                 annotate_timing("Execution control", command, description, _PPG_FREQUENCY_COLOR, left, right, event)
+            if message := event.get("program_message"):
+                level, description = message
+                if level == "File output":
+                    description += "\nPreview only. No file is written."
+                event_times.add(physical_start)
+                annotate_timing("Program message", level, description, _PPG_MESSAGE_COLORS.get(level, _PPG_FREQUENCY_COLOR),
+                                left, right, event)
             for channel, symbol, degrees in event.get("receiver_phase_setups", ()):
                 event_times.add(physical_start)
                 value = f"{degrees:g}°" if degrees is not None else "Unresolved"

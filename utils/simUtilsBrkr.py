@@ -83,6 +83,7 @@ def read_pulse_program_structure(
     from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
     from simview_app.ppg_loops import SHIM_RAMP
     from simview_app.ppg_preprocess import join_topspin_relations, preprocess_saved_topspin
+    from simview_app.ppg_signals import program_message_record
     from simview_app.ppg_source import (
         add_saved_program_waveforms, evaluate_program, expand_subroutines, program_records, read_counter_list,
     )
@@ -172,10 +173,10 @@ def read_pulse_program_structure(
     records_by_line: dict[int, dict[str, object]] = {}
     for internal_line, source, line, source_text in record_pattern.findall(text):
         # An expanded subroutine can repeat a source location at a new compiler line.
-        records_by_line[int(internal_line)] = {
+        records_by_line[int(internal_line)] = program_message_record({
             "source": source, "line": int(line), "text": source_text.removesuffix('"').strip(),
             "internal_line": int(internal_line),
-        }
+        })
     if not records:
         records = [records_by_line[line] for line in sorted(records_by_line)]
     if not records and pulse_program_path:
@@ -187,7 +188,7 @@ def read_pulse_program_structure(
         if source_lines:
             records = [record for record in records if record["source"] != main_source]
             records.extend(
-                {"source": main_source, "line": line_number, "text": source_text.strip()}
+                program_message_record({"source": main_source, "line": line_number, "text": source_text.strip()})
                 for line_number, source_text in enumerate(source_lines, start=1)
             )
 

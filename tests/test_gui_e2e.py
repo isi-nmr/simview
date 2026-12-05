@@ -1935,6 +1935,47 @@ exit
         plot.close()
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_reports_executed_program_messages_without_writing_files(qapp, tmp_path, expand):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_loop_iterations = {}
+    gui.ppg_expanded_loops = {}
+    log = tmp_path / "console.txt"
+    text = f'''\
+"l0 = 1"
+10u
+if "l0 == 1" goto diagnostic
+print "error: skipped branch"
+goto done
+diagnostic, print "Warning: goto ADC_START_(unused); check delay"
+5u print "file: {log} copied message"
+done, 30u
+print "error: finish"
+exit
+'''
+    gui.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "diagnostics"), {},
+                                                "diagnostics", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Program message")]
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == [
+            "Program message · Warning", "Program message · File output", "Program message · Error",
+        ]
+        assert "goto ADC_START_(unused); check delay" in markers[0].toolTip()
+        assert "diagnostics:6" in markers[0].toolTip()
+        assert str(log) in markers[1].toolTip()
+        assert "copied message" in markers[1].toolTip()
+        assert "finish" in markers[2].toolTip()
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) * 1e6 for curve in markers] == pytest.approx([10, 10, 45])
+        assert not log.exists()
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize(("ttl_low", "ttl_high"), [("TTL1_LOW", "TTL1_HIGH"), ("setrtp0|6", "setrtp0^6")])
 def test_full_ppg_annotates_external_trigger_wait_and_ttl_transitions(qapp, ttl_low, ttl_high):
     gui = GUIapp.__new__(GUIapp)

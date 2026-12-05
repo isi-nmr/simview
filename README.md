@@ -132,6 +132,11 @@ mark where acquisition can pause. The timeline continues with the loaded
 parameters and flags elapsed time as approximate because the wait for the
 operator to resume is unknown. `stop_calc` and `resume_calc` mark
 precalculation changes while preserving their programmed delays.
+TopSpin `print` statements show warnings, errors and file destinations on
+the timing row. Marks follow the branch taken by the preview, and tooltips
+retain the message and its source line. The marks indicate the programmed
+position because TopSpin can emit the text earlier during precalculation.
+Previewing a file message leaves the destination on disk untouched.
 Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.

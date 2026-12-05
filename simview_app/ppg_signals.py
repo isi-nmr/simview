@@ -23,6 +23,28 @@ EXECUTION_CONTROL_ACTIONS = {
     "stop_calc": "Stop precalculating later instructions so interactive parameter changes can take effect.",
     "resume_calc": "Resume precalculating later instructions.",
 }
+PROGRAM_PRINT = re.compile(
+    r'(?P<prefix>(?:\w+\s*,\s*)?(?:[\w.+*/-]+\s+)?)print\s+"(?P<message>(?:[^"\\]|\\.)*)"\s*(?:;.*)?',
+    re.I,
+)
+PROGRAM_MESSAGE_LEVEL = re.compile(r"(error|warning)\b\s*:?\s*", re.I)
+PROGRAM_MESSAGE_FILE = re.compile(r"file:\s*(\S+)(?:\s+(.*))?", re.I)
+
+
+def program_message_record(record):
+    """Keep the text of a print command separate from executable tokens."""
+    text = record["text"]
+    if not (match := PROGRAM_PRINT.fullmatch(text)):
+        return record
+    message = match["message"].strip()
+    if output := PROGRAM_MESSAGE_FILE.fullmatch(message):
+        destination, body = output.groups()
+        details = ("File output", f"Destination · {destination}\n{body or ''}".rstrip())
+    elif level := PROGRAM_MESSAGE_LEVEL.match(message):
+        details = (level[1].capitalize(), message[level.end():])
+    else:
+        details = ("Information", message)
+    return {**record, "text": match["prefix"] + "print", "source_text": text, "program_message": details}
 
 
 def execution_control(code):
