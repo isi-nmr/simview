@@ -30,7 +30,7 @@ from .ppg_decoupling import (
 )
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
-from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, trigger_label, ttl_labels
+from .ppg_signals import TRIGGER_JUMP, TRIGGER_WAIT, realtime_output_labels, trigger_label
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option, ppg_frequency_offsets,
@@ -890,7 +890,7 @@ class InteractionMixin:
             if (not trigger_jump and lowered.startswith(("if", "else", '"'))) or re.match(r"\w+\s*=", text):
                 continue
             trigger_wait = TRIGGER_WAIT.search(code) if not trigger_jump else None
-            outputs = tuple(ttl_labels(code))
+            outputs = tuple(realtime_output_labels(code))
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
             duration_token = self.get_ppg_duration_token(text)
@@ -1000,7 +1000,7 @@ class InteractionMixin:
                     event["trigger"] = (*trigger_label(trigger_wait[0]),
                                         "The preview excludes time spent waiting for this input.")
                 if outputs:
-                    event["ttl_outputs"] = outputs
+                    event["realtime_outputs"] = outputs
                 if kind == "delay" and not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
@@ -2106,9 +2106,9 @@ class InteractionMixin:
             if trigger := event.get("trigger"):
                 event_times.add(physical_start)
                 annotate_timing(*trigger, _PPG_FREQUENCY_COLOR, left, right, event)
-            for name, value in event.get("ttl_outputs", ()):
+            for name, value, description in event.get("realtime_outputs", ()):
                 event_times.add(physical_start)
-                annotate_timing(name, value, "Set the TTL output level.", _PPG_FREQUENCY_COLOR, left, right, event)
+                annotate_timing(name, value, description, _PPG_FREQUENCY_COLOR, left, right, event)
             if "shim_vector" in event:
                 event_times.add(physical_start)
                 vector = event["shim_vector"]

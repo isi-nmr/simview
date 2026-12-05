@@ -1563,6 +1563,7 @@ def test_full_ppg_parallel_receivers_have_separate_cursor_lanes(qapp):
 @pytest.mark.parametrize(("start", "hold", "release"), [
     ("START_NEXT_SCAN", "DWELL_HOLD", "DWELL_RELEASE"),
     ("setrtp1|0", "setrtp1|1", "setrtp1^1"),
+    ("setrtp1 | 25 | 0", "setrtp1 | 25 | 1", "setrtp1 ^ 24 ^ 1"),
 ])
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_draws_paused_topspin_adc_until_the_sample_quota_is_met(qapp, tmp_path, start, hold, release, expand):
@@ -1753,6 +1754,28 @@ def test_full_ppg_annotates_external_trigger_wait_and_ttl_transitions(qapp, ttl_
             [15e-6, 35e-6, 45e-6, 45e-6, 50e-6])
         assert plot.cursor_time_from_x(1e6) == pytest.approx(75e-6)
         assert plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
+def test_full_ppg_annotates_all_bits_in_realtime_output_commands(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    program = ("10u\n20u setrtp0 | 0 | 6 | 7 setrtp2 | 25 | 26\n"
+               "15u REC_BLK_F2 TTL2_HIGH\n5u setrtp0 ^ 0 ^ 6\nexit\n")
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("trigger")), {}, "trigger")
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems()
+                   if curve.toolTip().startswith(("Lock hold", "TTL output", "Receiver f2"))]
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == [
+            "Lock hold · On", "TTL output 1 · Low", "TTL output 2 · Low", "Receiver f2 · Unblanked",
+            "Receiver f2 · Blanked", "TTL output 2 · High", "Lock hold · Off", "TTL output 1 · High",
+        ]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) for curve in markers] == pytest.approx(
+            [10e-6] * 4 + [30e-6] * 2 + [45e-6] * 2)
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(50e-6)
     finally:
         plot.close()
 

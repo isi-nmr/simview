@@ -7,6 +7,7 @@ import re
 from .ppg_jcamp import ARRAY_HEADER
 from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
 from .ppg_loops import CARRIER_DURATION, DURATION_MULTIPLIER, TIMING_DECLARATION, duration_base, scheduled_loop_cuts
+from .ppg_signals import realtime_bits
 from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
@@ -34,11 +35,7 @@ TOPSPIN_SCAN_CYCLE = re.compile(
     r"|(eosc|eoscnp)(?P<single_receiver>[1-8])?\b)(?:\s+.*)?", re.I,
 )
 TOPSPIN_PREPARE = re.compile(r"(?:(\w+)\s*,\s*)?(?:(\S+)\s+)?(ze|zd)", re.I)
-TOPSPIN_DWELL_CONTROL = re.compile(
-    r"\b(?:(START_NEXT_SCAN|DWELL_HOLD|DWELL_RELEASE)(?:_F([1-8]))?|setrtp([1-8])\s*(\|0|\|1|\^1))(?!\w)", re.I,
-)
-DWELL_OPERATIONS = {"start_next_scan": "start", "dwell_hold": "hold", "dwell_release": "release",
-                    "|0": "start", "|1": "hold", "^1": "release"}
+DWELL_OPERATIONS = {(0, True): "start", (1, True): "hold", (1, False): "release"}
 TOPSPIN_PHASE_TERM = r"ph\d+|(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 TOPSPIN_PHASE_EXPRESSION = rf"ph\d+(?:\s*[+-]\s*(?:{TOPSPIN_PHASE_TERM}))*"
 TOPSPIN_DIRECT_PHASE = rf"ph\s*=\s*({SCALAR_EXPRESSION})"
@@ -150,10 +147,8 @@ def topspin_aq_duration(parameters, receiver):
 
 
 def topspin_dwell_controls(code):
-    if '"' in code or code.startswith("#"):
-        return ()
-    return tuple((channel or hardware or "1", DWELL_OPERATIONS[(macro or selector).casefold()])
-                 for macro, channel, hardware, selector in TOPSPIN_DWELL_CONTROL.findall(code))
+    return tuple((str(channel), action) for channel, bit, enabled in realtime_bits(code)
+                 if channel and (action := DWELL_OPERATIONS.get((bit, enabled))))
 
 
 def topspin_dwell_setups(codes, adc_actions, controls):
