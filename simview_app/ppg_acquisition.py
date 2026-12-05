@@ -1,6 +1,8 @@
 """Resolve PPG acquisition windows using the receiver jobs selected by the method."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
+from itertools import chain
 import math
 import re
 
@@ -274,6 +276,7 @@ def expand_topspin_acquisition(records, parameters):
             phase_step = " ippall" if (looped or single).casefold() in {"rcyc", "eosc"} else ""
             prepared.append({**record, "text": f"{prefix}{delay or '1.4u'}{phase_step}",
                              "topspin_scan_finish": receiver == "1",
+                             "topspin_receiver_end": int(receiver),
                              "topspin_dwell_end": receiver if receiver in dwell_receivers else None})
             if looped:
                 prepared.append(topspin_scan_closer(record, target, index))
@@ -445,6 +448,43 @@ class TopSpinDwellReceiver:
     remaining: float | None = 0.0
     opened: float | None = None
     first_window: bool = True
+
+
+def topspin_receiver_channel(receiver):
+    return int(receiver[2:]) if receiver.startswith("rx") else 1
+
+
+def topspin_receiver_phase_segments(scheduled, windows):
+    """Split display windows where the reference phase changes, preserving dwell quotas."""
+    setups = {}
+    changes = {}
+    for event, start, end in scheduled:
+        if event.get("topspin_explicit_adc"):
+            setups[topspin_receiver_channel(event["topspin_receiver"])] = event
+        for channel, symbol, degrees, delay in event.get("adc_reference_updates", ()):
+            setup = setups.get(channel)
+            if setup and (cycle := setup.get("adc_cycle_phase")):
+                time = start + delay if delay is not None else end
+                phase = (f"{cycle[0]} {symbol}", (cycle[1] + degrees) % 360)
+                changes.setdefault(setup["record_index"], []).append((time, phase))
+
+    segments = []
+    for event, start, end in chain(scheduled, windows):
+        updates = changes.get(event["record_index"])
+        if not (updates and event.get("topspin_explicit_adc") and (duration := event.get("adc_gate"))):
+            segments.append((event, start, end))
+            continue
+        limit = start + duration
+        index = bisect_right(updates, start + 1e-12, key=lambda update: update[0])
+        stop = bisect_right(updates, limit - 1e-12, key=lambda update: update[0])
+        phase = updates[index - 1][1] if index else event.get("adc_phase")
+        left = start
+        for boundary, next_phase in updates[index:stop]:
+            if boundary > left + 1e-12:
+                segments.append(({**event, "adc_gate": boundary - left, "adc_phase": phase}, left, left))
+            left, phase = boundary, next_phase
+        segments.append(({**event, "adc_gate": limit - left, "adc_phase": phase}, left, end if left == start else left))
+    return segments
 
 
 def topspin_dwell_windows(scheduled, parameters):

@@ -1697,6 +1697,24 @@ def test_ppg_topspin_explicit_adc_reads_the_reference_phase(tmp_path, expanded, 
     assert acquisition["adc_phase"] == (f"ph31 {reference.casefold()}:r", expected)
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_receiver_reference_uses_phase_pointer_after_counted_loop(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("define list<phase> Ref={0 45 90 135 180}\nACQ_START(ph30,ph31)\n"
+            "repeat, 1u\nref.inc\nlo to repeat times 9\n(2u Ref:r):f1\n"
+            "20u\neoscnp\nexit\nph30=0\nph31=0\n")
+    raw = {"TD": "10", "DW": "10", "DE": "4", "NS": "1"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    switches = [event["adc_reference_updates"] for event in viewer.build_full_ppg_schematic_events()
+                if event.get("adc_reference_updates")]
+    assert switches == [((1, "ref:r", 180.0, 2e-6),)]
+
+
 def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

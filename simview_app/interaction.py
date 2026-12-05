@@ -23,6 +23,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 from .constants import _UNSET
 from .ppg_acquisition import (
     ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, TOPSPIN_PULSE_PHASE, attach_receiver_gates, topspin_dwell_windows,
+    topspin_receiver_phase_segments,
 )
 from .ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
@@ -898,8 +899,12 @@ class InteractionMixin:
             rf_commands = rf_control_actions(codes[record_index])
             trains = rf_trains(record.get("rf_track_code", codes[record_index]), pulse_names, is_delay, pulse_lists)
             if phase_setup := record.get("runtime_phase_setup"):
-                duration_token, _ = phase_setup
-                kind = "delay"
+                phase_delays = {token: self.resolve_ppg_duration(
+                    token, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"))
+                    for token in phase_setup[0]}
+                duration_token = max(phase_delays, key=lambda token: (
+                    phase_delays[token] is None, phase_delays[token] or 0.0))
+                kind = "rf" if trains else "delay"
             elif not legacy_shim and (_PPG_GRADIENT_POINT.search(code) or re.search(r"\bgroff\b", code, re.IGNORECASE)):
                 kind = "gradient"
             elif trains or re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
@@ -969,7 +974,11 @@ class InteractionMixin:
             if receiver := record.get("topspin_dwell_end"):
                 event["topspin_dwell_end"] = receiver
             if phase_setup:
-                event["phase_setup"] = phase_setup[1]
+                event["phase_setup"] = tuple((channel, symbol, degrees, phase_delays.get(delay))
+                                             for channel, symbol, degrees, delay in phase_setup[1])
+                if references := record.get("runtime_receiver_reference"):
+                    event["adc_reference_updates"] = tuple((channel, symbol, degrees, phase_delays.get(delay))
+                                                           for channel, symbol, degrees, delay in references)
             if writes := record.get("topspin_file_writes"):
                 event["topspin_file_writes"] = writes
                 if kind == "file_write":
@@ -1022,6 +1031,8 @@ class InteractionMixin:
                             if current_power:
                                 segment["rf_uses_current_power"] = True
                             pulses.append(segment)
+                        elif symbol:
+                            segment["phase_setting_channel"] = channel
                         track.append(segment)
                     scheduled.append((alignment, track))
                 event.update(pulses[0])
@@ -1816,6 +1827,14 @@ class InteractionMixin:
                     recorded_candidates.append(pulse)
             if "rf_trains" in event:
                 event["duration"] = schedule_rf_trains(event["rf_trains"])
+                phase_ends = {segment["phase_setting_channel"]: segment["phase_setting_end"]
+                              for _, track in event["rf_trains"] for segment in track
+                              if "phase_setting_channel" in segment}
+                if phase_ends:
+                    for key in ("phase_setup", "adc_reference_updates"):
+                        if updates := event.get(key):
+                            event[key] = tuple((channel, symbol, degrees, phase_ends.get(channel, delay))
+                                               for channel, symbol, degrees, delay in updates)
             elif "rf_pulses" in event:
                 event["duration"] = max(pulse.get("duration") or 0.0 for pulse in event["rf_pulses"]) or None
         recorded_rf = recorded_rf_envelopes(
@@ -1879,8 +1898,12 @@ class InteractionMixin:
                     parallel_clock[event["record_index"]] = start
             scheduled.append((event, start, end))
         dwell_windows = topspin_dwell_windows(scheduled, structure.get("parameters", {}))
-        scheduled.extend(dwell_windows)
-        if parallel_clock or dwell_windows:
+        reference_updates = any(event.get("adc_reference_updates") for event, _, _ in scheduled)
+        if reference_updates:
+            scheduled = topspin_receiver_phase_segments(scheduled, dwell_windows)
+        else:
+            scheduled.extend(dwell_windows)
+        if parallel_clock or dwell_windows or reference_updates:
             scheduled.sort(key=lambda row: row[1])
         # A nonblocking ADC gate can remain active after the final instruction.
         adc_end = max((start + gate for event, start, _ in scheduled
@@ -2118,11 +2141,19 @@ class InteractionMixin:
                 if event.get("shim_ramp_token"):
                     description += f"\nConfigured ramp time · {self.format_ppg_duration(event['shim_ramp_duration'])}"
                 annotate_timing("Shim ramp", event["shim_source"], description, _PPG_FREQUENCY_COLOR, left, right, event)
-            for channel, symbol, degrees in event.get("phase_setup", ()):
-                event_times.add(physical_end)
+            for channel, symbol, degrees, delay in event.get("phase_setup", ()):
+                time = physical_start + delay if delay is not None else physical_end
+                event_times.add(time)
+                position = float(display_time(time))
                 annotate_timing(f"Tx f{channel} phase", f"{degrees:g}°", f"Programmed phase · {symbol}",
-                                _RF_PHASE_COLOR, right, right, event)
+                                _RF_PHASE_COLOR, position, position, event)
                 applied_phases[channel] = degrees
+            for channel, symbol, degrees, delay in event.get("adc_reference_updates", ()):
+                time = physical_start + delay if delay is not None else physical_end
+                event_times.add(time)
+                position = float(display_time(time))
+                annotate_timing(f"Rx f{channel} reference phase", f"{degrees:g}°", f"Reference phase · {symbol}",
+                                _RF_PHASE_COLOR, position, position, event)
             for write in event.get("topspin_file_writes", ()):
                 dataset = f"Expno {write.expno}" if write.expno is not None else f"Dataset #{write.slot}"
                 first = write.first_fid + 1

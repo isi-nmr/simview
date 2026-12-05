@@ -1596,6 +1596,92 @@ def test_full_ppg_draws_paused_topspin_adc_until_the_sample_quota_is_met(qapp, t
         plot.close()
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_receiver_reference_switch_during_a_gated_fid(qapp, tmp_path, expand):
+    from utils.simUtilsBrkr import read_pulse_program_structure
+
+    (tmp_path / "acqus").write_text("##$TD= 6\n##$DW= 10\n##$DE= 4\n##$NS= 1\n"
+                                   "##$PHCOR= (28..30)\n7 3 2\n##$PH_ref= 15\n")
+    (tmp_path / "pulseprogram").write_text(
+        "define list<phase> Ref={45 135}\n(1u ph28:r):f1\nACQ_START(ph30,ph31)\n"
+        "0u START_NEXT_SCAN\n10u\n0u DWELL_HOLD\n(2u ph29:r):f1\n0u DWELL_RELEASE\n"
+        "echo, 10u\n(3u Ref^:r):f1\nlo to echo times 2\n100u\neoscnp\n"
+        "(4u ph28:r):f1\nexit\nph28=0\nph29=1\nph30=0\nph31=2\n")
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_expanded_loops = {}
+    gui.ppg_loop_iterations = {}
+    gui.unresolved_condition = None
+    gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("Rx f1 reference phase")]
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == (
+            ["Rx f1 reference phase · 93°", "Rx f1 reference phase · 60°", "Rx f1 reference phase · 150°"]
+            if expand else ["Rx f1 reference phase · 93°", "Rx f1 reference phase · 60°"])
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) * 1e6 for curve in markers] == pytest.approx(
+            [17, 30, 43] if expand else [17, 30])
+        tx = [curve.toolTip().splitlines()[0] for curve in plot.listDataItems()
+              if curve.toolTip().startswith("Tx f1 phase")]
+        assert tx == ["Tx f1 phase · 7°"] * 2
+        windows = [plot.cursor_time_from_x(curve.cursor_samples[1]) * 1e6 for curve in plot.listDataItems()
+                   if getattr(curve, "cursor_channel", None) == "ADC" and curve.toolTip().startswith("ADC ·")]
+        expected = [(5, 15), (17, 30), (30, 43), (43, 67)] if expand else [(5, 15), (17, 30)]
+        assert np.asarray(windows) == pytest.approx(np.asarray(expected))
+        if expand:
+            phases = [curve.toolTip().splitlines()[0] for curve in plot.listDataItems()
+                      if curve.toolTip().startswith("Rx job0 phase")]
+            assert phases == ["Rx job0 phase · 182°", "Rx job0 phase · 273°",
+                              "Rx job0 phase · 240°", "Rx job0 phase · 330°"]
+        else:
+            loop, = [event for event in gui.build_full_ppg_schematic_events() if event["kind"] == "loop"]
+            gui.ppg_loop_iterations[loop["selection_key"]] = 1
+            gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+            assert [curve.toolTip().splitlines()[0] for curve in plot.listDataItems()
+                    if curve.toolTip().startswith("Rx f1 reference phase")] == [
+                        "Rx f1 reference phase · 93°", "Rx f1 reference phase · 150°"]
+    finally:
+        plot.close()
+
+
+@pytest.mark.parametrize(("parallel_rf", "alignment"), [(False, None), (True, None), (True, "center")])
+def test_full_ppg_parallel_reference_changes_split_only_the_target_receiver(qapp, parallel_rf, alignment):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.rfPulseCalibrations = []
+    gui.expand_ppg_loops = True
+    settings = "(5u ph28:r):f1 (2u ph29:r):f2"
+    if parallel_rf:
+        settings += " (p1 ph30):f3"
+    if alignment:
+        settings = f"({alignment} {settings})"
+    text = ("ACQ_START1(ph30,ph31) ACQ_START2(ph30,ph31)\n10u\n"
+            f"{settings}\n20u\nexit\nph28=2\nph29=1\nph30=0\nph31=0\n")
+    raw = {"TD": "3", "DW": "10", "DE": "4", "aq2": "0.000018", "P": "(1..1)\n6"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("receiver")), raw, "receiver", topspin=True)
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        rx1_switch = 19.5 if alignment else 19
+        rx2_switch = 18 if alignment else 16
+        for channel, expected, phase in (("ADC Rx1", [[4, rx1_switch], [rx1_switch, 34]], "180°"),
+                                         ("ADC Rx2", [[4, rx2_switch], [rx2_switch, 22]], "90°")):
+            windows = [curve for curve in plot.listDataItems() if curve.toolTip().startswith(channel)]
+            assert np.asarray([plot.cursor_time_from_x(curve.cursor_samples[1]) * 1e6 for curve in windows]) == pytest.approx(
+                np.asarray(expected))
+            assert phase in windows[1].toolTip()
+        assert plot.cursor_time_from_x(1e6) == pytest.approx((40 if parallel_rf else 39) * 1e-6)
+        pulses = [pulse for event in gui.build_full_ppg_schematic_events() if event["kind"] == "rf"
+                  for pulse in event.get("rf_pulses", (event,))]
+        assert [(pulse["rf_channel"], pulse["duration"]) for pulse in pulses] == ([(3, 6e-6)] if parallel_rf else [])
+    finally:
+        plot.close()
+
+
 def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp):
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

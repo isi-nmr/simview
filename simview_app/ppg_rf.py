@@ -143,6 +143,9 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
                 if power is None and (register := POWER_REGISTER.match(candidate)):
                     power = register[1].casefold()
                     body = candidate[register.end():]
+            elif (phase := PHASE.match(candidate := body.lstrip())) and candidate[phase.end():].casefold() == ":r":
+                symbol = phase[0].casefold().strip().removesuffix("^").rstrip() + ":r"
+                body = ""
             segments.append((pulse, duration, (shape[1] or shape[2]).casefold() if shape else None,
                              symbol, power, current_power))
             body = body.strip()
@@ -164,4 +167,6 @@ def schedule_rf_trains(trains):
             elif "gradient_instruction" in segment:
                 segment["gradient_start_offset"] = offset
             offset += segment.get("duration") or 0
+            if "phase_setting_channel" in segment:
+                segment["phase_setting_end"] = offset if segment.get("duration") is not None else None
     return max(origin + length for origin, length in zip(origins, lengths)) - start or None

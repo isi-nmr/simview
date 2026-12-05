@@ -10,7 +10,7 @@ PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
 PHASE_CONTINUATION = re.compile(r"[\s\d.+\-eE{}*^]+")
 PHASE_LIST = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
 PHASE_LIST_FILE = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
-PHASE_GROUP = re.compile(rf"\(\s*([^\s():]+)(?::sp\w+)?\s+({TOPSPIN_PULSE_PHASE})\s*\)\s*:\s*f([1-8])\b", re.I)
+PHASE_GROUP = re.compile(rf"\(\s*([^\s():]+)(?::sp\w+)?\s+({TOPSPIN_PULSE_PHASE})(:r)?\s*\)\s*:\s*f([1-8])\b", re.I)
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PHASE_TOKEN = re.compile(rf"{NUMBER}|[{{}}*^]")
 MAX_PHASE_ENTRIES = 1_000_000
@@ -294,6 +294,8 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
                 entries = [current_phase_entry(symbol.removesuffix(":r"), 0, phases, cursors, offsets, overrides,
                                                aliases=aliases) for symbol in receiver_phases]
                 if all(entry is not None for entry in entries):
+                    if event.get("topspin_explicit_adc"):
+                        event["adc_cycle_phase"] = receiver_phases[0], entries[0][0]
                     # In the standard go form PH_ref applies when there is no
                     # separate corrected reference program. ph31:r uses PHCOR31.
                     offset = 0.0
