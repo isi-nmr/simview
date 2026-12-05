@@ -1610,14 +1610,18 @@ def test_blocking_acquisition_uses_receiver_job_time(qapp, instruction):
     ("(rde1 de1 adc_ job0 ph0 syrec_ job0) (1u 1u ph1:r):f_ job0\n"
      "aq_ job0 dwgen_ job0\n10u eoscnpzbwrif_ job0", 2e-6),
 ])
+@pytest.mark.parametrize("de_us", [None, 12.5])
 def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(
-    qapp, timing_available, receiver_instructions, setup_time,
+    qapp, timing_available, receiver_instructions, setup_time, de_us,
 ):
     gui = GUIapp()
     gui.expand_ppg_loops = False
     text = ("echo, (p0 ph1):f1\n" + receiver_instructions + "\n"
             "lo to echo times 2\nipp0\nph0 = 0 2\nph1 = 1\n")
     raw = {"P": "( 1 )\n20"}
+    if de_us is not None:
+        raw["DE"] = str(de_us)
+        setup_time = de_us * 1e-6
     if timing_available:
         raw["PVM_AcquisitionTime"] = ".1"
     gui.pulseProgramStructure = evaluate_program(program_records(text, Path("echo.ppg")), raw, "echo.ppg")
@@ -1639,6 +1643,28 @@ def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(
     finally:
         plot.close()
         gui.close()
+
+
+def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    text = ("20u\nAQ_(navigator) ADC_START_(job0)\n50u\n"
+            "AQ_(navigator) ADC_START_(navigator)\n10u ADC_END_(navigator)\n")
+    gui.pulseProgramStructure = evaluate_program(
+        program_records(text, Path("jobs.ppg")),
+        {"ACQ_jobs": "( 2 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n"
+                     "(300, 1, 0, 0, 0, 1000000, 0, 1, <Navigator>)"},
+        "jobs.ppg",
+    )
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        gates = [curve for curve in plot.listDataItems() if curve.toolTip().startswith("ADC ·")]
+        assert np.asarray([plot.cursor_time_from_x(curve.getData()[0]) for curve in gates]) == pytest.approx(
+            np.asarray([[20e-6, 120e-6], [220e-6, 370e-6]]))
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(380e-6)
+    finally:
+        plot.close()
 
 
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:

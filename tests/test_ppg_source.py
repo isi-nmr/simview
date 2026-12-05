@@ -2209,6 +2209,23 @@ def test_programmed_gradients_use_zero_factors_and_parameter_fields(tmp_path):
     assert viewer.resolve_ppg_gradient_component("Spoilers[0][3]") is None
 
 
+@pytest.mark.parametrize("macro", ["ADC_END_INFOTAG", "ADC_END_INFOTAG_"])
+def test_ppg_scan_tag_end_preserves_the_programmed_delay(tmp_path, macro):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (f"define delay EndDelay\n\"EndDelay = 14u\"\n"
+            f"AQ_(job0) ADC_START_(job0)\n{macro}(job0, EndDelay)\n50u\nexit\n")
+    raw = {"ACQ_jobs": "( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program.ppg"), raw, "program.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events] == pytest.approx([100e-6, 14e-6, 50e-6])
+    assert [event["adc_start"] for event in events if "adc_start" in event] == ["job0"]
+
+
 def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     (tmp_path / "_FCube1.output").write_text("Pulse program output\n")
     (tmp_path / "pulseprogram.precomp").write_text("aq_job0 dwgen_job0\n")

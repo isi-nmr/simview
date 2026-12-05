@@ -112,6 +112,10 @@ follows the selected command.
 Explicit `adc` and `ACQ_START` open a gate at the acquisition point. A
 separate `aq` supplies the wait. `rcyc`/`rcycnp` close the scan loop and
 `eosc`/`eoscnp` finish one scan without adding a loop.
+ParaVision's `ADC_INIT_` uses the saved `DE` for receiver preparation,
+including the expanded form from `MRI.include`. `ADC_START_` and `AQ_`
+each use the duration of their named job. `ADC_END_INFOTAG_` preserves
+the programmed completion delay.
 Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.

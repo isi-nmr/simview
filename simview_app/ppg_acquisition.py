@@ -6,14 +6,16 @@ import re
 
 from .ppg_jcamp import ARRAY_HEADER
 from .ppg_decoupling import DWELL_CLOCK_COMMAND, rf_control_actions
-from .ppg_loops import DURATION_MULTIPLIER, TIMING_DECLARATION, duration_base, scheduled_loop_cuts
+from .ppg_loops import CARRIER_DURATION, DURATION_MULTIPLIER, TIMING_DECLARATION, duration_base, scheduled_loop_cuts
 from .ppg_timed_lists import SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
 ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
+ADC_RINGDOWN = re.compile(r"\badc_init_\s*\(|\(\s*rde1\s+de1\s+adc_\w+", re.I)
 ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
+ADC_TAG_END = re.compile(rf"((?:\w+\s*,\s*)?)adc_end_infotag_?\s*\(\s*(\w+)\s*,\s*({CARRIER_DURATION})\s*\)", re.I)
 ADC_SETUP_PHASE = re.compile(r"\badc_(?:init_\s*\(\s*)?\w+(?:\s*,\s*|\s+)(\w+)\b", re.I)
 TOPSPIN_GO = re.compile(r"(?:(\w+)\s*,\s*)?(?:(go|gonp)([1-8])?\s*=\s*(\w+)|(gosc|goscnp)([1-8])?\b)(.*)", re.I)
 TOPSPIN_ADC = re.compile(
@@ -355,6 +357,11 @@ def attach_receiver_gates(events, structure):
         name = token.casefold()
         return jobs[name].index if name in jobs else name
 
+    def job_duration(token):
+        if job := jobs.get(token.casefold()):
+            return job.duration
+        return nominal_duration if job_key(token) == "job0" else None
+
     instructions = [(event, event["text"].partition(";")[0])
                     for event in events if event["kind"] in ("acquisition", "gradient")]
     gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code))}
@@ -387,10 +394,9 @@ def attach_receiver_gates(events, structure):
         if start:
             token = start[1]
             key = job_key(token)
-            job = jobs.get(token.casefold())
-            duration = event.get("adc_gate") or (job.duration if job else None)
-            if duration is None and key == "job0" and nominal_duration is not None:
-                duration = nominal_duration
+            recorded_duration = event.get("adc_gate")
+            duration = recorded_duration or job_duration(token)
+            if not recorded_duration and token.casefold() not in jobs and duration is not None:
                 event["adc_nominal_duration"] = True
             # When the program gates this job explicitly, bare aq can
             # wait through an unacquired echo or alongside a running gate.
@@ -398,17 +404,28 @@ def attach_receiver_gates(events, structure):
                 event.update(adc_start=token, adc_gate=duration)
                 if (setup := pending.pop(key, None)) is not None:
                     event["adc_phase"] = setup.get("adc_setup_phase")
-            if acquisition and duration is not None:
-                event["duration"] = (max(event.get("duration") or 0., duration)
-                                     if event["kind"] == "gradient" else duration)
-            elif acquisition and event.get("duration") is None:
-                event["duration"] = 0.0
+            if acquisition:
+                wait = duration if job_key(acquisition[1]) == key else job_duration(acquisition[1])
+                if wait is not None:
+                    event["duration"] = (max(event.get("duration") or 0., wait)
+                                         if event["kind"] == "gradient" else wait)
+                elif event.get("duration") is None:
+                    event["duration"] = 0.0
         elif (end := ADC_END.search(code)):
             pending.pop(job_key(end[1]), None)
             event.setdefault("duration", 0.0)
         elif (setup_token := ADC_SETUP.search(code)):
             pending[job_key(setup_token[1])] = event
             event.setdefault("duration", 0.0)
+            if ADC_RINGDOWN.search(code):
+                de = parameters.get("de")
+                if isinstance(de, (int, float)) and math.isfinite(de) and de >= 0:
+                    # The receiver and synthesizer setup groups run in parallel.
+                    event["duration"] = max(event["duration"] or 0., de)
+                    if de > 0:
+                        event.setdefault("duration_token", "de")
+                else:
+                    event["adc_setup_time_unavailable"] = True
 
 
 @dataclass

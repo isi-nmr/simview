@@ -1832,6 +1832,7 @@ class InteractionMixin:
              and (event["kind"] in {"rf", "gradient", "acquisition"} or event.get("duration_token")))
             or ("parallel_gradient" in event and event["parallel_gradient"]["duration"] is None)
             or ("gradient_shape_token" in event and event["gradient_shape_duration"] is None)
+            or event.get("adc_setup_time_unavailable")
             for event in events
         )
         positioned = [(event, float(display_time(start)), float(display_time(end))) for event, start, end in scheduled]
