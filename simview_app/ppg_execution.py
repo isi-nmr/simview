@@ -432,6 +432,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     runtime = {}
     temporaries = {}
     phase_offsets = {}
+    interleave_phase_offsets = {}
     gradient_indices = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
@@ -685,6 +686,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 state["topspin_dummy"] = True
             if phase_offsets:
                 state["runtime_phase_offsets"] = phase_offsets
+            if interleave_phase_offsets:
+                state["runtime_phase_offsets"] = {
+                    **phase_offsets, **{phase: (phase_offsets.get(phase, 0) + offset) % 360
+                                        for phase, offset in interleave_phase_offsets.items()}}
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
             if observe:
@@ -698,6 +703,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 return expanded, False
         if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):
             runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
+            iteration = None
+        if phase_change := record.get("topspin_mc_phase_change"):
+            phase, step = phase_change
+            interleave_phase_offsets[phase] = 0 if step is None else (interleave_phase_offsets.get(phase, 0) + step) % 360
             iteration = None
         for name, operation in register_updates.get(index, ()):
             if operation == "r":

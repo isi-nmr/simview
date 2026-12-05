@@ -111,7 +111,9 @@ Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.
 TopSpin `mc` supports standalone `F0` and combinations of `FnQF`, `FnPH`,
-and `FnEA` dimensions in the order selected by `aqseq`. `FnPH` uses the saved `FnMODE`
+and `FnEA` dimensions in the order selected by `aqseq`. `FnI` adds independently
+navigable interleave loops inside its indirect dimension and counts them within
+that dimension's saved `TD`. `FnPH` uses the saved `FnMODE`
 for QSEQ, TPPI, States, or States-TPPI. FID and quadrature loops can be
 navigated independently of scan loops. Echo and antiecho selections apply
 the corresponding `calgrad` or `calclc` value. Legacy `pN:gpM` commands

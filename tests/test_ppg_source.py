@@ -744,6 +744,36 @@ def test_ppg_topspin_mc_combines_qf_and_echo_antiecho_points(tmp_path):
     assert [round(event["duration"] * 1e6) for event in events if event["text"] == "d0"] == [5] * 4 + [7] * 4
 
 
+def test_ppg_topspin_interleaves_inside_the_indirect_point(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\n2 1m\nd0\np1 ph3\np2 ph13\np3 ph4\ngo=2\n'
+            '600u mc #0 to 2 F1I(ip3*2, 2, ip13*2, l13)\n'
+            'F1PH(ip4, id0)\nexit\nph3=0\nph13=0\nph4=0\n')
+    raw = {"NS": "1", "TD1": "16", "FnMODE1": "5", "L": "(13..13)\n2",
+           "D": "(0..0)\n0.000005", "IN": "(0..0)\n0.000002",
+           "P": "(1..3)\n20 20 20", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(bool(event.get("adc_gate")) for event in events) == 16
+    assert [round(event["duration"] * 1e6) for event in events if event["text"] == "d0"] == [5] * 8 + [7] * 8
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase") == "ph3"] == [0, 180] * 8
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase") == "ph13"] == [0, 0, 180, 180] * 4
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase") == "ph4"] == [
+        phase for phase in (0, 90, 180, 270) for _ in range(4)]
+    viewer.expand_ppg_loops = False
+    loops = {event.get("loop_label"): event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+    selected = ("F1 interleave 1", "F1 interleave 2", "Quadrature", "F1")
+    assert set(selected).issubset(loops)
+    viewer.ppg_loop_iterations = {loops[name]["selection_key"]: 1 for name in selected}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["programmed_phase_entry"][0] for event in events if event.get("rf_phase")] == [180, 180, 270]
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

@@ -1,7 +1,7 @@
 """Expand TopSpin acquisition loops for the standalone schematic."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 
@@ -11,6 +11,7 @@ CLAUSE = re.compile(r"F(\d+)(PH|EA|QF|I)?\s*\(", re.I)
 CALCULATION = re.compile(r"(caldel|calclc)\(\s*([dl]\d+)\s*(?:,\s*([^()]+))?\)", re.I)
 COMMAND = re.compile(r"(?:[idr](?:d|u|pu|pp)\d+|zd)", re.I)
 PHASE_ACTION = re.compile(r"([id])p(\d+)(?:\s*\*\s*(\d+))?", re.I)
+PHASE_RESET = re.compile(r"rp(\d+)", re.I)
 DELAY_ACTION = re.compile(r"([id])d(\d+)", re.I)
 CALCULATED_PHASE = re.compile(r"calph\(\s*(ph\d+)\s*(?:,\s*([^()]+))?\)", re.I)
 CALCULATED_GRADIENT = re.compile(r"calgrad\(\s*(\w+)\s*(?:,\s*([^()]+))?\)", re.I)
@@ -171,20 +172,54 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
     return stages, calculations
 
 
-def expand_indirect_dimensions(source, start, carrier, group, clauses, parameters, phase_bases):
+def interleave_stages(group, dimension, arguments):
+    parts = [part.strip() for part in re.split(r",\s*(?![^()]*\))", arguments)]
+    if len(parts) % 2:
+        raise ValueError("An interleave needs a loop count for each action group")
+    stages = []
+    for index, (action_group, count) in enumerate(zip(parts[::2], parts[1::2]), 1):
+        actions = re.split(r"\s*&\s*|\s+", re.sub(r"\s*\*\s*", "*", action_group))
+        if not count or not all(COMMAND.fullmatch(action) or PHASE_ACTION.fullmatch(action)
+                                or PHASE_RESET.fullmatch(action) for action in actions):
+            raise ValueError("Unsupported mc interleave action or count")
+        stages.append(McStage(f"{group}_interleave_{index}", count, f"F{dimension} interleave {index}",
+                              actions, action_group.count("&") + 1))
+    return stages
+
+
+def mc_stage_action(source, action, phase_bases):
+    record = {**source, "text": f"0u {action}"}
+    if phase := PHASE_ACTION.fullmatch(action):
+        target = f"ph{phase[2]}"
+        base = phase_bases.get(target, 4)
+        if not base:
+            raise ValueError("Invalid interleave phase base")
+        sign = 1 if phase[1].casefold() == "i" else -1
+        record["topspin_mc_phase_change"] = target, sign * 360 * int(phase[3] or 1) / base
+    elif phase := PHASE_RESET.fullmatch(action):
+        record["topspin_mc_phase_change"] = f"ph{phase[1]}", None
+    return record
+
+
+def expand_indirect_dimensions(source, start, carrier, group, clauses, interleaves, parameters, phase_bases):
     stages, calculations = [], []
     for dimension, clause, arguments in clauses:
         name = f"{group}_{dimension}"
         if clause in {"PH", "EA"}:
             loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, parameters,
                                                     phase_bases, multidimensional=len(clauses) > 1)
-            stages.extend(loops)
         elif clause == "QF":
             commands, initial = mc_actions(arguments, source, name)
             actions = [record["text"].removeprefix("0u ") for record in commands if record["text"].casefold() != "0u zd"]
-            stages.append(McStage(name, f"td{dimension}", f"F{dimension}", actions))
+            loops = [McStage(name, f"td{dimension}", f"F{dimension}", actions)]
         else:
             raise ValueError("Unsupported mc mode")
+        if dimension in interleaves:
+            inner_loops = interleave_stages(name, dimension, interleaves[dimension])
+            divisor = " * ".join(f"({stage.count})" for stage in inner_loops)
+            loops[-1] = replace(loops[-1], count=f"{loops[-1].count} / ({divisor})")
+            stages.extend(inner_loops)
+        stages.extend(loops)
         calculations.extend(initial)
 
     label = LABEL.match(start["text"])
@@ -210,7 +245,7 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, parameter
         tail.append({**source, "text": carrier_text})
         if index == 0:
             tail.append({**source, "text": "0u zd"})
-        tail.extend({**source, "text": f"0u {action}"} for action in stage.actions)
+        tail.extend(mc_stage_action(source, action, phase_bases) for action in stage.actions)
         tail.append({**source, "text": f"lo to {stage.target} times {stage.count}", "loop_label": stage.label,
                      "topspin_mc_end": stage.target, "source_text": source["text"]})
     return [{**start, "text": text} for text in before] + calculations, tail
@@ -249,14 +284,16 @@ def expand_topspin_mc(records, parameters):
             if target not in labels:
                 raise ValueError("Unresolved mc target")
             parsed = list(mc_clauses(" ".join(clauses))) or [(0, "", "zd")]
-            dimensions = {dimension for dimension, _, _ in parsed}
+            ordered = sorted((item for item in parsed if item[1] != "I"), reverse=aqseq == "321")
+            interleaves = {dimension: args for dimension, mode, args in parsed if mode == "I"}
+            dimensions = {dimension for dimension, _, _ in ordered}
             has_f0 = 0 in dimensions
-            if len(dimensions) != len(parsed) or (has_f0 and len(parsed) > 1):
+            if (len(dimensions) != len(ordered) or len(ordered) + len(interleaves) != len(parsed)
+                    or (has_f0 and len(parsed) > 1) or 0 in interleaves or not interleaves.keys() <= dimensions):
                 raise ValueError("Unsupported combination of mc clauses")
-            ordered = sorted(parsed, reverse=aqseq == "321")
             if not has_f0:
                 start = labels[target]
-                head, tail = expand_indirect_dimensions(source, records[start], carrier, index, ordered,
+                head, tail = expand_indirect_dimensions(source, records[start], carrier, index, ordered, interleaves,
                                                         parameters, phase_bases)
                 indirect_entries[start] = head
                 replacements[index] = end, tail
