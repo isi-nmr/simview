@@ -84,6 +84,8 @@ Manual* §4.11.2.8 and TopSpin *Pulse Programming* chapters 8 and 9.
 Full PPG recognizes numeric and named labels, counted loops, supported
 parameter conditions and jumps, integer assignments with `=`, `+=`, `-=`,
 `*=`, and `/=`, and TopSpin's `iu`, `du`, and `ru` counter commands.
+Quoted runtime conditions can combine numeric expressions, comparisons,
+modulo, `abs`, and `trunc` with `!`, `&&`, and `||`.
 The preview reports unresolved conditions and stops at its instruction limit.
 Hardware-triggered branches require input from the scanner or a capture.
 

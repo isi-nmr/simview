@@ -3,6 +3,7 @@
 import ast
 from collections import ChainMap
 from fractions import Fraction
+from functools import lru_cache
 import operator
 import re
 from math import gcd
@@ -15,6 +16,9 @@ ASSIGNMENT = re.compile(r'"\s*(\w+)\s*([+*/-]?)=\s*(.+)"')
 COUNTER_INSTRUCTION = re.compile(r"\b([idr])u([0-9]|[12][0-9]|3[01])\b", re.I)
 IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
+               ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
+NUMERIC_FUNCTIONS = {"abs": abs, "trunc": int}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
@@ -41,12 +45,23 @@ def counter_references(expressions, aliases):
     return names
 
 
-def integer_value(expression, parameters, aliases, runtime):
+@lru_cache(maxsize=1024)
+def numeric_expression(expression):
+    if "~" in expression:
+        raise ValueError("Unsupported bitwise operator")
+    # Python's unary ~ has the precedence of the PPG logical ! operator.
+    expression = re.sub(r"!(?!=)", "~", expression)
+    expression = re.sub(r"([<>])\s+=", r"\1=", expression)
+    expression = expression.translate(str.maketrans("{}", "()")).replace("&&", " and ").replace("||", " or ")
+    return ast.parse(expression.strip(), mode="eval").body
+
+
+def numeric_value(expression, parameters, aliases, runtime):
     def evaluate(node, active=()):
         if isinstance(node, ast.Name):
             name = node.id
             if name not in runtime and name in aliases and name not in active:
-                return evaluate(ast.parse(aliases[name], mode="eval").body, (*active, name))
+                return evaluate(numeric_expression(aliases[name]), (*active, name))
             value = values[name]
         elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             entries = values[node.value.id]
@@ -58,9 +73,22 @@ def integer_value(expression, parameters, aliases, runtime):
             value = node.value
         elif isinstance(node, ast.BinOp) and (apply := OPERATIONS.get(type(node.op))) is not None:
             return apply(evaluate(node.left, active), evaluate(node.right, active))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+            left, right = evaluate(node.left, active), evaluate(node.right, active)
+            return left - int(left / right) * right
+        elif isinstance(node, ast.BoolOp):
+            combine = all if isinstance(node.op, ast.And) else any
+            return Fraction(combine(evaluate(operand, active) for operand in node.values))
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1:
+            compare = COMPARISONS[type(node.ops[0])]
+            return Fraction(compare(evaluate(node.left, active), evaluate(node.comparators[0], active)))
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
+            return Fraction(not evaluate(node.operand, active))
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             operand = evaluate(node.operand, active)
             return -operand if isinstance(node.op, ast.USub) else operand
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
+            return Fraction(NUMERIC_FUNCTIONS[node.func.id](evaluate(node.args[0], active)))
         else:
             raise ValueError
         if type(value) not in (int, float):
@@ -69,10 +97,14 @@ def integer_value(expression, parameters, aliases, runtime):
 
     values = ChainMap(runtime, parameters)
     try:
-        value = evaluate(ast.parse(expression.strip(), mode="eval").body)
+        return evaluate(numeric_expression(expression))
     except (KeyError, SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
         return None
-    return int(value) if value.denominator == 1 else None
+
+
+def integer_value(expression, parameters, aliases, runtime):
+    value = numeric_value(expression, parameters, aliases, runtime)
+    return int(value) if value is not None and value.denominator == 1 else None
 
 
 def resolve_loop_count(token: str, structure: dict, aliases: dict[str, str]) -> int | str:

@@ -6,19 +6,28 @@ import re
 
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
-    ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, collect_ppg_loops, counter_instructions, counter_references, integer_value,
+    ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
+    counter_references, integer_value, numeric_value,
 )
 from .ppg_phases import phase_pointer_changes
 
 
-COUNTER_TEST = r'if\s+"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)"'
-COUNTER_JUMP = re.compile(COUNTER_TEST + r"\s+goto\s+(\w+)", re.I)
-COUNTER_BLOCK = re.compile(COUNTER_TEST, re.I)
+COUNTER_TEST = re.compile(r"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)")
+QUOTED_CONDITION = r'if\s+"([^"]+)"'
+CONDITIONAL_JUMP = re.compile(QUOTED_CONDITION + r"\s+goto\s+(\w+)", re.I)
+CONDITIONAL_BLOCK = re.compile(QUOTED_CONDITION, re.I)
 COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
                "==": operator.eq, "!=": operator.ne}
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 MAX_INSTRUCTIONS = 4000
 POINTER_ONLY = re.compile(r"(?:\w+\s*,\s*)?(?:0u\s*)?(?:\w+\.(?:inc|dec|res|store|restore)\s*)*", re.I)
+
+
+@dataclass(frozen=True)
+class Jump:
+    destination: int
+    condition: str | None = None
+    comparison: tuple | None = None
 
 
 @dataclass
@@ -78,7 +87,7 @@ def fold_counter_blocks(records, parameters, counter_lists):
     counters.update(name for code in codes for name, _ in counter_instructions(code))
 
     def counter_operand(token):
-        return token in counters or integer_value(token, parameters, {}, {}) is not None
+        return token in counters or numeric_value(token, parameters, {}, {}) is not None
 
     statements = [index for index, code in enumerate(codes) if code]
     positions = {index: position for position, index in enumerate(statements)}
@@ -92,11 +101,13 @@ def fold_counter_blocks(records, parameters, counter_lists):
 
     changes = {}
     for position, index in enumerate(statements):
-        guard = COUNTER_BLOCK.fullmatch(codes[index])
+        guard = CONDITIONAL_BLOCK.fullmatch(codes[index])
         if not guard:
             continue
-        name, comparison, value = guard.groups()
-        if not (counter_operand(name) and counter_operand(value)):
+        condition = guard[1].strip()
+        simple = COUNTER_TEST.fullmatch(condition)
+        dependencies = counter_references((condition,), {}) - NUMERIC_FUNCTIONS.keys()
+        if not all(counter_operand(name) for name in dependencies):
             continue
         following = position + 1
         opening = statements[following] if following < len(statements) else None
@@ -108,9 +119,13 @@ def fold_counter_blocks(records, parameters, counter_lists):
         alternate_open = (statements[following + 1] if alternate is not None and codes[alternate].lower() == "else"
                           and following + 1 < len(statements) else None)
         alternative = blocks.get(alternate_open)
-        inverse = INVERSE_COMPARISON["".join(comparison.split())]
+        if simple:
+            left, comparison, right = simple.groups()
+            inverse = f"{left} {INVERSE_COMPARISON[''.join(comparison.split())]} {right}"
+        else:
+            inverse = f"!({condition})"
         past_then = f"__simview_after_guard_{index}"
-        branch = {**normalized[index], "text": f'if "{name} {inverse} {value}" goto {past_then}'}
+        branch = {**normalized[index], "text": f'if "{inverse}" goto {past_then}'}
         changes[index] = opening, [branch]
         label = {**normalized[closing], "text": f"{past_then},"}
         if alternative is None:
@@ -169,18 +184,23 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             branches[index] = start, expression, delay
             if not delay and all(POINTER_ONLY.fullmatch(item) for item in codes[start:index]):
                 pointer_loop_starts[start] = index, expression
-        elif match := COUNTER_JUMP.fullmatch(code):
-            counter, comparison, value, target = match.groups()
+        elif match := CONDITIONAL_JUMP.fullmatch(code):
+            condition, target = match.groups()
             destination = labels.get(target, first_labels.get(target))
             if destination is None:
                 raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
-            jumps[index] = counter, COMPARISONS["".join(comparison.split())], value, destination
+            simple = COUNTER_TEST.fullmatch(condition.strip())
+            comparison = None
+            if simple:
+                left, operator_name, right = simple.groups()
+                comparison = left, COMPARISONS["".join(operator_name.split())], right
+            jumps[index] = Jump(destination, condition, comparison)
         elif match := re.fullmatch(r"goto\s+(\w+)", code, re.I):
             target = match[1]
             destination = labels.get(target, first_labels.get(target))
             if destination is None:
                 raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
-            jumps[index] = None, None, None, destination
+            jumps[index] = Jump(destination)
         elif index in loops:
             loop = loops[index]
             start = loop["start_record_index"]
@@ -213,7 +233,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 expression = f"{name} {operation} {operand}"
             assignments[index] = name, expression
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
-                   *(name for left, _, right, _ in jumps.values() for name in (left, right) if name)]
+                   *(jump.condition for jump in jumps.values() if jump.condition is not None)]
     tracked = counter_references(expressions, aliases)
     tracked.update(name for name, _ in assignments.values() if re.fullmatch(r"l\d+", name, re.I))
     while True:
@@ -310,17 +330,26 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 else:
                     iteration = None
         elif index in jumps:
-            counter, compare, right, destination = jumps[index]
-            take_jump = compare is None
-            if compare is not None:
-                left_value, right_value = value(counter, record), value(right, record)
-                take_jump = compare(left_value, right_value)
+            jump = jumps[index]
+            take_jump = True
+            if jump.condition is not None:
+                outcome = numeric_value(jump.condition, parameters, aliases, runtime)
+                if outcome is None:
+                    raise ValueError(f"Unresolved condition {jump.condition} at {record['source']}:{record['line']}")
+                take_jump = bool(outcome)
                 if iteration:
-                    if counter in aliases or right in aliases:
+                    if jump.comparison is None:
                         iteration = None
                     else:
-                        iteration.guards.append((counter, left_value, compare, right, right_value))
+                        left, compare, right = jump.comparison
+                        if left in aliases or right in aliases:
+                            iteration = None
+                        else:
+                            left_value = numeric_value(left, parameters, aliases, runtime)
+                            right_value = numeric_value(right, parameters, aliases, runtime)
+                            iteration.guards.append((left, left_value, compare, right, right_value))
             if take_jump:
+                destination = jump.destination
                 for end in tuple(remaining):
                     start = branches[end][0]
                     if not start <= destination <= end:

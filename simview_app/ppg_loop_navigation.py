@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import re
 
-from .ppg_execution import COUNTER_JUMP, MAX_INSTRUCTIONS, execute_records
+from .ppg_execution import CONDITIONAL_JUMP, MAX_INSTRUCTIONS, execute_records
 from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count
 from .ppg_phases import phase_pointer_changes
 
@@ -107,7 +107,13 @@ def navigable_loops(records, loops, structure, *, runtime_counts):
 def select_loop_records(records, loops, structure, aliases, selections, expanded_loops, *, follow_jumps=True):
     codes = [record["text"].partition(";")[0] for record in records]
     starts = navigable_loops(records, loops, structure, runtime_counts=follow_jumps)
-    if not starts:
+    labels = {match[1]: index for index, code in enumerate(codes)
+              if (match := re.match(r"\s*(\w+)\s*,", code))}
+    forward_jump = follow_jumps and any(
+        (jump := CONDITIONAL_JUMP.fullmatch(code.strip())) and labels.get(jump[2], -1) > index
+        for index, code in enumerate(codes)
+    )
+    if not starts and not forward_jump:
         return records, loops, (), False
 
     gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
@@ -151,12 +157,8 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         if text is not None:
             result[-1]["text"] = text
 
-    labels = {match[1]: index for index, code in enumerate(codes)
-              if (match := re.match(r"\s*(\w+)\s*,", code))}
     dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
-    if follow_jumps and (dynamic_counts or any(
-            (jump := COUNTER_JUMP.fullmatch(code.strip())) and labels.get(jump[4], -1) > index
-            for index, code in enumerate(codes))):
+    if follow_jumps and (dynamic_counts or forward_jump):
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded,
                 changes, append_record, result, displayed_loops)
