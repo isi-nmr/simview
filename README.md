@@ -113,6 +113,9 @@ individual gate durations when the linked experiments are available.
 Explicit TopSpin `wr` commands mark the destination dataset and FID range
 on the timing row. File-pointer commands work in `NBL` blocks, and the
 `##` selector follows the saved `MULEXPNO` list.
+ADC windows show the active memory buffer when `NBL` is greater than one.
+`st` advances the buffer, `st0` selects the first buffer, and dummy scans
+are tracked for each buffer.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently

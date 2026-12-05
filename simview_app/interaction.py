@@ -897,6 +897,8 @@ class InteractionMixin:
                              adc_phase_symbol=record.get("topspin_receiver_phase"))
                 if "adc_fid_index" in record:
                     event["adc_fid_index"] = record["adc_fid_index"]
+                if "adc_memory_buffer" in record:
+                    event["adc_memory_buffer"] = record["adc_memory_buffer"]
             if kind == "rf":
                 pulses = []
                 for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", codes[record_index], re.IGNORECASE):
@@ -1793,6 +1795,8 @@ class InteractionMixin:
                         caption += " (nominal)"
                     if (fid_index := event.get("adc_fid_index")) is not None:
                         caption += f" · FID {fid_index + 1}"
+                    if (memory_buffer := event.get("adc_memory_buffer")) is not None:
+                        caption += f" · Buffer {memory_buffer}"
                     if phase is not None and adc_lane != "ADC":
                         caption += f" · {phase[1]:g}° ({phase[0]})"
                     self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption,

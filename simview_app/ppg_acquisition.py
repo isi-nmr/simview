@@ -33,6 +33,7 @@ TOPSPIN_PULSE = re.compile(
 )
 TOPSPIN_PAREN_PULSE = re.compile(r"(?:(\w+)\s*,\s*)?\(\s*(p\d+[^()]*)\)\s*(?::\s*f(\d+))?", re.I)
 TOPSPIN_DUMMY_COUNT = "__simview_topspin_dummy_scans"
+TOPSPIN_BUFFER_ACTION = re.compile(r"(?<!\S)st(0)?(?!\S)", re.I)
 TOPSPIN_FILE_ACTION = re.compile(
     r"(?<!\S)(?:(rf)\s+(#\d+|##)(?:\s+([+-]?\d+|l\d+)\b)?"
     r"|(wr|if|df)\s+(#\d+|##)|(ifp|dfp|rfp))(?!\S)", re.I,
@@ -51,8 +52,7 @@ class TopSpinOutputFiles:
     """Track SER positions in blocks of NBL records."""
 
     def __init__(self, parameters):
-        size = parameters.get("nbl", 1)
-        self.block_size = int(size) if isinstance(size, (int, float)) and math.isfinite(size) and size >= 1 else 1
+        self.block_size = topspin_buffer_count(parameters)
         experiments = parameters.get("MULEXPNO", ())
         if not isinstance(experiments, (list, tuple)):
             experiments = ()
@@ -94,6 +94,19 @@ def topspin_file_actions(code):
     return tuple(actions)
 
 
+def topspin_buffer_count(parameters):
+    size = parameters.get("nbl", 1)
+    if isinstance(size, (int, float)) and math.isfinite(size) and size >= 1:
+        return int(size)
+    return 1
+
+
+def topspin_buffer_record(record, code):
+    if '"' not in code and not code.startswith("#") and (step := TOPSPIN_BUFFER_ACTION.search(code)):
+        return {**record, "topspin_buffer_step": 0 if step[1] else 1}
+    return record
+
+
 def topspin_receiver_phase(actions):
     phase = re.search(r"\bph\d+\b(?!\s*:)", actions.partition(")")[0], re.I)
     return phase[0].casefold() if phase else None
@@ -121,11 +134,8 @@ def topspin_aq_duration(parameters, receiver):
 
 
 def topspin_scan_closer(record, target, group):
-    return [
-        {**record, "text": f"lo to {target} times ns + {TOPSPIN_DUMMY_COUNT}",
-         "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": group},
-        {**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = 0"'},
-    ]
+    return {**record, "text": f"lo to {target} times ns + {TOPSPIN_DUMMY_COUNT}",
+            "source_text": record["text"], "loop_label": "Scans", "topspin_scan_end": group}
 
 
 def topspin_pulse(code):
@@ -157,7 +167,7 @@ def expand_topspin_acquisition(records, parameters):
             count = dummies if command.casefold() == "ze" else 0
             prefix = f"{label}, " if label else ""
             prepared.append({**record, "text": f"{prefix}{delay or '3m'} rppall", "phase_reset_offset": -count})
-            prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"'})
+            prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"', "topspin_scan_prepare": count})
         elif match := TOPSPIN_GO.fullmatch(code):
             label, looped, loop_receiver, target, single, single_receiver, actions = match.groups()
             receiver = loop_receiver or single_receiver
@@ -168,9 +178,9 @@ def expand_topspin_acquisition(records, parameters):
                              "topspin_receiver": f"rx{receiver}" if receiver else "job0",
                              "topspin_receiver_phase": topspin_receiver_phase(actions)})
             advance_phase = (looped or single).casefold() in {"go", "gosc"}
-            prepared.append({**record, "text": "3m ippall" if advance_phase else "3m"})
+            prepared.append({**record, "text": "3m ippall" if advance_phase else "3m", "topspin_scan_finish": True})
             if looped:
-                prepared.extend(topspin_scan_closer(record, target, index))
+                prepared.append(topspin_scan_closer(record, target, index))
         elif actions := adc_actions[index]:
             label, receivers = actions
             prefix = f"{label}, " if label else ""
@@ -194,9 +204,9 @@ def expand_topspin_acquisition(records, parameters):
             prefix = f"{label}, " if label else ""
             phase_step = " ippall" if (looped or single).casefold() in {"rcyc", "eosc"} else ""
             prepared.append({**record, "text": f"{prefix}{delay or '1.4u'}{phase_step}",
-                             "topspin_scan_finish": not looped and receiver in (None, "1")})
+                             "topspin_scan_finish": receiver in (None, "1")})
             if looped:
-                prepared.extend(topspin_scan_closer(record, target, index))
+                prepared.append(topspin_scan_closer(record, target, index))
         elif (wait := TOPSPIN_SINGLE_AQ.fullmatch(code)) or TOPSPIN_PARALLEL_AQ.fullmatch(code):
             label = wait[1] if wait else None
             receivers = [wait[2]] if wait else re.findall(r"aq([1-8])", code, re.I)
@@ -209,11 +219,11 @@ def expand_topspin_acquisition(records, parameters):
             prepared.append({**record, "text": prefix + token, "source_text": record["text"],
                              "topspin_wait_label": ", ".join(f"aq{receiver}" for receiver in receivers)})
         elif actions := topspin_file_actions(code):
-            prepared.append({**record, "topspin_file_actions": actions})
+            prepared.append(topspin_buffer_record({**record, "topspin_file_actions": actions}, code))
             if prepare := re.search(r"(?<!\S)(ze|zd)(?!\S)", code, re.I):
                 count = dummies if prepare[1].casefold() == "ze" else 0
                 prepared.append({**record, "text": "0u rppall", "phase_reset_offset": -count})
-                prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"'})
+                prepared.append({**record, "text": f'"{TOPSPIN_DUMMY_COUNT} = {count}"', "topspin_scan_prepare": count})
         elif match := topspin_pulse(code):
             label, pulse, phase, channel, channel_phase = match.groups()
             prefix = f"{label}, " if label else ""
@@ -221,7 +231,7 @@ def expand_topspin_acquisition(records, parameters):
             pulse = f"{pulse} {phase}" if phase else pulse
             prepared.append({**record, "text": f"{prefix}({pulse}):f{channel or '1'}"})
         else:
-            prepared.append(record)
+            prepared.append(topspin_buffer_record(record, code))
     parameters.setdefault(TOPSPIN_DUMMY_COUNT, 0)
     return prepared
 

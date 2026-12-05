@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import operator
 import re
 
-from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles
+from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_buffer_count
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
@@ -42,6 +42,7 @@ class LoopRepeat:
     end: int
     other_loops: dict
     pending: dict
+    memory_buffer: int
     records: list = field(default_factory=list)
     counters: dict = field(default_factory=dict)
     guards: list = field(default_factory=list)
@@ -436,6 +437,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     mc_phase_changes = {}
     mc_fid_positions = defaultdict(int)
     output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
+    buffer_count = topspin_buffer_count(parameters)
+    memory_buffer = 0
+    default_dummies = 0
+    buffer_dummies = {}
     gradient_indices = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
@@ -678,7 +683,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if iteration:
                     # The repeated path must leave enclosing and nested loop
                     # state unchanged. Its own remaining count advances here.
-                    if limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals:
+                    if (limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals
+                            and iteration.memory_buffer == memory_buffer):
                         skipped = iteration.safe_repeats(limit)
                         if skipped:
                             repeat_pointers(iteration.records, skipped)
@@ -688,7 +694,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             remaining[index] -= skipped
                     iteration = None
                 if iteration is None and limit > 1 and remaining[index]:
-                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy())
+                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(), memory_buffer)
             if remaining[index]:
                 remaining[index] -= 1
                 index = start
@@ -697,16 +703,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         else:
             dummy_scan = False
             if record.get("topspin_acquisition"):
-                dummies = runtime.get(TOPSPIN_DUMMY_COUNT, 0)
                 if (end := topspin_loops.get(record["topspin_scan_group"])) is not None:
-                    current, _ = counted_state(end)
-                    dummy_scan = current < dummies
-                elif dummies:
-                    dummy_scan = True
-                    if not record.get("topspin_explicit_adc"):
-                        runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
-                        iteration = None
+                    counted_state(end)
+                dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
             state = {}
+            if record.get("topspin_acquisition") and buffer_count > 1:
+                state["adc_memory_buffer"] = memory_buffer + 1
             if dummy_scan:
                 state["topspin_dummy"] = True
             elif record.get("topspin_acquisition") and (group := record.get("topspin_mc_fid_group")) is not None:
@@ -737,8 +739,15 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if codes[index].casefold() == "exit":
                 return expanded, False
         if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):
-            runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
+            runtime[TOPSPIN_DUMMY_COUNT] = buffer_dummies[memory_buffer] = dummies - 1
             iteration = None
+        if "topspin_scan_prepare" in record:
+            default_dummies = record["topspin_scan_prepare"]
+            buffer_dummies.clear()
+            iteration = None
+        if buffer_count > 1 and (step := record.get("topspin_buffer_step")) is not None:
+            memory_buffer = (memory_buffer + step) % buffer_count if step else 0
+            runtime[TOPSPIN_DUMMY_COUNT] = buffer_dummies.get(memory_buffer, default_dummies)
         if (group := record.get("topspin_mc_fid_write")) is not None:
             mc_fid_positions[group] += 1
             iteration = None

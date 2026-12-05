@@ -979,6 +979,49 @@ def test_ppg_topspin_explicit_writes_follow_dataset_and_file_pointers(tmp_path, 
     assert reference["duration"] == pytest.approx(600e-6)
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_selects_memory_buffers_and_runs_dummy_scans_per_buffer(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('ze\nbuffer, 10u\n2 1m\ngo=2 ph31\n20u st\nlo to buffer times nbl\n'
+            '20u st\n20u st0\ngosc ph31\n600u wr #0\nexit\nph31=0 2\n')
+    raw = {"NS": "1", "DS": "1", "NBL": "2", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loops = {event.get("loop_label") or event.get("target"): event
+                 for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop"}
+        viewer.ppg_loop_iterations = {loops["buffer"]["selection_key"]: 1, loops["Scans"]["selection_key"]: 1}
+    events = viewer.build_full_ppg_schematic_events()
+    acquisitions = [(event["adc_memory_buffer"], event["topspin_dummy"])
+                    for event in events if event.get("topspin_acquisition")]
+    assert acquisitions == ([(1, True), (1, False), (2, True), (2, False), (1, False)]
+                            if expand else [(2, False), (1, False)])
+    write, = [write for event in events for write in event.get("topspin_file_writes", ())]
+    assert (write.first_fid, write.fid_count) == (0, 2)
+
+
+def test_ppg_topspin_skip_balanced_buffer_switches_in_collapsed_repeat(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = 'zd\nrepeat, 10u\ngosc ph31\n20u st\ngosc ph31\n20u st\nlo to repeat times 10000\nexit\nph31=0 2\n'
+    raw = {"NS": "1", "NBL": "2", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 9999}
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["adc_memory_buffer"] for event in events if event.get("adc_gate")] == [1, 2]
+    assert "execution limit" not in viewer.execution_status
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
