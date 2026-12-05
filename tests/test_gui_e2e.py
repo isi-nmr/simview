@@ -1864,6 +1864,34 @@ def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
 
 
 @pytest.mark.parametrize("expand", [True, False])
+@pytest.mark.parametrize("macro", [True, False])
+def test_full_ppg_preserves_paravision_realtime_update_timing(qapp, expand, macro):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_loop_iterations = {}
+    gui.ppg_expanded_loops = {}
+    update = ("first, UPDATE_DYN_PARS_30u\n" if macro else
+              "first, 29.8u switch_realtime_tables\n0.1u update_interactive_parameters\n0.1u blockrequest\n")
+    text = "10u\n" + update + "lo to first times 2\nblock_request\n20u\nexit\n"
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("update")), {}, "update")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        markers = [curve for curve in plot.listDataItems()
+                   if curve.toolTip().startswith(("Real-time tables", "Interactive parameters", "Receiver transaction"))]
+        cycle = ["Real-time tables · Switch", "Interactive parameters · Update", "Receiver transaction · Request"]
+        repeats = 2 if expand else 1
+        assert [curve.toolTip().splitlines()[0] for curve in markers] == cycle * repeats + [cycle[-1]]
+        expected = [10., 39.8, 39.9, 40., 69.8, 69.9, 70.] if expand else [10., 39.8, 39.9, 40.]
+        assert [plot.cursor_time_from_x(curve.getData()[0][0]) * 1e6 for curve in markers] == pytest.approx(expected)
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(90 if expand else 60)
+    finally:
+        plot.close()
+
+
+@pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("enabled", [True, False])
 def test_full_ppg_reports_scan_tags_in_the_selected_iteration(qapp, expand, enabled):
     gui = GUIapp.__new__(GUIapp)

@@ -128,6 +128,11 @@ ParaVision's `ADC_END_INFOTAG_` shows the four scan tags at receiver
 completion, including when the macro is expanded by `MRI.include`. The
 preview follows counter changes through the selected loop iteration and
 marks `-1` tags as values supplied by an external real-time register.
+ParaVision's `UPDATE_DYN_PARS_30u` shows the table switch, interactive
+parameter update and receiver transaction request at their programmed
+positions. Explicit commands use their existing delays, and the 30 µs
+macro uses the timing defined in `MRI.include`. The preview uses the
+loaded parameter values.
 TopSpin's inline `list<receiverGain>` declarations show the requested gain
 at each logical receiver change. The preview follows the list pointer
 through loops and uses explicit indices without changing that pointer.

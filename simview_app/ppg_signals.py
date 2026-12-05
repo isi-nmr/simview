@@ -23,12 +23,36 @@ EXECUTION_CONTROL_ACTIONS = {
     "stop_calc": "Stop precalculating later instructions so interactive parameter changes can take effect.",
     "resume_calc": "Resume precalculating later instructions.",
 }
+REALTIME_UPDATE_MACRO = re.compile(r"(\w+\s*,\s*)?update_dyn_pars_30u\s*(?:;.*)?", re.I)
+REALTIME_UPDATE_COMMAND = re.compile(r"\b(switch_realtime_tables|update_interactive_parameters|block_?request)\b", re.I)
+REALTIME_UPDATE_LABELS = {
+    "switch_realtime_tables": ("Real-time tables", "Switch", "Apply the pending values from the real-time tables."),
+    "update_interactive_parameters": ("Interactive parameters", "Update",
+                                      "Apply pending interactive settings during setup."),
+    "blockrequest": ("Receiver transaction", "Request", "Request the next receiver transaction."),
+}
 PROGRAM_PRINT = re.compile(
     r'(?P<prefix>(?:\w+\s*,\s*)?(?:[\w.+*/-]+\s+)?)print\s+"(?P<message>(?:[^"\\]|\\.)*)"\s*(?:;.*)?',
     re.I,
 )
 PROGRAM_MESSAGE_LEVEL = re.compile(r"(error|warning)\b\s*:?\s*", re.I)
 PROGRAM_MESSAGE_FILE = re.compile(r"file:\s*(\S+)(?:\s+(.*))?", re.I)
+
+
+def realtime_update_records(record):
+    """Expand a literal UPDATE_DYN_PARS_30u using the timing in MRI.include."""
+    if not (macro := REALTIME_UPDATE_MACRO.fullmatch(record["text"])):
+        yield record
+        return
+    for instruction in ((macro[1] or "") + "29.8u switch_realtime_tables",
+                        "0.1u update_interactive_parameters", "0.1u blockrequest"):
+        yield {**record, "text": instruction, "source_text": record["text"]}
+
+
+def realtime_update_labels(code):
+    for command in REALTIME_UPDATE_COMMAND.findall(code):
+        symbol = command.casefold()
+        yield REALTIME_UPDATE_LABELS["blockrequest" if symbol == "block_request" else symbol]
 
 
 def program_message_record(record):

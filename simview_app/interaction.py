@@ -33,7 +33,7 @@ from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
 from .ppg_signals import (
     ROTOR_OPERATION, TRIGGER_JUMP, TRIGGER_WAIT, RotorSynchronization, execution_control, nco_reset_labels, realtime_output_labels,
-    rotor_trigger_input, trigger_label,
+    realtime_update_labels, rotor_trigger_input, trigger_label,
 )
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
@@ -905,6 +905,7 @@ class InteractionMixin:
             rotor_operation = ROTOR_OPERATION.search(code)
             control_action = execution_control(code)
             outputs = tuple(realtime_output_labels(code))
+            realtime_updates = tuple(realtime_update_labels(code))
             nco_resets = tuple(nco_reset_labels(code)) if "reset" in lowered else ()
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
@@ -936,7 +937,8 @@ class InteractionMixin:
             elif rf_commands:
                 kind = "rf_control"
             elif (receiver_switch or receiver_phase_setups or gain_changes or message or record.get("topspin_adc_delay_group")
-                  or trigger_jump or trigger_wait or outputs or nco_resets or shim_ramp or rotor_operation or control_action):
+                  or trigger_jump or trigger_wait or outputs or realtime_updates or nco_resets or shim_ramp
+                  or rotor_operation or control_action):
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -1039,7 +1041,9 @@ class InteractionMixin:
                 event["receiver_gain_changes"] = gain_changes
             if message:
                 event.update(program_message=message, text=record["source_text"])
-            if (trigger_jump or trigger_wait or outputs or nco_resets or rotor_operation
+            if realtime_updates:
+                event["realtime_updates"] = realtime_updates
+            if (trigger_jump or trigger_wait or outputs or realtime_updates or nco_resets or rotor_operation
                     or control_action or gain_changes or message):
                 if trigger_jump:
                     event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
@@ -2257,6 +2261,9 @@ class InteractionMixin:
                 event_times.add(physical_start)
                 annotate_timing("Channel synchronization", "Resume", "All branches reach the barrier. Firmware latency is unavailable.",
                                 _PPG_FREQUENCY_COLOR, left, right, event)
+            for name, value, description in event.get("realtime_updates", ()):
+                event_times.add(physical_start)
+                annotate_timing(name, value, description, _PPG_FREQUENCY_COLOR, left, right, event)
             if control_action := event.get("execution_control"):
                 command, description, _ = control_action
                 event_times.add(physical_start)

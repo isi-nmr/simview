@@ -14,7 +14,7 @@ from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, param
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
 from .ppg_rf import combine_rf_groups
-from .ppg_signals import program_message_record
+from .ppg_signals import program_message_record, realtime_update_records
 from .ppg_timed_lists import (
     TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_list_initializers, delay_values,
     frequency_values, list_tokens, power_values, relation_frequency_lists, timed_list_tokens,
@@ -83,8 +83,9 @@ def program_records(text, path, *, include_blank=False, initial_source=None):
                 phase_program = PHASE_PROGRAM.fullmatch(code) is not None
                 # ParaVision and TopSpin omit the comma on numeric labels.
                 instruction = NUMERIC_LABEL.sub(r"\1,", instruction, count=1)
-            records.append(program_message_record(dict(source=source, source_path=str(path), line=line,
-                                                       internal_line=internal_line, text=instruction)))
+            record = program_message_record(dict(source=source, source_path=str(path), line=line,
+                                                 internal_line=internal_line, text=instruction))
+            records.extend(realtime_update_records(record))
         line += 1
     return records
 
