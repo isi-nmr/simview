@@ -14,7 +14,7 @@ MAX_PHASE_ENTRIES = 1_000_000
 POINTER_OPERATION = re.compile(
     r"\b(?:(?P<legacy>[idr])pp(?P<register>\d+|all)\b"
     r"|(?P<name>\w+)\s*\.\s*(?P<operation>inc|dec|res|store|restore)\b"
-    r"|(?P<caret>ph\d+)\s*\^)", re.I,
+    r"|(?P<caret>\w+)\s*\^)", re.I,
 )
 
 

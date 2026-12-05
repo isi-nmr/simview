@@ -9,6 +9,10 @@ from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
+from .ppg_timed_lists import (
+    TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_timed_list_initializers, delay_values,
+    frequency_values, list_tokens, timed_list_tokens,
+)
 from .ppg_topspin_mc import expand_topspin_mc
 
 LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
@@ -189,14 +193,14 @@ def read_counter_list(filename, directories):
 
 
 def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None,
-                     counter_list_directories=(), gradient_directories=(), nus_schedule=()):
+                     counter_list_directories=(), gradient_directories=(), nus_schedule=(), timed_list_roots=()):
     import numpy as np
 
     # ParaVision uses comment concatenation in its receiver macros.
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
     normalized_records = []
-    for index, record in enumerate(records):
+    for index, record in enumerate(combine_timed_list_initializers(records)):
         for statement in relation_records(record, index):
             code, separator, comment = statement["text"].partition(";")
             joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
@@ -219,6 +223,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     records = expand_topspin_acquisition(expand_topspin_mc(records, parameters, nus_schedule), parameters)
     records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories)
     delays, delay_lists, frequencies = {}, {}, {}
+    frequency_program_lists = {}
     initial_timing = {}
     counter_lists = {}
 
@@ -244,6 +249,24 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
             continue
         reference = LIST_REFERENCE.fullmatch(code)
         if not reference:
+            file_list = TIMED_LIST_FILE.fullmatch(code)
+            initializer = TIMED_LIST_INITIALIZER.match(code) if code.endswith("}") else None
+            if file_list or initializer:
+                if file_list:
+                    kind, name, filename = file_list.groups()
+                    tokens = timed_list_tokens(kind.casefold(), filename, raw, timed_list_roots)
+                else:
+                    _, kind, name = initializer.groups()
+                    tokens = list_tokens(code[initializer.end():-1])
+                if kind.casefold() == "delay":
+                    if values := delay_values(tokens):
+                        delay_lists[name.casefold()] = values
+                        parameters.update({f"{name}.entries": values, f"{name}.len": len(values),
+                                           f"{name}.max": max(values)})
+                elif values := frequency_values(tokens):
+                    frequency_program_lists[name.casefold()] = values
+                    parameters[f"{name}.len"] = len(values.values)
+                continue
             scale = DELAY_SCALE.fullmatch(code)
             if update := scale or DELAY_COMPENSATION.fullmatch(code):
                 name = update[1].casefold()
@@ -319,7 +342,8 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                      compiled_delay_lists=delay_lists, delay_names=delay_names,
                      loop_counter_lists=counter_lists,
                      variable_loop_counts=any(len(entries) > 1 for entries in counter_lists.values()),
-                     frequency_lists_hz=frequencies, gradient_vector_lists=gradient_vectors, source_program=True,
+                     frequency_lists_hz=frequencies, frequency_program_lists=frequency_program_lists,
+                     gradient_vector_lists=gradient_vectors, source_program=True,
                      gradient_scalar_lists=gradient_scalars,
                      receiver_jobs=receiver_jobs(raw.get("ACQ_jobs", "")),
                      rf_phase_lists=phase_tables(records, parameters))

@@ -1022,6 +1022,56 @@ def test_ppg_topspin_skip_balanced_buffer_switches_in_collapsed_repeat(tmp_path,
     assert "execution limit" not in viewer.execution_status
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_ppg_topspin_saved_frequency_and_delay_lists_follow_selected_point(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "acqus").write_text(
+        "##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n##$VDLIST= <steps>\n##$FQ2LIST= <sweep>\n"
+        "##$BF1= 400\n##$SFO1= 400\n##$BF2= 100\n##$SFO2= 100.001\n")
+    for kind, name, contents in (("vd", "steps", "2m\n300us\n0.01\n"),
+                                 ("f2", "sweep", "bf ppm\n10\n20\n30\n")):
+        directory = tmp_path / "lists" / kind
+        directory.mkdir(parents=True)
+        (directory / name).write_text(contents)
+    (tmp_path / "pulseprogram").write_text(
+        "define list<delay> levels=<$VDLIST>\ndefine list<frequency> offsets=<$FQ2LIST>\n"
+        "define list<delay> trim={1u ; settling\n2u\n3u}\n"
+        "ze\nrepeat, 10u\nlevels^\ntrim^\n1u offsets:f1\n1u offsets^(receive):f2\n"
+        "gosc\nlo to repeat times 3\nexit\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    events = viewer.build_full_ppg_schematic_events()
+    for symbol, full, selected in (("levels", [2000, 300, 10000], [300]), ("trim", [1, 2, 3], [2])):
+        assert [event["duration"] * 1e6 for event in events if event["text"].startswith(symbol)] == pytest.approx(
+            full if expand else selected)
+    offsets = [(role, channel, value) for event in events
+               for role, channel, _, value, _ in event.get("frequency_offsets", ())]
+    assert [(role, channel) for role, channel, _ in offsets] == [("Tx", "f1"), ("Rx", "f2")] * (3 if expand else 1)
+    assert [value for _, _, value in offsets] == pytest.approx(
+        [4000, 0, 8000, 1000, 12000, 2000] if expand else [8000, 1000], abs=1e-8)
+
+
+def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("define list<delay> levels={2m 4m 8m}\nze\n2 1m\nlevels\ngo=2\n"
+            "600u mc #0 to 2 F0(zd, levels.inc)\nexit\n")
+    raw = {"NS": "1", "TD0": "4", "TD": "8", "SW_h": "1000", "DE": "10"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events if event["text"] == "levels"] == [0.002, 0.004, 0.008, 0.002]
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

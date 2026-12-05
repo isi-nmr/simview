@@ -11,6 +11,7 @@ LABEL = re.compile(r"(\w+)\s*,\s*")
 CLAUSE = re.compile(r"F(\d+)(PH|EA|QF|I)?\s*\(", re.I)
 CALCULATION = re.compile(r"(caldel|calclc|calph|calgrad|calclist|calphptr)\(\s*(\w+)\s*(?:,\s*(.+?))?\s*\)", re.I)
 COMMAND = re.compile(r"(?:[idr](?:d|u|pu|pp)\d+|zd)", re.I)
+LIST_STEP = re.compile(r"\w+\.(?:inc|dec|res|store|restore)", re.I)
 PHASE_ACTION = re.compile(r"([id])p(\d+)(?:\s*\*\s*(\d+))?", re.I)
 PHASE_RESET = re.compile(r"rp(\d+)", re.I)
 DELAY_ACTION = re.compile(r"([id])d(\d+)", re.I)
@@ -108,7 +109,7 @@ def calculation_record(source, group, target, expression, points, delay_scale):
 
 def mc_actions(arguments, record, group, delay_scale=1):
     commands, calculations = [], []
-    for action in split_mc_terms(arguments, " &\t\r\n"):
+    for action in split_mc_terms(arguments, ", &\t\r\n"):
         if not action:
             continue
         if calculation := indexed_calculation(action):
@@ -116,7 +117,8 @@ def mc_actions(arguments, record, group, delay_scale=1):
             point = f"__simview_mc_point_{group}"
             calculations.append(calculation_record(record, group, target, f"{point} * ({step.strip()})",
                                                    ((group, point),), delay_scale))
-        elif COMMAND.fullmatch(action) or PHASE_ACTION.fullmatch(action) or PHASE_RESET.fullmatch(action):
+        elif (COMMAND.fullmatch(action) or LIST_STEP.fullmatch(action)
+              or PHASE_ACTION.fullmatch(action) or PHASE_RESET.fullmatch(action)):
             commands.append(action)
         else:
             raise ValueError("Unsupported mc action")

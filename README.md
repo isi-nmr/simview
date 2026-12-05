@@ -116,6 +116,9 @@ on the timing row. File-pointer commands work in `NBL` blocks, and the
 ADC windows show the active memory buffer when `NBL` is greater than one.
 `st` advances the buffer, `st0` selects the first buffer, and dummy scans
 are tracked for each buffer.
+Named delay and frequency lists can be inline or read from saved `vd` and
+`f1`–`f8` files. The preview follows list increments and converts frequency
+offsets from Hz or ppm using the channel's saved reference frequency.
 TopSpin `mc` supports `FnQF`, `FnPH`, and `FnEA` dimensions in the order selected
 by `aqseq`. `F0` can run on its own or repeat acquisitions at one indirect FID
 position, which is shown on the ADC tooltip. `FnI` adds independently

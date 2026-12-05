@@ -111,7 +111,8 @@ def read_pulse_program_structure(
                 list_name = parameter_text(raw.get("NUSLIST", raw.get("NusLIST", "")))
                 nus_schedule = read_counter_list(list_name, (topspin, *list_directories))
         structure = evaluate_program(records, raw, name, counter_list_directories=list_directories,
-                                     gradient_directories=gradient_directories, nus_schedule=nus_schedule)
+                                     gradient_directories=gradient_directories, nus_schedule=nus_schedule,
+                                     timed_list_roots=tuple(folder / "lists" for folder in reversed(folders)) + folders)
         if topspin is not None:
             structure["execute_counted_loops"] = True
         add_saved_program_waveforms(structure, raw, (local_path / "lists/wave",))

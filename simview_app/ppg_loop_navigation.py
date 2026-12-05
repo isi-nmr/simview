@@ -93,13 +93,18 @@ def rendered_list_names(structure):
     phases = {name for name, _ in structure.get("rf_phase_lists", {})}
     gradients = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
     names = (phases | set(structure.get("frequency_lists_hz", {})) | set(structure.get("compiled_delay_lists", {}))
+             | set(structure.get("frequency_program_lists", {}))
              | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
     return names, phases, gradients
 
 
 def bind_executed_pointer_positions(records, structure, aliases):
-    """Resolve list positions when executed mc statements set dynamic pointers."""
-    if not records or "loop_list_indices" in records[0] or not any("runtime_pointer_reset" in row for row in records):
+    """Resolve list positions on an already executed pulse-program trace."""
+    if not records or "loop_list_indices" in records[0]:
+        return records
+    uses_lists = structure.get("execute_counted_loops") and (
+        structure.get("compiled_delay_lists") or structure.get("frequency_program_lists"))
+    if not uses_lists and not any("runtime_pointer_reset" in row for row in records):
         return records
     names, phases, gradients = rendered_list_names(structure)
     registers = [name for name in phases if re.fullmatch(r"ph\d+", name)]

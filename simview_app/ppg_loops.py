@@ -198,6 +198,9 @@ def ppg_frequency_offsets(
     structure: dict, aliases: dict[str, str],
 ) -> dict[int, list[tuple[str, str, str, float, float]]]:
     """Find programmed Tx/Rx list offsets at their use sites and in counted loops."""
+    program_lists = structure.get("frequency_program_lists", {})
+    if program_lists:
+        lists = {**lists, **{name: np.asarray(table.values) for name, table in program_lists.items()}}
     if not lists:
         return {}
 
@@ -205,8 +208,8 @@ def ppg_frequency_offsets(
     operations = []
     for code in codes:
         changes = [
-            (name.casefold(), operation.lower(), 1 if operation.lower() == "inc" else -1)
-            for name, operation in re.findall(r"\b(\w+)\.(inc|dec|res|store|restore)\b", code, re.IGNORECASE)
+            (name.casefold(), operation.casefold() or "inc", 1 if operation.casefold() in {"", "inc"} else -1)
+            for name, operation in re.findall(r"\b(\w+)(?:\.(inc|dec|res|store|restore)\b|\s*\^)", code, re.IGNORECASE)
             if name.casefold() in lists
         ]
         assignment = INDEX_ASSIGNMENT.fullmatch(code.strip())
@@ -243,30 +246,32 @@ def ppg_frequency_offsets(
     saved = cursors.copy()
     offsets: dict[int, list[tuple[str, str, str, float, float]]] = {}
     for index, code in enumerate(codes):
-        for symbol, receive, channel in re.findall(r"\b(\w+)\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", code, re.IGNORECASE):
+        for symbol, receive, channel in re.findall(r"\b(\w+)\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", code, re.IGNORECASE):
             name = symbol.casefold()
             if name not in lists:
                 continue
             values = lists[name]
             if (positions := records[index].get("loop_list_indices")) is not None:
-                value = float(values[positions[name] % len(values)])
-                offsets.setdefault(index, []).append(("Rx" if receive else "Tx", f"f{channel}", symbol, value, value))
-                continue
-            enclosing = [
-                end for end, advances in strides.items()
-                if name in advances and loops[end]["start_record_index"] <= index < end
-            ]
-            if enclosing:
-                end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"])
-                stride = strides[end][name]
-                count = min(loops[end]["count"], len(values) // math.gcd(stride, len(values)))
-                indices = (cursors[name] + stride * np.arange(count)) % len(values)
-                selected = values[indices]
+                selected = values[[positions.get(name, 0) % len(values)]]
             else:
-                selected = values[[cursors[name] % len(values)]]
-            offsets.setdefault(index, []).append(
-                ("Rx" if receive else "Tx", f"f{channel}", symbol, float(np.min(selected)), float(np.max(selected))),
-            )
+                enclosing = [
+                    end for end, advances in strides.items()
+                    if name in advances and loops[end]["start_record_index"] <= index < end
+                ]
+                if enclosing:
+                    end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"])
+                    stride = strides[end][name]
+                    count = min(loops[end]["count"], len(values) // math.gcd(stride, len(values)))
+                    indices = (cursors[name] + stride * np.arange(count)) % len(values)
+                    selected = values[indices]
+                else:
+                    selected = values[[cursors[name] % len(values)]]
+            lower, upper = float(np.min(selected)), float(np.max(selected))
+            if table := program_lists.get(name):
+                parameters = structure["parameters"]
+                lower, upper = (table.offset_hz(value, channel, parameters) for value in (lower, upper))
+            if lower is not None and upper is not None:
+                offsets.setdefault(index, []).append(("Rx" if receive else "Tx", f"f{channel}", symbol, lower, upper))
         for name, operation, amount in operations[index]:
             if operation in {"inc", "dec"}:
                 cursors[name] += amount
