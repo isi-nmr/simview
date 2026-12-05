@@ -1277,6 +1277,44 @@ def test_ppg_topspin_cpd_power_and_frequency_settings_follow_source_lines(tmp_pa
         [250, 1050, 1050, 1100, -125, -125, 1050, 1050])
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ("go to l31\n1 pcpd:30\n2 pcpd:60\n3 pcpd:90\n4 pcpd:180\njump to 4\n",
+     [[30, 60, 90], [60, 90, 180], [90, 180, 180], [30, 60, 90], [60, 90, 180]]),
+    ("1 pcpd:0\nlo to 1 times l31\n2 pcpd:180\njump to 2\n",
+     [[0, 180, 180], [0, 0, 180], [0, 0, 0], [0, 180, 180], [0, 0, 180]]),
+])
+def test_ppg_topspin_bilevel_uses_the_current_scan_including_dummies(tmp_path, body, expected):
+    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
+
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    (tmp_path / "lists/cpd").mkdir(parents=True)
+    source = 'bilev "l31=(nsdone+ds)%3+1"\n' + body
+    (tmp_path / "lists/cpd/demo").write_text(source)
+    (tmp_path / "acqus").write_text(
+        "##$CPDPRG2= <demo>\n##$PCPD2= 10\n##$DS= 2\n##$NS= 3\n##$TD= 4\n##$DW= 10\n")
+    (tmp_path / "pulseprogram").write_text("ze\nrepeat, 10u\ngo=repeat cpd2:f2 finally do:f2\nexit\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    controls = [event["rf_active"][0] for event in viewer.build_full_ppg_schematic_events()
+                if event.get("topspin_acquisition")]
+    assert [control.bilevel_register for control in controls] == [("l31", n) for n in (1, 2, 3, 1, 2)]
+    phases = []
+    for control in controls:
+        cycle = resolve_cpd_cycle(source, viewer.pulseProgramStructure["parameters"], control.channel,
+                                  bilevel_register=control.bilevel_register)
+        phases.append([pulse.phase for _, _, pulse in cpd_pulse_spans(cycle, 35e-6, limit=3)])
+    assert phases == expected
+
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+    selected, = [event for event in viewer.build_full_ppg_schematic_events() if event.get("topspin_acquisition")]
+    assert selected["rf_active"][0].bilevel_register == ("l31", 3)
+
+
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass

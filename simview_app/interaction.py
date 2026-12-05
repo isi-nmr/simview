@@ -1798,15 +1798,16 @@ class InteractionMixin:
                     trace = plot.plot(x, [y, y], pen=pg.mkPen("#a855f7", width=2, style=Qt.PenStyle.DashLine))
                     trace.setToolTip(f"{title}\nDuration: {self.format_ppg_duration(end - start)}")
                     cursor_samples(trace, title, x, "Active", channel="RF")
-                if (not pulse_budget or control in seen_activations or not control.command.startswith("cpds")
+                restarts = control.command.startswith("cpds") or control.bilevel_register is not None
+                if (not pulse_budget or control in seen_activations or not restarts
                         or control.program not in cpd_sources):
                     continue
                 seen_activations.add(control)
-                key = control.program, control.channel
+                key = control.program, control.channel, control.bilevel_register
                 if key not in cpd_cycles:
                     cpd_cycles[key] = resolve_cpd_cycle(
                         cpd_sources[control.program], structure["parameters"], control.channel,
-                        frequency_lists=structure.get("cpd_frequency_lists"))
+                        frequency_lists=structure.get("cpd_frequency_lists"), bilevel_register=control.bilevel_register)
                 if cycle := cpd_cycles[key]:
                     spans = list(cpd_pulse_spans(cycle, end - start, limit=min(pulse_budget, 128)))
                     pulse_budget -= len(spans)

@@ -6,7 +6,7 @@ import operator
 import re
 
 from .ppg_acquisition import TOPSPIN_DUMMY_COUNT, TopSpinOutputFiles, topspin_buffer_count
-from .ppg_decoupling import apply_rf_controls, rf_control_actions
+from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, collect_ppg_loops, counter_instructions,
@@ -434,7 +434,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     counter_lists = structure.get("loop_counter_lists", {})
     timed_lists = structure.get("timed_relation_lists", {})
     list_entries = {**counter_lists, **timed_lists}
+    cpd_bilevel = {name: relation for name, source in structure.get("cpd_program_sources", {}).items()
+                   if (relation := cpd_bilevel_relation(source))}
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
+                   *(expression for _, expression in cpd_bilevel.values()),
                    *(jump.condition for jump in jumps.values() if jump.condition is not None),
                    *(expression for changes in frequency_commands.values() for expression, _, _ in changes),
                    *(expression for phases in absolute_phases.values() for expression in phases),
@@ -501,11 +504,22 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     memory_buffer = 0
     default_dummies = 0
     buffer_dummies = {}
-    track_scans = topspin and "nsdone" in tracked
+    track_scans = topspin and ("nsdone" in tracked or bool(cpd_bilevel))
     buffer_scans = {}
     if track_scans:
         runtime["nsdone"] = 0
+    if cpd_bilevel:
+        parameters.setdefault("ds", 0)
     gradient_indices = {}
+
+    def bilevel_selection(program):
+        if relation := cpd_bilevel.get(program):
+            register, expression = relation
+            value = integer_value(expression, parameters, aliases, runtime)
+            if value is not None and value > 0:
+                return register, value
+        return None
+
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
         if number is None:
@@ -797,13 +811,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     counted_state(end)
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNT, 0) > 0
             state = {}
-            rf_controls = apply_rf_controls(rf_controls, rf_commands.get(index), cpd_programs, instruction_number)
+            rf_controls = apply_rf_controls(
+                rf_controls, rf_commands.get(index), cpd_programs, instruction_number, bilevel_selection)
             scan_controls = record.get("rf_scan_controls")
             if scan_controls and record.get("rf_scan_start"):
                 rf_scan_activation = instruction_number
                 affected = {channel for _, channel in scan_controls}
                 rf_controls = {channel: control for channel, control in rf_controls.items() if channel not in affected}
-            active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation)
+            active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation, bilevel_selection)
             if active:
                 state["rf_active"] = tuple(active[channel] for channel in sorted(active))
             if record.get("topspin_acquisition") and buffer_count > 1:

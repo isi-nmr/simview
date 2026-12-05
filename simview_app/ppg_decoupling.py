@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, parameter_text
+from .ppg_loops import integer_value
 from .ppg_timed_lists import DELAY, DELAY_UNITS, NUMBER
 
 
@@ -19,7 +20,9 @@ CPD_TIME = re.compile(
 )
 CPD_LABEL = re.compile(r"^(?:(\d+)\s+|(\w+)\s*,\s*)")
 CPD_LOOP = re.compile(r"lo\s+to\s+(\w+)\s+times\s+(\w+)", re.I)
-CPD_JUMP = re.compile(r"(?:jump|go)\s+to\s+(\w+)", re.I)
+CPD_JUMP = re.compile(r"jump\s+to\s+(\w+)", re.I)
+CPD_BRANCH = re.compile(r"go\s+to\s+(\w+)", re.I)
+CPD_BILEVEL = re.compile(r'bilev\s+"\s*(l\d+)\s*=\s*(.+)"', re.I)
 CPD_SETTING = re.compile(r"(?<!\S)(pl|fq)\s*=\s*(\S+)", re.I)
 CPD_POWER = re.compile(rf"({NUMBER})(?:\[w(?:att)?\])?", re.I)
 
@@ -30,6 +33,7 @@ class RfControl:
     command: str
     program: str | None
     activation: int = 0
+    bilevel_register: tuple[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -150,14 +154,27 @@ def cpd_line_settings(code, parameters, channel, frequency_lists, list_positions
     return code[:first].rstrip(), settings
 
 
-def resolve_cpd_cycle(source, parameters, channel, *, frequency_lists=None):
-    """Resolve the timed instructions of a static CPD program."""
+def cpd_code(source):
+    for line in source.splitlines():
+        if code := line.partition(";")[0].strip().casefold():
+            yield code
+
+
+def cpd_bilevel_relation(source):
+    match = CPD_BILEVEL.fullmatch(next(cpd_code(source), ""))
+    return match.groups() if match else None
+
+
+def resolve_cpd_cycle(source, parameters, channel, *, frequency_lists=None, bilevel_register=None):
+    """Resolve the timed instructions of a CPD program for one activation."""
     labels = {}
     instructions = []
     list_positions = {}
-    for line in source.splitlines():
-        code = line.partition(";")[0].strip().casefold()
-        if not code:
+    for line_number, code in enumerate(cpd_code(source)):
+        if line_number == 0 and (bilevel := CPD_BILEVEL.fullmatch(code)):
+            if bilevel_register is None or bilevel_register[0] != bilevel[1]:
+                return None
+            parameters = {**parameters, bilevel_register[0]: bilevel_register[1]}
             continue
         if label := CPD_LABEL.match(code):
             labels[label[1] or label[2]] = len(instructions)
@@ -204,6 +221,13 @@ def resolve_cpd_cycle(source, parameters, channel, *, frequency_lists=None):
                 return None
             index = labels[jump[1]]
             continue
+        elif branch := CPD_BRANCH.fullmatch(code):
+            number = integer_value(branch[1], parameters, {}, {})
+            target = labels.get(str(number))
+            if target is None or target <= index:
+                return None
+            index = target
+            continue
         elif (pulse := cpd_timed_instruction(code, parameters, channel)) is not None:
             if pulse.duration:
                 pulses.append(replace(pulse, **transmitter) if pulse.phase is not None else pulse)
@@ -241,7 +265,7 @@ def cpd_pulse_spans(cycle, duration, *, elapsed=0.0, limit=512):
                   else (cycle.repeat,) if any(pulse.phase is not None for pulse in cycle.repeat) else ())
 
 
-def apply_rf_controls(active, commands, programs, activation=0):
+def apply_rf_controls(active, commands, programs, activation=0, bilevel=None):
     if not commands:
         return active
     active = active.copy()
@@ -249,8 +273,10 @@ def apply_rf_controls(active, commands, programs, activation=0):
         if command == "do" or command.startswith("cpdng"):
             active.pop(channel, None)
             continue
-        program = re.search(r"\d+$", command)
-        active[channel] = RfControl(channel, command, programs.get(int(program[0])) if program else None, activation)
+        slot = re.search(r"\d+$", command)
+        program = programs.get(int(slot[0])) if slot else None
+        selection = bilevel(program) if bilevel and program else None
+        active[channel] = RfControl(channel, command, program, activation, selection)
     return active
 
 

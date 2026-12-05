@@ -664,7 +664,8 @@ def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.
         plot.close()
 
 
-def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp: QtWidgets.QApplication) -> None:
+@pytest.mark.parametrize(("command", "header"), [("cpds2", ""), ("cpd2", 'bilev "l31=1"\n')])
+def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command, header) -> None:
     from simview_app.schematic_cursor import waveform_values_at
 
     gui = GUIapp.__new__(GUIapp)
@@ -673,11 +674,11 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp: QtWidget
     gui.expand_ppg_loops = True
     gui.pulseProgramStructure = {
         "records": [{"source": "demo", "line": line, "text": text}
-                    for line, text in enumerate(("0u cpds2:f2", "15u", "0u cpds2:f2", "5u", "0u do:f2"), 1)],
+                    for line, text in enumerate((f"0u {command}:f2", "15u", f"0u {command}:f2", "5u", "0u do:f2"), 1)],
         "parameters": {"pcpd2": 10e-6},
         "cpd_program_names": {2: "cycle"},
         "cpd_program_sources": {
-            "cycle": "1 pcpd:0 pl=4 fq=-200\npcpd:sp2:180 pl=9 fq=200\njump to 1\n",
+            "cycle": header + "1 pcpd:0 pl=4 fq=-200\npcpd:sp2:180 pl=9 fq=200\njump to 1\n",
         },
         "execute_counted_loops": True,
     }
@@ -685,7 +686,8 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp: QtWidget
     try:
         gui.render_full_ppg_schematic(plot, delay_scale="proportional")
         traces = [curve for curve in plot.listDataItems()
-                  if getattr(curve, "cursor_channel", None) == "RF phase" and curve.toolTip().startswith("CPDS2")]
+                  if (getattr(curve, "cursor_channel", None) == "RF phase"
+                      and curve.toolTip().startswith(command.upper()))]
         first, restarted = traces
         assert plot.cursor_time_from_x(first.cursor_samples[1]) == pytest.approx([0, 10e-6, 10e-6, 15e-6])
         assert first.cursor_samples[2][::2] == pytest.approx([0, 180])
