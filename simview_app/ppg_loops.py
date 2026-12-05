@@ -11,13 +11,20 @@ import numpy as np
 
 COUNTED = re.compile(r"(?:\w+\s*,\s*)?(?:(\w+)\s+)?\blo\s+to\s+(\w+)\s+times\s+(.+)", re.I)
 ALIAS = re.compile(r"define\s+loopcounter\s+(\w+)\s*=\s*\{\s*\$?([^}]+)\}", re.I)
-ASSIGNMENT = re.compile(r'"\s*(\w+)\s*=\s*(.+)"')
+ASSIGNMENT = re.compile(r'"\s*(\w+)\s*([+*/-]?)=\s*(.+)"')
+COUNTER_INSTRUCTION = re.compile(r"\b([idr])u([0-9]|[12][0-9]|3[01])\b", re.I)
 IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
 OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
 )
+
+
+def counter_instructions(code):
+    if '"' not in code:
+        for operation, index in COUNTER_INSTRUCTION.findall(code):
+            yield f"l{index}", operation.casefold()
 
 
 def counter_references(expressions, aliases):
@@ -179,6 +186,8 @@ def collect_ppg_loops(records: list[dict], structure: dict, aliases: dict[str, s
     codes = [str(record["text"]).partition(";")[0].strip() for record in records]
     assigned = ({match[1] for code in codes if (match := ASSIGNMENT.fullmatch(code))}
                 if structure.get("execute_counted_loops") else set())
+    if structure.get("execute_counted_loops"):
+        assigned.update(name for code in codes for name, _ in counter_instructions(code))
     labels: dict[str, list[int]] = {}
     for index, code in enumerate(codes):
         label = re.match(r"(\w+)\s*,", code)

@@ -6,6 +6,7 @@ import re
 from .ppg_acquisition import ADC_SETUP_PHASE
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
+PHASE_CONTINUATION = re.compile(r"[\s\d.+\-eE{}*^]+")
 PHASE_LIST = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PHASE_TOKEN = re.compile(rf"{NUMBER}|[{{}}*^]")
@@ -78,7 +79,6 @@ def phase_tables(records, parameters):
     """Read legacy phase registers and phase lists bound to method arrays."""
     tables = {}
     pending = None
-    continuation = re.compile(r"[\s\d.+\-eE{}*^]+")
 
     def save(name, lines):
         try:
@@ -92,7 +92,7 @@ def phase_tables(records, parameters):
         if not code:
             continue
         if pending:
-            if continuation.fullmatch(code):
+            if PHASE_CONTINUATION.fullmatch(code):
                 pending[1].append(code)
                 continue
             save(*pending)

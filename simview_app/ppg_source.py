@@ -6,9 +6,10 @@ import re
 
 from .ppg_acquisition import receiver_jobs
 from .ppg_jcamp import ARRAY_HEADER, numeric_values, parameter_text
-from .ppg_phases import phase_tables
+from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 
 LINE_MARKER = re.compile(r'\s*#\s+(\d+)\s+"([^"]+)"(?:\s+\d+)*\s*$')
+NUMERIC_LABEL = re.compile(r"^(\d+)(?=\s|;|$)")
 SUBROUTINE = re.compile(r"subroutine\s+(\w+)(?:\s*\((.*)\))?\s*(\{)?", re.I)
 CALL = re.compile(r"subr\s+(\w+)\s*\((.*)\)", re.I)
 LIST_REFERENCE = re.compile(
@@ -30,14 +31,21 @@ def program_records(text, path, *, include_blank=False, initial_source=None):
     line = 1
     source = path.name if initial_source is None else initial_source
     records = []
+    phase_program = False
     for internal_line, raw in enumerate(text.splitlines(), start=1):
         if marker := LINE_MARKER.fullmatch(raw):
             line, path = int(marker[1]), Path(marker[2])
             source = path.name
             continue
         if include_blank or raw.strip():
+            instruction = raw.strip()
+            code = instruction.partition(";")[0].strip()
+            if code and not (phase_program and PHASE_CONTINUATION.fullmatch(code)):
+                phase_program = PHASE_PROGRAM.fullmatch(code) is not None
+                # ParaVision and TopSpin omit the comma on numeric labels.
+                instruction = NUMERIC_LABEL.sub(r"\1,", instruction, count=1)
             records.append(dict(source=source, source_path=str(path), line=line,
-                                internal_line=internal_line, text=raw.strip()))
+                                internal_line=internal_line, text=instruction))
         line += 1
     return records
 

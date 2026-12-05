@@ -189,6 +189,72 @@ def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_
         assert "execution limit" not in view.execution_status
 
 
+@pytest.mark.parametrize(("expand", "expected"), [
+    (False, [1, 10, 10, 30]),
+    (True, [1, 10, 10, 1, 10, 30]),
+])
+def test_segmented_preview_executes_compound_counter_updates(tmp_path, monkeypatch, expand, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '"total = 6"\n'
+        'scan, 1u\n"shot = 0"\n'
+        'acq, 10u\n"total -= (1 + 1)"\nif "total <= 0" goto done\n'
+        '"shot += 1"\nif "shot < 2" goto acq\nlo to scan times 5\n'
+        'done, 30u\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == expected
+
+
+@pytest.mark.parametrize(("expand", "expected"), [
+    (False, [1, 10, 30]),
+    (True, [1, 10, 10, 10, 30]),
+])
+def test_ppg_numeric_labels_and_scaled_counters(tmp_path, expand, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '"count = 4"\n"count *= 3"\n"count /= (2 + 2)"\n'
+        '1u\ngoto 2\n99u\n2 10u\nlo to 2 times count\n'
+        '3\n30u\nexit\nph1=0 1\n2 3\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    assert viewer.pulseProgramStructure["rf_phase_lists"][("ph1", 0)] == [0, 90, 180, 270]
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == expected
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_topspin_counter_registers_change_and_reset(tmp_path, expand):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        '1u iu2\nif "l2 == 3" goto decrement\n99u\n'
+        'decrement, 2u du2\nif "l2 == 2" goto increment\n99u\n'
+        'increment, 3u iu2\n4u ru2\nif "l2 == 2" goto finish\n99u\n'
+        'finish, 5u\nlo to finish times 1\nexit\n'
+    )
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
+                                                    {"L": "(3)\n0 0 2"}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    events = viewer.build_full_ppg_schematic_events()
+    assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == [1, 2, 3, 4, 5]
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

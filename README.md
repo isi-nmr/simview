@@ -77,6 +77,16 @@ SIMVIEW_ERROR_LOG=/path/to/file /path/to/script/run_simview.sh
 
 When ParaVision launches the wrapper, choose **Signal Viewer** to load the simulated channels or **Full PPG** to open the compiled pulse-program schematic without loading the recorded signals.
 
+### Pulse-program flow control
+
+The syntax references are ParaVision 360 *Programming & Administration
+Manual* §4.11.2.8 and TopSpin *Pulse Programming* chapters 8 and 9.
+Full PPG recognizes numeric and named labels, counted loops, supported
+parameter conditions and jumps, integer assignments with `=`, `+=`, `-=`,
+`*=`, and `/=`, and TopSpin's `iu`, `du`, and `ru` counter commands.
+The preview reports unresolved conditions and stops at its instruction limit.
+Hardware-triggered branches require input from the scanner or a capture.
+
 ## AlmaLinux / Qt Notes
 - On AlmaLinux, especially over remote connections, Qt may fail to start with an `xcb` or `libxcb-cursor.so.0` error
 - Install the missing system package:

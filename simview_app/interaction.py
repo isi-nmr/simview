@@ -2593,7 +2593,7 @@ class InteractionMixin:
 
     def get_ppg_duration_token(self, text: str) -> str | None:
         """Return the duration field preceding a PPG action."""
-        body = re.sub(r"^\s*[A-Za-z_]\w*\s*,\s*", "", text).strip()
+        body = re.sub(r"^\s*\w+\s*,\s*", "", text).strip()
         match = re.match(rf"([A-Za-z_]\w*(?:\[\d+\])?|{_PPG_TIME.pattern})(?=\s|;|$)", body, re.IGNORECASE)
         return match.group(1) if match else None
 

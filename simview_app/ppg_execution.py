@@ -6,7 +6,7 @@ import re
 
 from .ppg_gradients import with_gradient_list_indices
 from .ppg_loops import (
-    ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, collect_ppg_loops, counter_references, integer_value,
+    ALIAS, ASSIGNMENT, COUNTED, INDEX_ASSIGNMENT, collect_ppg_loops, counter_instructions, counter_references, integer_value,
 )
 from .ppg_phases import phase_pointer_changes
 
@@ -75,6 +75,7 @@ def fold_counter_blocks(records, parameters, counter_lists):
     counters = set(counter_lists)
     counters.update(match[1] for code in codes
                     if (match := ASSIGNMENT.fullmatch(code) or ALIAS.fullmatch(code)))
+    counters.update(name for code in codes for name, _ in counter_instructions(code))
 
     def counter_operand(token):
         return token in counters or integer_value(token, parameters, {}, {}) is not None
@@ -199,8 +200,18 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     if not branches and not jumps:
         return records, False
-    assignments = {index: match.groups() for index, code in enumerate(codes)
-                   if (match := ASSIGNMENT.fullmatch(code))}
+    register_updates = {index: updates for index, code in enumerate(codes)
+                        if (updates := tuple(counter_instructions(code)))}
+    assignments = {}
+    for index, code in enumerate(codes):
+        if match := ASSIGNMENT.fullmatch(code):
+            name, operation, expression = match.groups()
+            if operation:
+                # Normalize the update for dependency tracking and repeat detection.
+                operand = expression.strip()
+                operand = operand if operand.isdecimal() else f"({operand})"
+                expression = f"{name} {operation} {operand}"
+            assignments[index] = name, expression
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
                    *(name for left, _, right, _ in jumps.values() for name in (left, right) if name)]
     tracked = counter_references(expressions, aliases)
@@ -368,6 +379,18 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 expanded.append(record)
             if codes[index].casefold() == "exit":
                 return expanded, False
+        for name, operation in register_updates.get(index, ()):
+            if operation == "r":
+                initial = integer_value(name, parameters, {}, {})
+                if initial is None:
+                    raise ValueError(f"Unresolved initial counter {name} at {record['source']}:{record['line']}")
+                runtime[name] = initial
+                iteration = None
+            else:
+                change = 1 if operation == "i" else -1
+                runtime[name] = value(name, record) + change
+                if iteration:
+                    iteration.counters[name] = iteration.counters.get(name, 0) + change
         for name, mode in pointer_changes.get(index, ()):
             if mode == "store":
                 saved_positions[name] = counter_positions[name]
