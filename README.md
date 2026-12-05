@@ -167,8 +167,10 @@ ramp time on the timing row. Both `shim_ramp` and the older
 ParaVision's `grad_zero_for_gs` sets the named gradient lists to zero
 in 1D setup scans. `SETUP_GOTO` marks the end of one displayed setup cycle.
 An explicit `rps_coord` in an `xyzb0` command rotates its three gradient
-components using `ACQ_GradientMatrix`. The fourth, B0 component is separate
-from the three plotted gradient axes.
+components using `ACQ_GradientMatrix`. The fourth component appears on
+the B0 row in pulse-program units and follows the selected loop iteration.
+B0 holds its final value until another B0 command and appears in packed
+EPI readouts when the fourth waveform is available.
 In `1u grad_shape<100u>{...}`, the next pulse-program instruction begins
 after `1u` while the gradient samples span `100u`. The waveform holds its
 final value until another gradient command takes over.

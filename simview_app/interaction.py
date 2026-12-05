@@ -90,7 +90,8 @@ _RF_PHASE_COLOR = "#0f766e"
 _ADC_COLOR = "#1d4ed8"
 _PPG_FREQUENCY_COLOR = "#0e7490"
 _SCHEMATIC_LANES = {"RF": _RF_LANE, "RF phase": _RF_PHASE_LANE, "Gx": 3.0, "Gy": 2.0, "Gz": 1.0, "ADC": 0.0}
-_PPG_CHANNELS = ("RF", "RF phase", "Gx", "Gy", "Gz", "ADC")
+_PPG_CHANNELS = ("RF", "RF phase", "Gx", "Gy", "Gz", "B0", "ADC")
+_PPG_B0_COLOR = "#a864b4"
 _PPG_GRADIENTS = ("Gx", "Gy", "Gz")
 _PPG_GRADIENT_COLORS = ("#15803d", "#dc2626", "#2563eb")
 _PPG_GRADIENT_LANE_HEIGHT = 0.42
@@ -514,6 +515,7 @@ class InteractionMixin:
             ("RF phase", _RF_PHASE_COLOR, 2, Qt.PenStyle.SolidLine),
             *((axis, color, 2, Qt.PenStyle.SolidLine)
               for axis, color in zip(_PPG_GRADIENTS, _PPG_GRADIENT_COLORS, strict=True)),
+            ("B0", _PPG_B0_COLOR, 2, Qt.PenStyle.SolidLine),
             ("ADC", _ADC_COLOR, 3, Qt.PenStyle.SolidLine),
             ("Frequency offset", _PPG_FREQUENCY_COLOR, 2, Qt.PenStyle.SolidLine),
             ("Placeholder", _PPG_PLACEHOLDER_COLOR, 2, Qt.PenStyle.DashLine),
@@ -635,6 +637,7 @@ class InteractionMixin:
                     toggle_loop=toggle_loop,
                     events=events,
                 )
+                legend_entries["B0"].setVisible("B0" in schematic.cursor_lanes)
                 if live:
                     notes = self.pulseProgramStructure.get("source_preprocessing_notes", ())
                     dialog.ppg_execution_notice.setText("\n".join((self.execution_status, *notes)))
@@ -1582,7 +1585,7 @@ class InteractionMixin:
             for axis in reversed(gradients):
                 lanes[axis] = position
                 position += 1.0
-        for channel in ("RF phase", "RF"):
+        for channel in ("B0", "RF phase", "RF"):
             if channel in shown:
                 lanes[channel] = position
                 position += 1.0
@@ -1801,9 +1804,10 @@ class InteractionMixin:
         )
         receivers = sorted({"rx1" if event["topspin_receiver"] == "job0" else event["topspin_receiver"]
                             for event in events if event.get("topspin_acquisition")})
-        lanes, ticks = self.ppg_channel_layout(
-            _PPG_CHANNELS if shown_channels is None else shown_channels, combine_gradients, receivers,
-        )
+        shown = set(_PPG_CHANNELS if shown_channels is None else shown_channels)
+        if not any("b0_samples" in event for event in events):
+            shown.discard("B0")
+        lanes, ticks = self.ppg_channel_layout(shown, combine_gradients, receivers)
         self.configure_schematic_lanes(plot, ticks)
         plot.cursor_lanes = lanes
         highest_lane = max(lanes.values(), default=0.0)
@@ -1864,7 +1868,9 @@ class InteractionMixin:
         last_gradient = next(((event, start) for event, start, _ in reversed(scheduled)
                               if event["kind"] in {"gradient", "epi_readout"} or "parallel_gradient" in event), None)
         gradient_end = last_gradient[1] + (last_gradient[0].get("gradient_shape_duration") or 0.) if last_gradient else 0.
-        end = max(physical_edges[-1], max(parallel_clock.values(), default=0.0), adc_end, gradient_end)
+        b0_updates = [(event, start, end) for event, start, end in scheduled if "b0_samples" in event]
+        b0_end = (b0_updates[-1][1] + (b0_updates[-1][0].get("gradient_shape_duration") or 0.)) if b0_updates else 0.
+        end = max(physical_edges[-1], max(parallel_clock.values(), default=0.0), adc_end, gradient_end, b0_end)
         if end > physical_edges[-1]:
             display_edges.append(display_edges[-1] + (end - physical_edges[-1]) / _PPG_SECONDS_PER_UNIT)
             physical_edges.append(end)
@@ -1973,6 +1979,8 @@ class InteractionMixin:
         placeholder_pen = pg.mkPen(_PPG_PLACEHOLDER_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
         unresolved_height = 0.12
         event_times = set()
+        if "B0" in lanes:
+            event_times.update(self.render_ppg_b0(plot, b0_updates, display_time, lanes["B0"], physical_edges[-1]))
         applied_phases = {}
         repeated_pulses = Counter((event["source"], event["line"]) for event in events if event["kind"] == "rf")
 
@@ -2510,6 +2518,69 @@ class InteractionMixin:
         for curve, lane, x, relative in traces:
             curve.setData(x, lane + relative * (_PPG_GRADIENT_LANE_HEIGHT / peaks[lane]))
         return peaks
+
+    def render_ppg_b0(self, plot, updates, display_time, lane, end):
+        """Draw the independent field correction in pulse-program units."""
+        scale = max((np.max(np.abs(finite), initial=0.)
+                     for event, _, _ in updates if (data := event["b0_samples"]) is not None
+                     and (finite := data[np.isfinite(data)]).size), default=0.) or 1.
+        pen = pg.mkPen(_PPG_B0_COLOR, width=1.1)
+        edges = set()
+
+        def draw(times, values, event, *, step=True):
+            x = display_time(times)
+            resolved = values is not None
+            y = lane + (_PPG_GRADIENT_LANE_HEIGHT * np.asarray(values) / scale if resolved else np.full(len(times), .12))
+            line = plot.plot(x, y, pen=pen if resolved else pg.mkPen(
+                _PPG_PLACEHOLDER_COLOR, width=1.1, style=Qt.PenStyle.DashLine), stepMode="right" if step else None)
+            line.setToolTip(f"B0 correction · {'Programmed units' if resolved else 'Unavailable'}\n"
+                            f"Source: {event['source']}:{event['line']}\n{event['text']}")
+            cursor_samples(line, "B0", x, values if resolved else "Unresolved", step=step)
+
+        state = 0.
+        for index, (event, start, stop) in enumerate(updates):
+            following = updates[index + 1][1] if index + 1 < len(updates) else end
+            if following <= start:
+                continue
+            edges.add(start)
+            data = event["b0_samples"]
+            command = event.get("gradient_command")
+            length = event.get("gradient_shape_duration", stop - start)
+            if command in ("grad_ramp", "grad_off"):
+                ramps = self.pulseProgramStructure.get("gradient_ramp_durations")
+                length = event.get("gradient_ramp_duration", ramps[0] if ramps else stop - start)
+            length = length if length is not None and length > 0 else 0.
+            stop = min(start + length, following)
+            if data is None or not np.isfinite(data).any():
+                state = None
+                draw([start, following], None, event)
+                continue
+            if command in ("grad_ramp", "grad_off"):
+                target = float(data[np.nanargmax(np.abs(data))])
+                initial = state
+                if stop <= start:
+                    state = target
+                elif initial is None:
+                    state = target if stop >= start + length else None
+                    draw([start, stop], None, event)
+                else:
+                    state = initial + (target - initial) * (stop - start) / length
+                    draw([start, stop], [initial, state], event, step=False)
+            else:
+                if data.ndim > 1:
+                    data = data[np.argmax(np.max(np.abs(data), axis=-1))]
+                if length:
+                    times = (start + event["gradient_time"] - event["start"] if "gradient_time" in event
+                             else start + np.arange(data.size) * length / data.size)
+                    count = max(1, int(np.searchsorted(times, stop, side="left")))
+                    state = float(data[count - 1])
+                    draw(np.r_[times[:count], stop], np.r_[data[:count], state], event)
+                else:
+                    state = float(data[-1])
+            edges.add(stop)
+            if stop < following:
+                draw([stop, following], [state, state] if state is not None else None, event)
+        return edges
 
     def render_ppg_rf_pulse(
         self, plot: pg.PlotWidget, event: dict, left: float, right: float, caption: str,

@@ -564,11 +564,27 @@ def _gcon_gradient_function_factors(
 def _read_shaped_gradient_vectors(
     sections: dict[str, str], function_factors: Callable[[int], _GconFunctionFactors | None],
 ) -> list[np.ndarray]:
-    """Read the compiled XYZ samples for shaped Gcon vector points, in program order."""
+    """Read the compiled XYZB0 samples for shaped Gcon vector points, in program order."""
     # The XYZB0 vector in this table names three gradient channels and B0.
     axes = re.search(r"\b0:\s*0,\s*1,\s*2,\s*3\b", sections.get("GradientVectors", ""))
     if not axes:
         return []
+
+    def samples_for_axis(row, sample_count):
+        delay, delay_index, _, base, first, count, first_sample, sample_relations = row
+        if float(delay) or int(delay_index):
+            return None
+        values = np.full(sample_count, float(base))
+        for relation_start, relation_count in ((first, count), (first_sample, sample_relations)):
+            for index in range(int(relation_start), int(relation_start) + int(relation_count)):
+                factors = function_factors(index)
+                if factors is None or any(samples.size not in {1, sample_count} for _, samples in factors):
+                    return None
+                term = np.ones(sample_count)
+                for _, samples in factors:
+                    term *= samples
+                values += term
+        return values if np.isfinite(values).all() else None
 
     vectors = []
     points = sections.get("GradientVectorPoints", "")
@@ -588,24 +604,13 @@ def _read_shaped_gradient_vectors(
         sample_count = int(rows[0][2])
         if not sample_count or any(int(row[2]) != sample_count for row in rows):
             return []
-        vector = np.zeros((3, sample_count))
-        for axis, (delay, delay_index, _, base, first, count, first_sample, sample_relations) in enumerate(rows[:3]):
-            if float(delay) or int(delay_index):
-                return []
-            values = vector[axis]
-            values[:] = float(base)
-            for relation_start, relation_count in ((first, count), (first_sample, sample_relations)):
-                for index in range(int(relation_start), int(relation_start) + int(relation_count)):
-                    factors = function_factors(index)
-                    if factors is None or any(samples.size not in {1, sample_count} for _, samples in factors):
-                        return []
-                    term = np.ones(sample_count)
-                    for _, samples in factors:
-                        term *= samples
-                    values += term
-        if not np.isfinite(vector).all():
+        xyz = [samples_for_axis(row, sample_count) for row in rows[:3]]
+        if any(values is None for values in xyz):
             return []
-        vectors.append(vector * 100.0)
+        b0 = samples_for_axis(rows[3], sample_count)
+        vectors.append(np.stack(xyz if b0 is None else [*xyz, b0]) * 100.0)
+    if any(vector.shape[0] == 3 for vector in vectors):
+        return [vector[:3] for vector in vectors]
     return vectors
 
 
@@ -797,7 +802,7 @@ def build_compiled_epi_waveform(
 
     cursor = setup
     times = [np.array([0.0])] if setup > 0 else []
-    values = [np.zeros((3, 1))] if setup > 0 else []
+    values = [np.zeros((vectors[0].shape[0], 1))] if setup > 0 else []
     for delay, samples in prefix + loop_body * int(repeat_count) + suffix:
         sample_count = samples.shape[1]
         times.append(cursor + np.arange(sample_count) * (delay / sample_count))
@@ -805,10 +810,12 @@ def build_compiled_epi_waveform(
         cursor += delay
     times.append(np.array([duration]))
     values.append(values[-1][:, -1:])
+    waveforms = np.concatenate(values, axis=1)
     return {
         "duration": duration,
         "gradient_time": np.concatenate(times),
-        "gradient_values": np.concatenate(values, axis=1),
+        "gradient_values": waveforms[:3],
+        **({"b0_samples": waveforms[3]} if waveforms.shape[0] == 4 else {}),
         "gradient_shape_durations": shape_durations,
         "gradient_train_duration": train_end - setup,
         "acquisition_windows": [(setup + before_sampling, setup + before_sampling + sampling)],

@@ -2598,7 +2598,7 @@ def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleave
 
     text = ("define list<grad_scalar> PVM_TrajInt1r\n"
             "define list<grad_shape> shape = {0.5, 1}\n"
-            "readout, 100u grad_shape<xyzb0, rps_coord>{PVM_TrajInt1r*shape(),0,0,500*shape()}\n"
+            "readout, 100u grad_shape<xyzb0, rps_coord>{PVM_TrajInt1r*shape(),0,0,10*PVM_TrajInt1r*shape()}\n"
             "100u grad_shape<xyzb0, magnet_coord>{PVM_TrajInt1r*shape(),0,0,500*shape()}\n"
             "100u grad_shape<xyzb0>{PVM_TrajInt1r*shape(),0,0,500*shape()}\n"
             "PVM_TrajInt1r.inc\nlo to readout times 2\n")
@@ -2618,6 +2618,9 @@ def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleave
     loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
     viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
     assert endpoints() == [[0, 0, -40], [40, 0, 0], [40, 0, 0]]
+    for event, b0 in zip([event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"],
+                         [[200, 400], [250, 500], [250, 500]], strict=True):
+        assert event["b0_samples"].tolist() == b0
 
 
 def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):

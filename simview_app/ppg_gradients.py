@@ -303,17 +303,20 @@ def with_gradient_list_indices(records, parameters, names):
 
 
 def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None,
-                     vector_lists=()):
+                     vector_lists=(), b0=False):
     """Evaluate axis expressions or one vector expression with a sample axis."""
     match = SHAPED_GRADIENT.search(text.partition(";")[0])
     if not match:
         return None
     qualifiers = {option.strip().casefold() for option in (match[1] or "").split(",")}
     components = match[2].split(",")
-    if len(components) == 4 and "xyzb0" in qualifiers:
-        components = components[:3]
-    vector_expression = len(components) == 1 and VECTOR_USE.search(components[0]) is not None
-    if not vector_expression and len(components) != 3:
+    has_b0 = len(components) == 4 and "xyzb0" in qualifiers
+    if b0 and not has_b0:
+        return None
+    if has_b0:
+        components = components[3:] if b0 else components[:3]
+    vector_expression = not b0 and len(components) == 1 and VECTOR_USE.search(components[0]) is not None
+    if not (b0 or vector_expression) and len(components) != 3:
         return None
     list_indices = list_indices or {}
     dimensions = dimensions or {}
@@ -380,7 +383,20 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
                 samples = np.stack(np.broadcast_arrays(*values))
     except (FloatingPointError, IndexError, SyntaxError, ValueError, ZeroDivisionError):
         return None
-    return samples if np.isfinite(samples).all() else None
+    return (samples[0] if b0 else samples) if np.isfinite(samples).all() else None
+
+
+def b0_waveforms(text, parameters, dimensions, indices, lists, pointers):
+    shapes = [gradient_samples(text, parameters, dimensions=dimensions, iteration=index,
+                               indexed_lists=lists, list_indices=pointers, b0=True) for index in indices]
+    if any(shape is None for shape in shapes):
+        return None
+    if len(shapes) == 1:
+        return shapes[0]
+    try:
+        return np.stack(np.broadcast_arrays(*shapes))
+    except ValueError:
+        return None
 
 
 def gradient_matrix(parameters, list_indices, options):
@@ -409,6 +425,7 @@ class ProgramGradientView:
         if not self.pulseProgramStructure.get("source_program"):
             return events
         parameters = self.pulseProgramStructure["parameters"]
+        dimensions = self.pulseProgramStructure.get("parameter_dimensions")
         vector_lists = self.pulseProgramStructure.get("gradient_vector_lists", ())
         for event in events:
             if track := event.get("parallel_gradient"):
@@ -421,17 +438,27 @@ class ProgramGradientView:
             command = event.get("gradient_command")
             if command in ("grad_ramp", "grad_off", "groff") and BARE_TRANSITION.match(event["text"]):
                 event.update(duration=0.0, duration_token=None)
+            qualifiers = {option.casefold() for option in event.get("gradient_options", ())}
+            has_b0 = "xyzb0" in qualifiers
+            if command == "grad_off" and has_b0:
+                event["b0_samples"] = np.zeros(1)
             if command not in ("grad_ramp", "grad_shape"):
                 continue
             indices = event.get("phase_encode_indices", [0])
             lists = event.get("indexed_gradient_lists", ())
             pointers = event.get("gradient_list_indices")
             registers = event.get("runtime_gradient_registers")
+            event_parameters = ChainMap(registers, parameters) if registers else parameters
             matrix_pointers = event.get("loop_list_indices", pointers)
-            matrix = gradient_matrix(parameters, matrix_pointers,
-                                     (option.casefold() for option in event["gradient_options"]))
+            matrix = gradient_matrix(parameters, matrix_pointers, qualifiers)
             if command == "grad_ramp":
                 components = event["gradient_components"]
+                if has_b0 and len(components) == 4:
+                    event["b0_samples"] = np.asarray([
+                        self.resolve_ppg_gradient_component(components[3], 0, index, indexed_lists=lists,
+                                                            list_indices=pointers, registers=registers) for index in indices
+                    ], dtype=float)
+                    components = components[:3]
                 components = components * 3 if len(components) == 1 else components
                 if (matrix is not None or registers) and len(components) == 3:
                     logical = np.asarray([
@@ -446,11 +473,12 @@ class ProgramGradientView:
                         logical = np.where(unknown, np.nan, known)
                     event["programmed_gradient_targets"] = logical
                 continue
+            if has_b0:
+                event["b0_samples"] = b0_waveforms(event["text"], event_parameters, dimensions, indices, lists, pointers)
             if "compiled_gradient_samples" in event:
                 continue
-            event_parameters = ChainMap(registers, parameters) if registers else parameters
             waveforms = [
-                gradient_samples(event["text"], event_parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                gradient_samples(event["text"], event_parameters, dimensions=dimensions,
                                  iteration=index, indexed_lists=lists,
                                  list_indices=pointers, vector_lists=vector_lists)
                 for index in indices
@@ -503,6 +531,7 @@ class ProgramGradientView:
                for name in advanced & symbols):
             return result
         waveforms = []
+        b0 = []
         for record, code in shaped:
             if record.get("runtime_gradient_registers"):
                 return result
@@ -517,8 +546,17 @@ class ProgramGradientView:
             matrix = gradient_matrix(parameters, record.get("loop_list_indices", pointers),
                                      (qualifier.strip().casefold() for qualifier in qualifiers))
             waveforms.append(waveform if matrix is None else matrix @ waveform)
+            b0.append(gradient_samples(
+                code, parameters, dimensions=self.pulseProgramStructure.get("parameter_dimensions"),
+                list_indices=pointers, b0=True,
+            ))
         if not waveforms:
             return result
+        if all(samples is not None and samples.size in (1, xyz.shape[-1]) for samples, xyz in zip(b0, waveforms, strict=True)):
+            waveforms = [
+                np.vstack((xyz, np.broadcast_to(samples, (xyz.shape[-1],))))
+                for xyz, samples in zip(waveforms, b0, strict=True)
+            ]
         structure = {**self.pulseProgramStructure, "gradient_vectors": waveforms}
         waveform = build_compiled_epi_waveform(structure, block)
         if waveform is None:

@@ -1765,6 +1765,28 @@ def test_full_ppg_shim_ramp_preserves_the_held_imaging_gradient(qapp):
         plot.close()
 
 
+def test_full_ppg_b0_shape_holds_through_gradient_only_commands_and_turns_off(qapp):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    program = ("define list<grad_shape> shape = {0.5, 1}\n"
+               "10u grad_shape<xyzb0,100u>{0,0,0,20*shape()}\n"
+               "120u grad_ramp<magnet_coord,0u>{20,0,0}\n"
+               "30u grad_off<xyzb0,20u>\n50u\nexit\n")
+    gui.pulseProgramStructure = evaluate_program(program_records(program, Path("Trajectory.mod")), {}, "Trajectory.mod")
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        lane = plot.cursor_lanes["B0"]
+        for time, expected in ((20, "10"), (75, "20"), (120, "20"), (140, "10"), (170, "0")):
+            x = plot.cursor_x_from_time(time * 1e-6)
+            assert waveform_values_at(plot, x, lane + .1)[1] == {"B0": expected}
+        assert plot.cursor_time_from_x(1e6) == pytest.approx(210e-6)
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional", shown_channels={"Gx"})
+        assert "B0" not in plot.cursor_lanes
+    finally:
+        plot.close()
+
+
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
     gui = GUIapp.__new__(GUIapp)
     gui.channels = []

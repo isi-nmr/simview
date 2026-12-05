@@ -21,6 +21,7 @@ def test_compiled_epi_builds_the_gradient_train_without_xml(tmp_path: Path) -> N
     ]
     # The first ramp's Y shape is scaled by a second, constant shape.
     relations[5] = "5: 2 1 0.2 16\n"
+    relations[7] = "7: 2 1 0.03 -1\n"
     relations.append("16: 5 4 0.5 -1\n")
     (tmp_path / "_GCube.output").write_text(
         "Gcon: GradientVectorPoints\n---\n" + "".join(vectors)
@@ -69,6 +70,7 @@ def test_compiled_epi_builds_the_gradient_train_without_xml(tmp_path: Path) -> N
         waveform["gradient_values"][1], [0, 0, 0, -5, 5, 0, 0, -5, 5, 0, 0, 0, 0, 0],
     )
     assert not np.any(waveform["gradient_values"][2])
+    np.testing.assert_allclose(waveform["b0_samples"], [0, 0, 0, -3, 3, 0, 0, -3, 3, 0, 0, 0, 0, 0])
 
     gui = InteractionMixin()
     gui.pulseProgramStructure = structure
@@ -87,3 +89,4 @@ def test_compiled_epi_builds_the_gradient_train_without_xml(tmp_path: Path) -> N
     assert readout["kind"] == "epi_readout" and loop["kind"] == "loop"
     assert loop["expanded"] and loop["count"] == 2
     np.testing.assert_array_equal(readout["gradient_values"], waveform["gradient_values"])
+    np.testing.assert_array_equal(readout["b0_samples"], waveform["b0_samples"])
