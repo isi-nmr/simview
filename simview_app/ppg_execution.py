@@ -552,7 +552,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 schedule_loop, coordinates = record.get("topspin_mc_schedule", (None, {}))
                 for group, point in points:
                     if group in coordinates:
-                        runtime[point] = coordinates[group][counted_state(mc_loops[schedule_loop])[0]]
+                        entries = coordinates[group]
+                        runtime[point] = 0 if entries is None else entries[counted_state(mc_loops[schedule_loop])[0]]
                         continue
                     if group not in mc_loops:
                         raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")

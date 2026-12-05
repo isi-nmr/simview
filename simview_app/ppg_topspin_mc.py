@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
+import math
 import re
 
 
@@ -36,6 +37,8 @@ def sampling_mode(parameters):
         return "nus"
     if mode in {"1", "1.0", "full(points)", "full (points)"}:
         return "full"
+    if mode in {"3", "3.0", "projection spectroscopy"}:
+        return "projection"
     raise ValueError(f"Unsupported TopSpin sampling mode {mode}")
 
 
@@ -90,18 +93,20 @@ def indexed_calculation(action):
     raise ValueError(f"Unsupported {operation} calculation target")
 
 
-def calculation_record(source, group, target, expression, points):
+def calculation_record(source, group, target, expression, points, delay_scale):
     kind, separator, name = target.partition(":")
     base = None if separator else f"__simview_mc_base_{group}_{target}"
     assignment = f"__simview_mc_{kind}_{group}_{name}" if separator else target
     if base:
+        if target.startswith("d") and delay_scale != 1:
+            expression = f"({expression}) * {delay_scale:.16g}"
         expression = f"{base} + {expression}"
     return {**source, "text": f'"{assignment} = {expression}"',
             "topspin_mc_point": (target, base, points),
             **({f"topspin_mc_{kind}": name} if separator else {})}
 
 
-def mc_actions(arguments, record, group):
+def mc_actions(arguments, record, group, delay_scale=1):
     commands, calculations = [], []
     for action in split_mc_terms(arguments, " &\t\r\n"):
         if not action:
@@ -109,7 +114,8 @@ def mc_actions(arguments, record, group):
         if calculation := indexed_calculation(action):
             target, step = calculation
             point = f"__simview_mc_point_{group}"
-            calculations.append(calculation_record(record, group, target, f"{point} * ({step.strip()})", ((group, point),)))
+            calculations.append(calculation_record(record, group, target, f"{point} * ({step.strip()})",
+                                                   ((group, point),), delay_scale))
         elif COMMAND.fullmatch(action) or PHASE_ACTION.fullmatch(action) or PHASE_RESET.fullmatch(action):
             commands.append(action)
         else:
@@ -166,7 +172,7 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
 
 
 def phase_sensitive_stages(source, group, dimension, clause, arguments, parameters, phase_bases, *,
-                           multidimensional, sampling):
+                           multidimensional, sampling, delay_scale):
     raw_mode = parameters.get(f"FnMODE{dimension}")
     mode = (PHASE_MODES.get(raw_mode) if isinstance(raw_mode, (int, float))
             else str(raw_mode).casefold().replace("_", "-"))
@@ -184,7 +190,7 @@ def phase_sensitive_stages(source, group, dimension, clause, arguments, paramete
     points = tuple((name, name) for name in (outer, inner) if name)
     # TD=1 intentionally measures just the first phase of a pair.
     terms, commands, weights = phase_sensitive_terms(arguments, mode, outer, inner, phase_bases)
-    calculations = [calculation_record(source, group, target, " + ".join(expression), points)
+    calculations = [calculation_record(source, group, target, " + ".join(expression), points, delay_scale)
                     for target, expression in terms.items()]
 
     stages = []
@@ -229,7 +235,38 @@ def mc_stage_action(source, action, phase_bases):
     return record
 
 
-def arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, grid_limits):
+def projection_weights(parameters, dimensions):
+    """Convert APSY's angles in indirect status files to Euler coefficients."""
+    if len(dimensions) < 2 or dimensions != list(range(1, len(dimensions) + 1)):
+        raise ValueError("Projection needs consecutive indirect dimensions")
+    weights = {}
+    remaining = 1.0
+    for axis in dimensions[1:]:
+        angle = parameters.get(f"ProjAngle{axis}")
+        if not isinstance(angle, (int, float)) or not 0 <= angle <= 90:
+            raise ValueError(f"Missing or invalid projection angle in F{axis} status")
+        radians = math.radians(angle)
+        weight = remaining * math.sin(radians)
+        weights[axis - 1] = 0 if abs(weight) < 1e-12 else weight
+        remaining *= math.cos(radians)
+    weights[dimensions[-1]] = 0 if abs(remaining) < 1e-12 else remaining
+    return weights
+
+
+def arrange_projection(stages, points, calculations, group, projected_td, weights):
+    acquisitions_per_point = math.prod(int(stage.count) for stage in stages)
+    if (not isinstance(projected_td, (int, float)) or not math.isfinite(projected_td)
+            or projected_td <= 0 or projected_td % acquisitions_per_point):
+        raise ValueError("Saved projection TD does not match the quadrature group")
+    count = int(projected_td) // acquisitions_per_point
+    target = f"__simview_mc_{group}_projection"
+    coordinates = {stage.target: range(count) if weights[stage.dimension] else None for stage in points}
+    for calculation in calculations:
+        calculation["topspin_mc_schedule"] = target, coordinates
+    return stages + [McStage(target, str(count), "Projection points", [], sum(stage.weight for stage in points))]
+
+
+def arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, grid_limits, projection):
     if mode == "traditional":
         return stages
     points = [stage for stage in stages if stage.dimension is not None]
@@ -238,6 +275,8 @@ def arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, 
         raise ValueError("Advanced sampling requires indexed mc calculations")
     if mode == "full":
         return inner + points
+    if mode == "projection":
+        return arrange_projection(inner, points, calculations, group, *projection)
     columns = len(points)
     if not schedule or len(schedule) % columns or any(coordinate < 0 for coordinate in schedule):
         raise ValueError("Missing or invalid NUS schedule")
@@ -259,6 +298,14 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
                                mode, schedule, aqseq):
     stages, calculations = [], []
     grid_limits = {}
+    weights = {}
+    projection = None
+    if mode == "projection":
+        dimensions = sorted(dimension for dimension, _, _ in clauses)
+        if interleaves or 0 in dimensions:
+            raise ValueError("Projection preview requires unmodified quadrature loops")
+        weights = projection_weights(parameters, dimensions)
+        projection = parameters.get(f"td{dimensions[-1]}"), weights
     for dimension, clause, arguments in clauses:
         name = f"{group}_{dimension}"
         original_size = parameters.get(f"NusTD{dimension}")
@@ -270,15 +317,17 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
         elif clause in {"PH", "EA"}:
             dimension_parameters = parameters
             if mode != "traditional":
-                if mode == "nus":
-                    if original_size:
-                        dimension_parameters = {**parameters, f"td{dimension}": original_size}
+                if mode == "nus" and original_size:
+                    dimension_parameters = {**parameters, f"td{dimension}": original_size}
+                if mode == "projection":
+                    dimension_parameters = {**parameters, f"td{dimension}": 2 if weights[dimension] else 1}
                 if re.search(r"\b(?:[idr](?:p|d)\d+|[id]grad)\b", arguments, re.I):
                     raise ValueError("Advanced sampling requires indexed mc calculations")
             loops, initial = phase_sensitive_stages(source, name, dimension, clause, arguments, dimension_parameters,
-                                                    phase_bases, multidimensional=len(clauses) > 1, sampling=mode)
+                                                    phase_bases, multidimensional=len(clauses) > 1, sampling=mode,
+                                                    delay_scale=weights.get(dimension, 1))
         elif clause == "QF":
-            commands, initial = mc_actions(arguments, source, name)
+            commands, initial = mc_actions(arguments, source, name, delay_scale=weights.get(dimension, 1))
             actions = [command for command in commands if command.casefold() != "zd"]
             loops = [McStage(name, f"td{dimension}", f"F{dimension}", actions, dimension=dimension)]
         else:
@@ -292,7 +341,7 @@ def expand_indirect_dimensions(source, start, carrier, group, clauses, interleav
             stages.extend(inner_loops)
         stages.extend(loops)
         calculations.extend(initial)
-    stages = arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, grid_limits)
+    stages = arrange_sampling_stages(stages, calculations, mode, schedule, group, aqseq, grid_limits, projection)
 
     label = LABEL.match(start["text"])
     rest = start["text"][label.end():].partition(";")[0].split(maxsplit=1)

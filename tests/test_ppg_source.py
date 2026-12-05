@@ -857,6 +857,47 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
         assert sum(bool(event.get("adc_gate")) for event in viewer.build_full_ppg_schematic_events()) == 4
 
 
+@pytest.mark.parametrize(("angles", "total", "expected"), [
+    ((30,), 12, [[5, 10], [10, 10 + 20 * 3 ** .5 / 2], [15, 10 + 40 * 3 ** .5 / 2]]),
+    ((90,), 6, [[5, 10], [15, 10], [25, 10]]),
+    ((0,), 6, [[5, 10], [5, 30], [5, 50]]),
+    ((45, 30), 24, [[5, 10, 15], [10, 10 + 20 * (3 / 8) ** .5, 15 + 30 * (3 / 8) ** .5],
+                    [15, 10 + 40 * (3 / 8) ** .5, 15 + 60 * (3 / 8) ** .5]]),
+    ((45, 45, 45, 45), 96, [[5, 10, 15, 20, 25], [5 + 10 / 2 ** .5, 20, 15 + 30 / 8 ** .5, 30, 37.5],
+                           [5 + 20 / 2 ** .5, 30, 15 + 60 / 8 ** .5, 40, 50]]),
+])
+def test_ppg_topspin_saved_projection_scales_simultaneous_delays(tmp_path, angles, total, expected):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    dimension = len(angles) + 1
+    (tmp_path / "acqus").write_text(
+        "##$FnTYPE= 3\n##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n"
+        "##$D= (0..4)\n5e-6 10e-6 15e-6 20e-6 25e-6\n##$IN= (0..4)\n10e-6 20e-6 30e-6 40e-6 50e-6\n"
+        "##$P= (1..5)\n20 20 20 20 20\n")
+    for axis in range(1, dimension + 1):
+        angle = f"##$ProjAngle= {angles[dimension - axis]}\n" if axis > 1 else ""
+        (tmp_path / f"acqu{axis + 1}s").write_text(f"##$TD= {total if axis == dimension else 1}\n##$FnMODE= 4\n{angle}")
+    body = "".join(f"d{axis - 1}\np{axis} ph{axis}\n" for axis in range(1, dimension + 1))
+    clauses = "".join(f"F{axis}PH(calph(ph{axis}), caldel(d{axis - 1}))\n" for axis in range(1, dimension + 1))
+    phases = "".join(f"ph{axis}=0\n" for axis in range(1, dimension + 1))
+    (tmp_path / "pulseprogram").write_text(f"ze\n2 1m\n{body}go=2\n600u mc #0 to 2\n{clauses}exit\n{phases}")
+    viewer = Preview()
+    viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    assert sum(bool(event.get("adc_gate")) for event in events) == total
+    pairs = total // len(expected)
+    delay_names = {f"d{axis}" for axis in range(dimension)}
+    assert [event["duration"] * 1e6 for event in events if event["text"] in delay_names] == pytest.approx(
+        [delay for point in expected for _ in range(pairs) for delay in point])
+    viewer.expand_ppg_loops = False
+    loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("loop_label") == "Projection points")
+    viewer.ppg_loop_iterations = {loop["selection_key"]: 2}
+    actual = [event["duration"] * 1e6 for event in viewer.build_full_ppg_schematic_events() if event["text"] in delay_names]
+    assert actual == pytest.approx(expected[2])
+
+
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_mc_calculated_pointers_control_lists_and_phase(tmp_path, expand):
     class Preview(ProgramExecutionView, InteractionMixin):
