@@ -111,10 +111,12 @@ Parallel receivers that share a pre-scan delay get separate ADC lanes.
 Their acquisition waits overlap. Saved `MULEXPNO` receiver settings supply
 individual gate durations when the linked experiments are available.
 TopSpin `mc` supports standalone `F0`, phase-insensitive `FnQF` clauses,
-and one phase-sensitive `FnPH` dimension. `FnPH` uses the saved `FnMODE`
+and one `FnPH` or `FnEA` dimension. `FnPH` uses the saved `FnMODE`
 for QSEQ, TPPI, States, or States-TPPI. FID and quadrature loops can be
-navigated independently of scan loops. Unsupported clauses and combinations
-are reported at the source line.
+navigated independently of scan loops. Echo and antiecho selections apply
+the corresponding `calgrad` or `calclc` value. Legacy `pN:gpM` commands
+use the saved axis amplitudes and available JCAMP gradient tables.
+Unsupported clauses and combinations are reported at the source line.
 Assignments to delay and pulse variables use the value at each displayed event.
 Timing expressions accept `n`, `u`, `m`, and `s` units, including `ns`, `us`, and `ms`.
 Counted loops take their count at entry. A zero count skips the body when the

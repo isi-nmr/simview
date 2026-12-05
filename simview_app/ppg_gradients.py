@@ -2,14 +2,72 @@
 
 import ast
 import operator
+from pathlib import Path
 import re
 
 import numpy as np
+
+from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
+TOPSPIN_GRADIENT_LIST = re.compile(r"define\s+list\s*<\s*gradient\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
+TOPSPIN_GRADIENT = re.compile(r"(?:(\w+)\s*,\s*)?(p\d+|\d+(?:\.\d+)?[nums]p)\s*:\s*gp(\d+)\s*(\*.*)?", re.I)
+
+
+def read_gradient_table(filename, directories):
+    if not filename or filename in {".", ".."} or Path(filename).name != filename:
+        return []
+    for folder in directories:
+        path = folder / filename
+        if not path.is_file():
+            continue
+        try:
+            source = path.read_text(errors="replace")
+            if not (data := re.search(r"^##XYDATA[^\n]*\n(.*?)(?=^##|\Z)", source, re.M | re.S)):
+                return []
+            values = numeric_values(data[1], float, 1_000_000)
+            count = re.search(r"^##NPOINTS=\s*(\d+)", source, re.M)
+            if (count is None or int(count[1]) == len(values)) and np.isfinite(values).all():
+                return values
+        except (OSError, ValueError):
+            return []
+    return []
+
+
+def prepare_topspin_gradients(records, raw, parameters, directories):
+    """Use JCAMP gradient tables and saved axis amplitudes in the regular shape renderer."""
+    names = set()
+    prepared = []
+    shape_table = raw.get("GPNAM", "")
+    waveform_names = re.findall(r"<([^<>]*)>", shape_table)
+    first_shape = int(header[1]) if (header := INDEXED_ARRAY_HEADER.match(shape_table)) else 0
+    loaded = set()
+    for record in records:
+        code = record["text"].partition(";")[0].strip()
+        if table := TOPSPIN_GRADIENT_LIST.fullmatch(code):
+            if samples := read_gradient_table(table[2], directories):
+                parameters[table[1]] = samples
+                names.add(table[1])
+        elif gradient := TOPSPIN_GRADIENT.fullmatch(code):
+            label, duration, number, factor = gradient.groups()
+            shape = f"__simview_topspin_gp_{number}"
+            index = int(number) - first_shape
+            if 0 <= index < len(waveform_names) and number not in loaded:
+                loaded.add(number)
+                if samples := read_gradient_table(waveform_names[index], directories):
+                    parameters[shape] = samples
+            gain = factor or ""
+            components = ", ".join(f"gp{axis}{number}{gain} * {shape}()" for axis in "xyz")
+            prefix = f"{label}, " if label else ""
+            if duration[0].isdigit():
+                duration = duration[:-1]
+            record = {**record, "text": f"{prefix}{duration} grad_shape<magnet_coord>{{{components}}}",
+                      "source_text": record["text"]}
+        prepared.append(record)
+    return prepared, names
 
 
 def indexed_parameter(node, parameters, dimensions, evaluate):
@@ -64,7 +122,8 @@ def with_gradient_list_indices(records, parameters, names):
     saved = positions.copy()
     result = []
     for record, changes in zip(records, operations, strict=True):
-        result.append({**record, "gradient_list_indices": positions})
+        indices = record.get("runtime_gradient_indices")
+        result.append({**record, "gradient_list_indices": {**positions, **indices} if indices else positions})
         for name, command in changes:
             if name not in positions:
                 continue

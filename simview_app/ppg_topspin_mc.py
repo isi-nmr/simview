@@ -12,8 +12,10 @@ COMMAND = re.compile(r"(?:[idr](?:d|u|pu|pp)\d+|zd)", re.I)
 PHASE_ACTION = re.compile(r"([id])p(\d+)(?:\s*\*\s*(\d+))?", re.I)
 DELAY_ACTION = re.compile(r"([id])d(\d+)", re.I)
 CALCULATED_PHASE = re.compile(r"calph\(\s*(ph\d+)\s*(?:,\s*([^()]+))?\)", re.I)
+CALCULATED_GRADIENT = re.compile(r"calgrad\(\s*(\w+)\s*(?:,\s*([^()]+))?\)", re.I)
+GRADIENT_ACTION = re.compile(r"\b([id])grad\s+(\w+)\b", re.I)
 PHASE_BASE = re.compile(r"(ph\d+)\s*=\s*\(\s*(\d+)\s*\)", re.I)
-PHASE_MODES = {2: "qseq", 3: "tppi", 4: "states", 5: "states-tppi"}
+PHASE_MODES = {2: "qseq", 3: "tppi", 4: "states", 5: "states-tppi", 6: "echo-antiecho"}
 
 
 def mc_clauses(text):
@@ -67,6 +69,7 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
     terms = defaultdict(list)
     for position, part in enumerate(parts):
         point = inner if position == 0 and inner else outer
+        part = GRADIENT_ACTION.sub(lambda match: f"{match[1].casefold()}grad-{match[2]}", part)
         for action in re.split(r"\s*&\s*|\s+(?![^()]*\))", part.strip()):
             if not action:
                 continue
@@ -77,6 +80,12 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
             elif phase := CALCULATED_PHASE.fullmatch(action):
                 target = phase[1].casefold()
                 step = phase[2] or "90"
+            elif gradient := CALCULATED_GRADIENT.fullmatch(action):
+                target = f"gradient:{gradient[1]}"
+                step = gradient[2] or "1"
+            elif gradient := re.fullmatch(r"([id])grad-\s*(\w+)", action, re.I):
+                target = f"gradient:{gradient[2]}"
+                step = "1" if gradient[1].casefold() == "i" else "-1"
             elif delay := DELAY_ACTION.fullmatch(action):
                 target = f"d{delay[2]}"
                 step = f"{'-' if delay[1].casefold() == 'd' else ''}in{delay[2]}"
@@ -105,11 +114,11 @@ def phase_sensitive_terms(arguments, mode, outer, inner, phase_bases):
     return terms
 
 
-def expand_phase_sensitive(source, start, carrier, group, dimension, arguments, parameters, phase_bases):
+def expand_phase_sensitive(source, start, carrier, group, dimension, clause, arguments, parameters, phase_bases):
     raw_mode = parameters.get(f"FnMODE{dimension}")
     mode = (PHASE_MODES.get(raw_mode) if isinstance(raw_mode, (int, float))
             else str(raw_mode).casefold().replace("_", "-"))
-    if mode not in PHASE_MODES.values():
+    if mode not in PHASE_MODES.values() or (mode == "echo-antiecho") != (clause == "EA"):
         raise ValueError("Missing or unsupported FnMODE")
     td = f"td{dimension}"
     size = parameters.get(td)
@@ -124,12 +133,13 @@ def expand_phase_sensitive(source, start, carrier, group, dimension, arguments, 
     calculations = []
     for target, expression in terms.items():
         phase = target.startswith("ph")
-        base = None if phase else f"__simview_mc_base_{group}_{target}"
-        name = f"__simview_mc_offset_{group}_{target}" if phase else target
+        gradient = target.removeprefix("gradient:") if target.startswith("gradient:") else None
+        base = None if phase or gradient else f"__simview_mc_base_{group}_{target}"
+        name = f"__simview_mc_offset_{group}_{gradient or target}" if phase or gradient else target
         expression = " + ".join(([base] if base else []) + expression)
         calculations.append({**source, "text": f'"{name} = {expression}"',
                              "topspin_mc_point": (target, base, points),
-                             "topspin_mc_phase": target if phase else None})
+                             "topspin_mc_phase": target if phase else None, "topspin_mc_gradient": gradient})
 
     label = LABEL.match(start["text"])
     rest = start["text"][label.end():].partition(";")[0].split(maxsplit=1)
@@ -147,7 +157,8 @@ def expand_phase_sensitive(source, start, carrier, group, dimension, arguments, 
     before.append(f"{outer}, {remainder}")
     tail = [{**source, "text": " ".join([work, *tail_options])}, {**source, "text": "0u zd"}]
     if pair:
-        tail.extend(({**source, "text": f"lo to {inner} times 2", "loop_label": "Quadrature",
+        label = "Echo / antiecho" if clause == "EA" else "Quadrature"
+        tail.extend(({**source, "text": f"lo to {inner} times 2", "loop_label": label,
                       "topspin_mc_end": inner}, {**source, "text": work}))
     tail.append({**source, "text": f"lo to {outer} times {td}" + (" / 2" if pair else ""),
                  "loop_label": f"F{dimension}", "topspin_mc_end": outer, "source_text": source["text"]})
@@ -193,10 +204,10 @@ def expand_topspin_mc(records, parameters):
             has_f0 = 0 in dimensions
             if len(dimensions) != len(parsed) or (has_f0 and len(parsed) > 1):
                 raise ValueError("Unsupported combination of mc clauses")
-            if len(parsed) == 1 and parsed[0][1] == "PH":
-                dimension, _, arguments = parsed[0]
+            if len(parsed) == 1 and parsed[0][1] in {"PH", "EA"}:
+                dimension, clause, arguments = parsed[0]
                 start = labels[target]
-                head, tail = expand_phase_sensitive(source, records[start], carrier, index, dimension,
+                head, tail = expand_phase_sensitive(source, records[start], carrier, index, dimension, clause,
                                                     arguments, parameters, phase_bases)
                 phase_entries[start] = head
                 replacements[index] = end, tail

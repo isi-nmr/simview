@@ -416,7 +416,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     tracked.update(counter_references((increment for updates in timing_updates.values()
                                        for _, increment, operation in updates if operation != "r"), aliases))
     tracked.update(name for index, (name, _) in assignments.items()
-                   if re.fullmatch(r"l\d+", name, re.I) or records[index].get("topspin_mc_phase"))
+                   if re.fullmatch(r"l\d+", name, re.I) or records[index].get("topspin_mc_phase")
+                   or records[index].get("topspin_mc_gradient"))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
         additional = dependencies - tracked
@@ -431,6 +432,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     runtime = {}
     temporaries = {}
     phase_offsets = {}
+    gradient_indices = {}
     def value(expression, record, values=None):
         number = integer_value(expression, parameters, aliases, runtime if values is None else values)
         if number is None:
@@ -465,8 +467,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 and not (pointer_changes or pointer_assignments))
 
     def timed_record(record):
-        if phase_offsets:
-            record = {**record, "runtime_phase_offsets": phase_offsets}
         return {**record, "runtime_timing": timing} if timing else record
 
     def publish_timing(names):
@@ -562,6 +562,9 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if offset is None:
                     raise ValueError(f"Unresolved mc phase {phase} at {record['source']}:{record['line']}")
                 phase_offsets = {**phase_offsets, phase: float(offset % 360)}
+            elif gradient := record.get("topspin_mc_gradient"):
+                position = value(expression, record, values)
+                gradient_indices = {**gradient_indices, gradient: position}
             elif name in timed:
                 seconds = numeric_value(expression, parameters, aliases, values)
                 try:
@@ -677,13 +680,20 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     if not record.get("topspin_explicit_adc"):
                         runtime[TOPSPIN_DUMMY_COUNT] = dummies - 1
                         iteration = None
+            state = {}
+            if dummy_scan:
+                state["topspin_dummy"] = True
+            if phase_offsets:
+                state["runtime_phase_offsets"] = phase_offsets
+            if gradient_indices:
+                state["runtime_gradient_indices"] = gradient_indices
             if observe:
-                if not observe(index, counted_state, None, timing, dummy_scan, phase_offsets):
+                if not observe(index, counted_state, None, timing, state):
                     return expanded, True
                 if iteration:
                     iteration.records.append(index)
             else:
-                expanded.append(timed_record({**record, "topspin_dummy": True} if dummy_scan else record))
+                expanded.append(timed_record({**record, **state} if state else record))
             if codes[index].casefold() == "exit":
                 return expanded, False
         if record.get("topspin_scan_finish") and (dummies := runtime.get(TOPSPIN_DUMMY_COUNT, 0)):

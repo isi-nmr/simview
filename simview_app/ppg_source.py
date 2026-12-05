@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from .ppg_acquisition import TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_jobs
+from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
@@ -188,7 +189,7 @@ def read_counter_list(filename, directories):
 
 
 def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None,
-                     counter_list_directories=()):
+                     counter_list_directories=(), gradient_directories=()):
     import numpy as np
 
     # ParaVision uses comment concatenation in its receiver macros.
@@ -216,6 +217,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
         parameters["de"] = pre_scan_delay_us * 1e-6
     records = expand_topspin_acquisition(expand_topspin_mc(records, parameters), parameters)
+    records, gradient_scalars = prepare_topspin_gradients(records, raw, parameters, gradient_directories)
     delays, delay_lists, frequencies = {}, {}, {}
     initial_timing = {}
     counter_lists = {}
@@ -229,7 +231,6 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         counter_lists[name] = entries
 
     gradient_vectors = set()
-    gradient_scalars = set()
     uses_polarity_list = False
     delay_updates = set()
     for record in records:
