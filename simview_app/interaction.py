@@ -22,7 +22,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
 from .ppg_acquisition import ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, attach_receiver_gates
-from .ppg_execution import MAX_INSTRUCTIONS
+from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER
 from .ppg_gradients import gradient_binary, indexed_parameter
 from .ppg_loop_navigation import rf_shape_list_positions, select_loop_records
 from .ppg_loops import ALIAS, collect_ppg_loops, ppg_frequency_offsets, resolve_loop_count
@@ -836,13 +836,10 @@ class InteractionMixin:
                 continue
             text = str(record.get("text", "")).strip()
             lowered = text.lower()
-            exec_begin = re.match(r";\s*exec_begin\s+([A-Za-z_]\w*)", text, re.IGNORECASE)
-            exec_end = re.match(r";\s*exec_end\s+([A-Za-z_]\w*)", text, re.IGNORECASE)
-            if exec_begin:
-                module_stack.append(exec_begin.group(1))
-                continue
-            if exec_end:
-                if module_stack:
+            if marker := MODULE_MARKER.match(text):
+                if marker[1].casefold() == "begin":
+                    module_stack.append(marker[2])
+                elif module_stack:
                     module_stack.pop()
                 continue
             if not text or text.startswith(";") or re.match(r"define\b", lowered) or text in {"{", "}"}:

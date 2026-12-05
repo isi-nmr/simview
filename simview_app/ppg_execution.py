@@ -21,6 +21,7 @@ COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": oper
                "==": operator.eq, "!=": operator.ne}
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
 MAX_INSTRUCTIONS = 4000
+MODULE_MARKER = re.compile(r";\s*exec_(begin|end)\s+([A-Za-z_]\w*)", re.I)
 POINTER_ONLY = re.compile(r"(?:\w+\s*,\s*)?(?:0u\s*)?(?:\w+\.(?:inc|dec|res|store|restore)\s*)*", re.I)
 
 
@@ -487,6 +488,9 @@ class ProgramExecutionView:
     def select_active_ppg_records(self, records, parameters, compiled_lines=()):
         self.unresolved_condition = None
         live = self.pulseProgramStructure.get("execute_counted_loops")
+        if live:
+            records = [record for record in records
+                       if record["text"].partition(";")[0].strip() or MODULE_MARKER.match(record["text"].lstrip())]
         if live and parameters.get("ACQ_scan_type") == "No_Experiment":
             # An idle editor has an assembled scan but no active acquisition.
             parameters = {**parameters, "ACQ_scan_type": "Scan_Experiment"}

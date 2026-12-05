@@ -412,6 +412,28 @@ def test_ppg_zero_count_in_nested_loops_with_same_label(tmp_path, expand, expect
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == expected
 
 
+def test_ppg_comments_do_not_consume_the_preview_budget(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    padding = "; comment on the preparation module\n\n" * 150
+    text = (
+        f"subroutine Prep()\n{{\n{padding}10u\n}}\n"
+        '"l0 = 5"\nrepeat, 1u\nsubr Prep()\nlo to repeat times l0\n30u\nexit\n'
+    )
+    records = expand_subroutines(program_records(text, tmp_path / "demo.ppg", include_blank=True))
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 50)
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_INSTRUCTIONS", 4)
+    events = viewer.build_full_ppg_schematic_events()
+    assert [event["text"] for event in events if event.get("duration")] == ["repeat, 1u", "10u", "30u"]
+    assert next(event["module"] for event in events if event["text"] == "10u") == "Prep"
+    assert "limit" not in viewer.execution_status
+
+
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
@@ -453,7 +475,7 @@ def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkey
     assert timed(events) == sum(expected, [])
     assert gradients(events) == [0, 1, 1]
 
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_INSTRUCTIONS", 24)
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_INSTRUCTIONS", 10)
     events = view.build_full_ppg_schematic_events()
     assert timed(events) == expected[-1]
     assert key not in view.ppg_expanded_loops

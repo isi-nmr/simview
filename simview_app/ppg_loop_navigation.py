@@ -9,6 +9,11 @@ from .ppg_loops import COUNTED, INDEX_ASSIGNMENT, resolve_loop_count, timing_tar
 from .ppg_phases import phase_pointer_changes
 
 MAX_CONDITIONAL_STEPS = 250_000
+NONDISPLAYED_RECORD = re.compile(r'^(?:[{}]$|(?:define|if|else|exit)\b|[";]|\w+\s*(?:=|,$))', re.I)
+
+
+def display_costs(codes):
+    return [int(bool(code := text.strip()) and not NONDISPLAYED_RECORD.match(code)) for text in codes]
 
 
 @dataclass
@@ -118,6 +123,9 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
                                       for end, loop in loops.items())
     if not starts and not forward_jump and not dynamic_timing and not zero_count:
         return records, loops, (), False
+    costs = display_costs(codes)
+    # Bound bookkeeping records separately from instructions eligible for display.
+    record_limit = 4 * MAX_INSTRUCTIONS
 
     gradient_names = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
     phases = {name for name, _ in structure.get("rf_phase_lists", {})}
@@ -165,8 +173,8 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     dynamic_counts = structure.get("variable_loop_counts") or any(loop["runtime_count"] for loop in loops.values())
     if follow_jumps and (dynamic_counts or forward_jump or dynamic_timing or zero_count):
         while True:
-            truncated = select_executed_loop_records(records, structure, starts, selections, expanded,
-                changes, append_record, result, displayed_loops)
+            truncated = select_executed_loop_records(records, structure, starts, selections, expanded, changes,
+                append_record, result, displayed_loops, costs, record_limit)
             if not truncated or not expanded:
                 return result, displayed_loops, rejected, truncated
             key, _ = expanded.popitem()
@@ -193,10 +201,18 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
         active[-1].body.append(index)
 
     def displayed_size(node):
-        size = sum(displayed_size(item) if isinstance(item, Loop) else 1 for item in node.body)
-        return size * (node.count if node.key in expanded else 1)
+        instructions = materialized = 0
+        for item in node.body:
+            cost, size = displayed_size(item) if isinstance(item, Loop) else (costs[item], 1)
+            instructions += cost
+            materialized += size
+        copies = node.count if node.key in expanded else 1
+        return instructions * copies, materialized * copies
 
-    while expanded and displayed_size(root) > MAX_INSTRUCTIONS:
+    while expanded:
+        instructions, materialized = displayed_size(root)
+        if instructions <= MAX_INSTRUCTIONS and materialized <= record_limit:
+            break
         key, _ = expanded.popitem()
         rejected.append(key)
 
@@ -236,7 +252,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
 
 
 def select_executed_loop_records(records, structure, starts, selections, expanded, changes, append_record,
-                                 output, displayed_loops):
+                                 output, displayed_loops, costs, record_limit):
     # A conditional can skip timed records and list operations, so observe the
     # actual execution path while retaining only the requested iterations.
     enclosing = [[] for _ in records]
@@ -250,6 +266,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
 
     state = {}
     openings = {}
+    displayed_instructions = 0
 
     def skip_limit(end, iteration, count):
         if end not in by_end:
@@ -268,8 +285,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                       for slot, (source, offset) in repeat(update, count).items()})
 
     def observe(index, counted_state, delay, timing):
-        if len(output) >= MAX_INSTRUCTIONS:
-            return False
+        nonlocal displayed_instructions
         visible = True
         for end, selected, unfolded in enclosing[index]:
             if not unfolded:
@@ -278,6 +294,10 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                     visible = False
                     break
         if visible:
+            cost = costs[index]
+            if displayed_instructions + cost > MAX_INSTRUCTIONS or len(output) >= record_limit:
+                return False
+            previous_size = len(output)
             for end, _, _ in enclosing[index]:
                 openings.setdefault(end, len(output))
             if index in by_end:
@@ -297,6 +317,8 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                     append_record(index, state, text=delay, timing=timing)
             else:
                 append_record(index, state, text=delay, timing=timing)
+            if len(output) > previous_size:
+                displayed_instructions += cost
         if changes[index]:
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})
         return True
