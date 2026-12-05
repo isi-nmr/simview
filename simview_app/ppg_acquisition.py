@@ -13,6 +13,9 @@ from .ppg_signals import realtime_bits
 from .ppg_timed_lists import NUMBER, SCALAR_EXPRESSION
 
 JOB_RECORD = re.compile(r"\(([^()<>]*),\s*<([^<>]*)>\s*\)")
+FILTER_INFO_RECORD = re.compile(r"\(([^()]+)\)")
+JOB_FIELDS = ("scanSize", "transactionBlocks", "dummyScans", "nTotalScans", "receiverGain", "swh", "nStoredScans", "chanNum")
+FILTER_INFO_FIELDS = ("groupDelay", "compensatedGrpDelay", "waitTime", "dynamicRange", "dataRange")
 ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
 ADC_RINGDOWN = re.compile(r"\badc_init_\s*\(|\(\s*rde1\s+de1\s+adc_\w+", re.I)
 ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
@@ -343,18 +346,47 @@ class ReceiverJob:
         return self.complex_samples / self.sweep_width_hz
 
 
-def receiver_jobs(encoded):
-    """Read the PV360 ACQ_jobs rows while retaining hardware job indices."""
+def receiver_rows(encoded, pattern):
     header = ARRAY_HEADER.match(encoded)
     if not header or not header[1].isdigit():
-        return {}
-    rows = JOB_RECORD.findall(encoded[header.end():])
-    if len(rows) != int(header[1]):
-        return {}
+        return []
+    rows = pattern.findall(encoded[header.end():])
+    return rows if len(rows) == int(header[1]) else []
 
+
+def receiver_numeric_fields(raw):
+    """Expose the numeric columns of PV360 receiver records to PPG expressions."""
+    jobs = receiver_rows(raw.get("ACQ_jobs", ""), JOB_RECORD)
+    filters = receiver_rows(raw.get("ACQ_RxFilterInfo", ""), FILTER_INFO_RECORD)
+    columns = {}
+    for table, rows, fields in (
+        ("ACQ_jobs", (row for row, _ in jobs), JOB_FIELDS),
+        ("ACQ_RxFilterInfo", filters, FILTER_INFO_FIELDS),
+    ):
+        entries = [row.split(",") for row in rows]
+        if not entries or any(len(row) != len(fields) for row in entries):
+            continue
+        for field, column in zip(fields, zip(*entries), strict=True):
+            values = []
+            for value in column:
+                try:
+                    number = float(value)
+                except ValueError:
+                    number = math.nan
+                values.append(number if math.isfinite(number) else None)
+            columns[f"{table}.{field}"] = values
+    for field, target in (("ACQ_jobs.size", "ACQ_jobs.scanSize"),
+                          ("ACQ_RxFilterInfo.minTime", "ACQ_RxFilterInfo.waitTime")):
+        if target in columns:
+            columns[field] = columns[target]
+    return columns
+
+
+def receiver_jobs(encoded):
+    """Read the PV360 ACQ_jobs rows while retaining hardware job indices."""
     jobs = {}
     aliases = {}
-    for index, (numbers, title) in enumerate(rows):
+    for index, (numbers, title) in enumerate(receiver_rows(encoded, JOB_RECORD)):
         fields = numbers.split(",")
         if len(fields) != 8:
             continue

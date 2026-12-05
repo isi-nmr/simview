@@ -119,6 +119,11 @@ the programmed completion delay.
 `SWITCH_` marks the receiver job selection at the start of its delay.
 The marker shows the saved acquisition job's receiver gain when available.
 ADC windows identify their job when a program has multiple receiver jobs.
+ParaVision delay declarations and relations can read indexed numeric
+fields from `ACQ_jobs` and `ACQ_RxFilterInfo`. Filter wait values retain
+their stored microseconds, so the pulse program can convert them to
+seconds as it does on the scanner. The manual's `minTime` spelling
+resolves to the `waitTime` field.
 TopSpin's inline `list<receiverGain>` declarations show the requested gain
 at each logical receiver change. The preview follows the list pointer
 through loops and uses explicit indices without changing that pointer.

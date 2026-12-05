@@ -2595,9 +2595,14 @@ def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
     (tmp_path / "_FCube1.output").write_text("Pulse program output\n")
     (tmp_path / "pulseprogram.precomp").write_text("aq_job0 dwgen_job0\n")
     (tmp_path / "method").touch()
-    (tmp_path / "acqp").write_text("##$ACQ_jobs=( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n##END=\n")
+    (tmp_path / "acqp").write_text(
+        "##$ACQ_jobs=( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)\n"
+        "##$ACQ_RxFilterInfo=( 1 )\n(76.08, 0, 8, 19.87, 31)\n##END=\n"
+    )
     structure = read_pulse_program_structure(str(tmp_path), "demo.ppg")
     assert structure["receiver_jobs"]["job0"].duration == pytest.approx(100e-6)
+    assert structure["parameters"]["ACQ_RxFilterInfo.waitTime"] == [8.]
+    assert structure["parameters"]["ACQ_jobs.swh"] == [1e6]
 
 
 def test_compiled_program_listing_keeps_print_message_and_source_position(tmp_path):

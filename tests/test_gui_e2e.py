@@ -1863,6 +1863,45 @@ def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
         plot.close()
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_full_ppg_resolves_paravision_receiver_record_fields(qapp, expand):
+    gui = GUIapp.__new__(GUIapp)
+    gui.channels = []
+    gui.expand_ppg_loops = expand
+    gui.ppg_loop_iterations = {}
+    gui.ppg_expanded_loops = {}
+    text = '''\
+define delay minwait = {$ACQ_RxFilterInfo[0].minTime}
+"minwait = minwait / 1e6"
+minwait ADC_END_(job0)
+define delay samples = {$ACQ_jobs[0].scanSize}
+define delay width = {$ACQ_jobs[0].swh}
+define delay scanTime
+"scanTime = samples / (2 * width)"
+scanTime
+"l0 = 1"
+if "ACQ_jobs[l0].chanNum == 2" goto navigator
+1m
+navigator, 0u
+define delay nextwait
+"nextwait = ACQ_RxFilterInfo[l0].waitTime / 1e6"
+nextwait ADC_END_(Navigator)
+exit
+'''
+    raw = {"ACQ_jobs": "( 2 )\n(200, 1, 0, 0, 22, 1000000, 0, 1, <job0>)\n"
+                       "(300, 1, 0, 0, 45.2, 1000000, 0, 2, <Navigator>)",
+           "ACQ_RxFilterInfo": "( 2 )\n(76.08, 0, 8, 19.87, 31) (0, 15,\n27, 19.87, 31)"}
+    gui.pulseProgramStructure = evaluate_program(program_records(text, Path("receiver-timing")), raw, "receiver-timing")
+    gui.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        gui.render_full_ppg_schematic(plot, delay_scale="proportional")
+        assert plot.cursor_time_from_x(float("inf")) * 1e6 == pytest.approx(135)
+        assert not plot.cursor_time_is_estimated
+    finally:
+        plot.close()
+
+
 @pytest.mark.parametrize(("to_navigator", "to_main"), [
     ("SWITCH_(navigator)", "SWITCH_(job0)"),
     ("switch_ Navigator", "switch_job0"),

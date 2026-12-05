@@ -4,7 +4,9 @@ import math
 from pathlib import Path
 import re
 
-from .ppg_acquisition import ADC_TAG_END, TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_gain_values, receiver_jobs
+from .ppg_acquisition import (
+    ADC_TAG_END, TOPSPIN_AQ_TOKEN, expand_topspin_acquisition, receiver_gain_values, receiver_jobs, receiver_numeric_fields,
+)
 from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
 from .ppg_gradients import prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text, topspin_receiver_times
@@ -30,7 +32,7 @@ SUBROUTINE_BRANCH_LABEL = re.compile(
 )
 LIST_REFERENCE = re.compile(
     r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|power|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
-    r"\{\s*(?:(Watt|dB)\s+)?\$(\w+(?:\.\w+)*)(?:\[(\d+)\])?\s*\}", re.I,
+    r"\{\s*(?:(Watt|dB)\s+)?\$(\w+(?:\.\w+)*)(?:\[(\d+)\](?:\.(\w+))?)?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")
@@ -283,6 +285,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     records = normalized_records
 
     parameters = parameter_values(raw)
+    parameters.update(receiver_numeric_fields(raw))
     dimensions = {name: tuple(int(extent) for extent in header[1].split(","))
                   for name, value in raw.items() if isinstance(parameters.get(name), list)
                   and (header := ARRAY_HEADER.match(value))}
@@ -413,11 +416,11 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 except ValueError:
                     pass
             continue
-        kind, name, unit, parameter, index = reference.groups()
+        kind, name, unit, parameter, index, field = reference.groups()
         kind = kind.casefold()
         if unit and "power" not in kind:
             continue
-        value = parameters.get(parameter)
+        value = parameters.get(f"{parameter}.{field}" if field else parameter)
         if index is not None:
             index = int(index)
             value = value[index] if isinstance(value, list) and index < len(value) else None

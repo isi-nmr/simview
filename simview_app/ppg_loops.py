@@ -152,6 +152,11 @@ def numeric_expression(expression):
 
 
 def numeric_value(expression, parameters, aliases, runtime):
+    def indexed_value(entries, index):
+        if not isinstance(entries, (list, tuple)) or index.denominator != 1 or not 0 <= index < len(entries):
+            raise ValueError
+        return entries[int(index)]
+
     def evaluate(node, active=()):
         if isinstance(node, ast.Name):
             name = node.id
@@ -163,10 +168,11 @@ def numeric_value(expression, parameters, aliases, runtime):
         elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             name = node.value.id
             entries = values.get(f"{name}.entries", values.get(name))
-            index = evaluate(node.slice, active)
-            if not isinstance(entries, (list, tuple)) or index.denominator != 1 or not 0 <= index < len(entries):
-                raise ValueError
-            value = entries[int(index)]
+            value = indexed_value(entries, evaluate(node.slice, active))
+        elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Subscript)
+              and isinstance(node.value.value, ast.Name)):
+            entries = values.get(f"{node.value.value.id}.{node.attr}")
+            value = indexed_value(entries, evaluate(node.value.slice, active))
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr in {"idx", "len", "max"}:
             value = values[f"{node.value.id}.{node.attr}"]
         elif isinstance(node, ast.Constant):
