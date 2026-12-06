@@ -2833,7 +2833,7 @@ def test_sequence_schematic_opens_as_an_independent_window(
 
 
 def test_full_ppg_channel_controls_combine_and_hide_traces(
-    qapp: QtWidgets.QApplication, isolated_settings: None,
+    qapp: QtWidgets.QApplication, isolated_settings: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gui = GUIapp(data={"time": {"val": [0.0, 1.0], "units": "ms"}})
     gui.pulseProgramStructure = {
@@ -2846,6 +2846,14 @@ def test_full_ppg_channel_controls_combine_and_hide_traces(
         "gradient_ramps": [[0, 1]] * 3,
         "gradient_ramp_durations": [110e-6] * 3,
     }
+    build_events = gui.build_full_ppg_schematic_events
+    builds = []
+
+    def build():
+        builds.append(gui.pulseProgramStructure)
+        return build_events()
+
+    monkeypatch.setattr(gui, "build_full_ppg_schematic_events", build)
     gui.show_sequence_schematic()
     dialog = gui._sequenceSchematicDialog
     plot = dialog.findChild(pg.PlotWidget)
@@ -2893,6 +2901,12 @@ def test_full_ppg_channel_controls_combine_and_hide_traces(
         assert not any(isinstance(item, pg.LinearRegionItem) for item in plot.items())
         controls["RF phase"].click()
         assert not any(item.toolTip().startswith("RF phase ·") for item in plot.listDataItems())
+        delay_scale = next(combo for combo in dialog.findChildren(QtWidgets.QComboBox)
+                           if combo.findData("proportional") != -1)
+        delay_scale.setCurrentIndex(delay_scale.findData("proportional"))
+        assert len(builds) == 1
+        dialog.refresh_schematic()
+        assert len(builds) == 2
     finally:
         dialog.close()
         gui.close()

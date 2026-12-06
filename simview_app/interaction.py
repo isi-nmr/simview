@@ -562,6 +562,8 @@ class InteractionMixin:
         render_timer.setInterval(1)
         pending_render = None
         pending_view = None
+        prepared_structure = None
+        prepared_events = None
 
         def finish_render():
             nonlocal pending_render, pending_view
@@ -594,13 +596,21 @@ class InteractionMixin:
 
         dialog.finished.connect(close_preview)
 
-        def render(combo_index: int, *, keep_view: bool = False, events: list[dict] | None = None) -> None:
-            nonlocal pending_render, pending_view
+        def render(combo_index: int, *, keep_view: bool = False, events: list[dict] | None = None,
+                   rebuild: bool = False) -> None:
+            nonlocal pending_render, pending_view, prepared_structure, prepared_events
             previous_view = pending_view or view_box.viewRange()
             finish_render()
             full_ppg = section_combo.itemData(combo_index) == "structure"
-            if full_ppg and events is None:
+            if rebuild and events is None:
+                prepared_structure = None
+            if events is None and full_ppg and prepared_structure is not self.pulseProgramStructure:
                 events = self.build_full_ppg_schematic_events()
+            if events is not None:
+                prepared_structure = self.pulseProgramStructure
+                prepared_events = events
+            if full_ppg:
+                events = prepared_events
             previous_range = previous_view if keep_view else None
             steps = render_section(combo_index, previous_range=previous_range, events=events)
             if full_ppg and len(events) >= MIN_BATCHED_EVENTS:
@@ -694,17 +704,20 @@ class InteractionMixin:
         def request_loop_preview():
             if section_combo.currentData() == "structure":
                 dialog.ppg_execution_notice.setText("Preparing loop preview…")
-                planner.submit(self.pulseProgramStructure, loop_navigation(self), self.get_acquisition_window_details())
+            planner.submit(self.pulseProgramStructure, loop_navigation(self), self.get_acquisition_window_details())
 
         def show_loop_preview(structure, navigation, plan, error):
-            if (section_combo.currentData() != "structure" or structure is not self.pulseProgramStructure
-                    or navigation != loop_navigation(self)):
+            nonlocal prepared_structure, prepared_events
+            if structure is not self.pulseProgramStructure or navigation != loop_navigation(self):
                 return
             if error is not None:
                 dialog.ppg_execution_notice.setText(f"Could not prepare loop preview. {error}")
                 return
             events, self.execution_status, self.unresolved_condition, self.ppg_expanded_loops = plan
-            render(section_combo.currentIndex(), keep_view=True, events=events)
+            if section_combo.currentData() == "structure":
+                render(section_combo.currentIndex(), keep_view=True, events=events)
+            else:
+                prepared_structure, prepared_events = structure, events
 
         section_combo.setCurrentIndex(initial_index)
         section_combo.currentIndexChanged.connect(render)
@@ -722,7 +735,8 @@ class InteractionMixin:
             expand_loops.toggled.connect(set_loop_expansion)
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
             box.toggled.connect(lambda: render(section_combo.currentIndex(), keep_view=True))
-        dialog.refresh_schematic = lambda events=None: render(section_combo.currentIndex(), keep_view=True, events=events)
+        dialog.refresh_schematic = lambda events=None: render(section_combo.currentIndex(), keep_view=True,
+                                                               events=events, rebuild=events is None)
         refresh_timer = QTimer(dialog)
         refresh_timer.setSingleShot(True)
         refresh_timer.timeout.connect(request_loop_preview if live else dialog.refresh_schematic)
