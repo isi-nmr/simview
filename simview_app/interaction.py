@@ -47,6 +47,7 @@ from .schematic_rf import (
 )
 from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_paths import MIN_BATCHED_EVENTS, SchematicTrace, schematic_paths
+from .schematic_preview import SchematicPreviewPlanner, loop_navigation
 from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, theme_swatches
 
 
@@ -586,7 +587,12 @@ class InteractionMixin:
                 dialog.setUpdatesEnabled(True)
 
         render_timer.timeout.connect(advance_render)
-        dialog.finished.connect(finish_render)
+
+        def close_preview():
+            finish_render()
+            self.clear_schematic(schematic)
+
+        dialog.finished.connect(close_preview)
 
         def render(combo_index: int, *, keep_view: bool = False, events: list[dict] | None = None) -> None:
             nonlocal pending_render, pending_view
@@ -685,14 +691,33 @@ class InteractionMixin:
                 expanded[key] = None
             refresh_timer.start()
 
+        def request_loop_preview():
+            if section_combo.currentData() == "structure":
+                dialog.ppg_execution_notice.setText("Preparing loop preview…")
+                planner.submit(self.pulseProgramStructure, loop_navigation(self), self.get_acquisition_window_details())
+
+        def show_loop_preview(structure, navigation, plan, error):
+            if (section_combo.currentData() != "structure" or structure is not self.pulseProgramStructure
+                    or navigation != loop_navigation(self)):
+                return
+            if error is not None:
+                dialog.ppg_execution_notice.setText(f"Could not prepare loop preview. {error}")
+                return
+            events, self.execution_status, self.unresolved_condition, self.ppg_expanded_loops = plan
+            render(section_combo.currentIndex(), keep_view=True, events=events)
+
         section_combo.setCurrentIndex(initial_index)
         section_combo.currentIndexChanged.connect(render)
         delay_scale.currentIndexChanged.connect(lambda: render(section_combo.currentIndex()))
         if live:
+            planner = SchematicPreviewPlanner(dialog)
+            planner.finished.connect(show_loop_preview)
+            dialog.finished.connect(planner.invalidate)
+
             def set_loop_expansion(expanded):
                 self.expand_ppg_loops = expanded
                 self.__dict__.pop("ppg_expanded_loops", None)
-                render(section_combo.currentIndex(), keep_view=True)
+                request_loop_preview()
 
             expand_loops.toggled.connect(set_loop_expansion)
         for box in (*channel_boxes.values(), combine_box, autoscale_box):
@@ -700,7 +725,7 @@ class InteractionMixin:
         dialog.refresh_schematic = lambda events=None: render(section_combo.currentIndex(), keep_view=True, events=events)
         refresh_timer = QTimer(dialog)
         refresh_timer.setSingleShot(True)
-        refresh_timer.timeout.connect(dialog.refresh_schematic)
+        refresh_timer.timeout.connect(request_loop_preview if live else dialog.refresh_schematic)
         render(initial_index, events=ppg_events)
         close_buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Close)
         close_buttons.rejected.connect(dialog.reject)

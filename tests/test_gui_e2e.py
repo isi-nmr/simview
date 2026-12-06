@@ -1,6 +1,7 @@
 import os
 import time
 from pathlib import Path
+from threading import Event
 
 import numpy as np
 import pyqtgraph as pg
@@ -106,7 +107,19 @@ def test_schematic_batches_paths_and_keeps_individual_readings(qapp, slices):
         plot.close()
 
 
-def test_unfolded_schematic_yields_to_gui_and_keeps_zoom(qapp, isolated_settings):
+def test_unfolded_schematic_yields_to_gui_and_keeps_zoom(qapp, isolated_settings, monkeypatch):
+    from simview_app import schematic_preview
+
+    preparing, release = Event(), Event()
+    plan = schematic_preview.plan_schematic_events
+
+    def wait_then_plan(*args):
+        preparing.set()
+        if not release.wait(5):
+            raise RuntimeError("The Qt event loop did not run during preview preparation")
+        return plan(*args)
+
+    monkeypatch.setattr(schematic_preview, "plan_schematic_events", wait_then_plan)
     gui = GUIapp()
     gui.expand_ppg_loops = False
     records = program_records("start, 10u grad_ramp{0,0,20}\n100u\nlo to start times NSlices\n",
@@ -125,8 +138,12 @@ def test_unfolded_schematic_yields_to_gui_and_keeps_zoom(qapp, isolated_settings
         heartbeat.timeout.connect(lambda: beats.append(len(plot.listDataItems())))
         heartbeat.start(1)
         expand.click()
-        assert len(plot.listDataItems()) == old_count
         deadline = time.monotonic() + 5
+        while not preparing.is_set() or not beats:
+            assert time.monotonic() < deadline
+            QtTest.QTest.qWait(5)
+        assert len(plot.listDataItems()) == old_count
+        release.set()
         while plot.cursor_time_from_x is None or plot.cursor_time_from_x(float("inf")) < .017:
             assert time.monotonic() < deadline
             QtTest.QTest.qWait(5)
@@ -136,17 +153,34 @@ def test_unfolded_schematic_yields_to_gui_and_keeps_zoom(qapp, isolated_settings
             QtTest.QTest.qWait(5)
         assert any(old_count < count < len(plot.listDataItems()) for count in beats)
         assert plot.viewRange()[0] == pytest.approx((0, .5))
+        rendered = plot.getViewBox().schematicRendered
+        collapsed = QtTest.QSignalSpy(rendered)
         expand.click()
+        assert collapsed or collapsed.wait(5000)
         assert len(plot.listDataItems()) == old_count
+        latest = QtTest.QSignalSpy(rendered)
         expand.click()
-        assert not plot.updatesEnabled()
         expand.click()
-        qapp.processEvents()
+        assert latest or latest.wait(5000)
         assert plot.updatesEnabled()
         assert len(plot.listDataItems()) == old_count
         assert plot.viewRange()[0] == pytest.approx((0, .5))
-    finally:
+
+        preparing.clear()
+        release.clear()
+        expand.click()
+        deadline = time.monotonic() + 5
+        while not preparing.is_set():
+            assert time.monotonic() < deadline
+            QtTest.QTest.qWait(5)
         dialog.close()
+        release.set()
+        assert QtCore.QThreadPool.globalInstance().waitForDone(5000)
+        qapp.processEvents()
+    finally:
+        release.set()
+        if not sip.isdeleted(dialog):
+            dialog.close()
         gui.close()
 
 
@@ -350,9 +384,10 @@ def test_ppg_loop_label_menu_expands_one_loop_and_warns_at_preview_limit(qapp, i
         context = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position))
         QtWidgets.QApplication.sendEvent(viewport, context)
         menu = label.findChild(QtWidgets.QMenu)
+        rendered = QtTest.QSignalSpy(plot.getViewBox().schematicRendered)
         next(item for item in menu.actions() if item.text() == action).trigger()
         menu.close()
-        qapp.processEvents()
+        assert rendered or rendered.wait(5000)
 
     try:
         qapp.processEvents()
