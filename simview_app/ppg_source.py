@@ -291,10 +291,14 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     if dimension:
         parameters.setdefault("PVM_SpatDim", int(dimension[1]))
     bind_acquisition_registers(parameters, raw)
-    if isinstance(parameters.get("DE"), (int, float)):
-        parameters["de"] = parameters["DE"] * 1e-6
-    elif isinstance(pre_scan_delay_us, (int, float)) and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0:
-        parameters["de"] = pre_scan_delay_us * 1e-6
+    prescan = parameters.get("DE")
+    # ParaVision can save DE=0 even though the compiler uses the station delay.
+    if ((not isinstance(prescan, (int, float)) or (not topspin and prescan == 0))
+            and isinstance(pre_scan_delay_us, (int, float))
+            and math.isfinite(pre_scan_delay_us) and pre_scan_delay_us >= 0):
+        prescan = pre_scan_delay_us
+    if isinstance(prescan, (int, float)):
+        parameters["de"] = prescan * 1e-6
     if topspin:
         for delay in TOPSPIN_PRESCAN_ACTIONS:
             microseconds = parameters.get(delay.upper())

@@ -9,6 +9,27 @@ from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
+@pytest.mark.parametrize(("recorded_de", "station_de", "topspin", "effective_de"), [
+    ("0", 4.8, False, 4.8),
+    ("0", None, False, 0.0),
+    ("8", 4.8, False, 8.0),
+    ("0", 4.8, True, 0.0),
+])
+def test_ppg_prescan_delay_uses_the_station_minimum_for_pv360_zero(tmp_path, recorded_de, station_de, topspin,
+                                                                effective_de):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    program = tmp_path / "prescan"
+    records = program_records('define delay pad\n"pad=19u-de"\npad\nexit\n', program)
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, {"DE": recorded_de}, program.name,
+                                                    pre_scan_delay_us=station_de, topspin=topspin)
+    events = viewer.build_full_ppg_schematic_events()
+    pad = next(event for event in events if event.get("duration_token") == "pad")
+    assert pad["duration"] == pytest.approx((19.0 - effective_de) * 1e-6)
+
+
 def test_ppg_truncated_parallel_block_keeps_the_visible_branches_without_a_join():
     codes = ["exec_on_chan:f1", "10u", "exec_wait", "exec_on_other", "20u"]
     tracks, joins = independent_channel_blocks(codes)
