@@ -54,6 +54,15 @@ class SchematicTrace:
 class SchematicPath(QtWidgets.QGraphicsPathItem):
     """A paint item shared by all traces with the same pen or brush."""
 
+    def boundingRect(self):
+        # QGraphicsPathItem normally uses shape() for the bounds of a stroke.
+        bounds = self.path().controlPointRect()
+        pen = self.pen()
+        if pen.style() != Qt.PenStyle.NoPen:
+            margin = max(1.0, pen.widthF())
+            bounds.adjust(-margin, -margin, margin, margin)
+        return bounds
+
     def shape(self):
         # The cursor reads the individual traces, so this path needs no hit testing.
         return QtGui.QPainterPath()

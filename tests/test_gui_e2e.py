@@ -98,6 +98,8 @@ def test_schematic_batches_paths_and_keeps_individual_readings(qapp, slices):
         traces = plot.listDataItems()
         regions = [item for item in plot.getPlotItem().items if isinstance(item, QtWidgets.QGraphicsPathItem)]
         assert 0 < len(regions) < len(traces) / 10
+        strokes = [item for item in regions if item.pen().style() != QtCore.Qt.PenStyle.NoPen]
+        assert strokes and all(not item.boundingRect().isEmpty() for item in strokes)
         ramps = [trace for trace in traces if trace.toolTip().startswith("Gz PPG expression:")]
         assert len(ramps) == slices
         assert waveform_values_at(plot, ramps[-1].getData()[0][-1], 1.)[:2] == ("Gz", {"Gz": "20%"})
