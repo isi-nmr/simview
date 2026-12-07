@@ -2579,7 +2579,8 @@ class InteractionMixin:
                 list_indices = event.get("gradient_list_indices")
                 if gradient_off:
                     compiled_target = None
-                elif compiled_target is not None and not shaped:
+                elif compiled_target is not None and not shaped and (indexed_lists or not structure.get("output")):
+                    # Source expressions can select loop variants absent from the capture.
                     source_components = components * 3 if len(components) == 1 else components
                     if len(source_components) == 3 and all(
                         self.resolve_ppg_gradient_component(

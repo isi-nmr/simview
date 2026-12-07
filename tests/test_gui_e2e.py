@@ -1229,8 +1229,10 @@ def test_full_ppg_marks_ovs_inside_the_water_suppression_module(qapp: QtWidgets.
     plot.close()
 
 
-@pytest.mark.parametrize("command, expression", [("grad_shape", "30"), ("grad_ramp", "PVM_SelIrSpoilAmp")])
-def test_full_ppg_uses_compiled_ramped_points_for_unresolved_gradients(
+@pytest.mark.parametrize("command, expression", [
+    ("grad_shape", "30"), ("grad_ramp", "PVM_SelIrSpoilAmp"), ("grad_ramp", "30"),
+])
+def test_full_ppg_uses_compiled_ramped_points_for_captured_gradients(
     qapp: QtWidgets.QApplication, tmp_path: Path, command: str, expression: str,
 ) -> None:
     from utils.simUtilsBrkr import read_pulse_program_structure
