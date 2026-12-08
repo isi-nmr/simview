@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import re
 
 from .ppg_decoupling import rf_control_actions
-from .ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit
+from .ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit, use_compiled_epi_train
 from .ppg_gradients import has_gradient_register_assignments
 from .ppg_loops import (
     ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, INDEX_ASSIGNMENT, UNCONDITIONAL_JUMP, has_pulse_list_index_assignments,
@@ -160,6 +160,11 @@ def navigable_loops(records, loops, structure, *, runtime_counts):
 def select_loop_records(records, loops, structure, aliases, selections, expanded_loops, *, follow_jumps=True):
     codes = [record["text"].partition(";")[0] for record in records]
     starts = navigable_loops(records, loops, structure, runtime_counts=follow_jumps)
+    parallel_epi_loops = {
+        key for entries in starts.values() for end, loop, key in entries
+        if end != loop["source_record_index"]
+        and records[loop["source_record_index"]]["source"].casefold() == "epi.mod"
+    } if follow_jumps and not use_compiled_epi_train(structure) else set()
     program_flow = follow_jumps and (
         any(CONDITIONAL_JUMP.fullmatch(code.strip()) or UNCONDITIONAL_JUMP.fullmatch(code.strip()) for code in codes)
         or has_early_exit(codes)
@@ -184,7 +189,8 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
                                       for end, loop in loops.items())
     executed = (program_flow or dynamic_timing or zero_count or unsupported_relation or topspin_acquisition
                 or independent_channels or rotor_storage or scan_tags
-                or rf_controls or rf_power or (follow_jumps and has_gradient_register_assignments(codes)))
+                or rf_controls or rf_power or parallel_epi_loops
+                or (follow_jumps and has_gradient_register_assignments(codes)))
     if not (starts or executed):
         return records, loops, (), False
     costs = display_costs(codes)
@@ -239,7 +245,7 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     if follow_jumps and (dynamic_counts or executed):
         while True:
             truncated = select_executed_loop_records(records, structure, starts, selections, expanded, changes,
-                append_record, result, displayed_loops, costs, record_limit)
+                append_record, result, displayed_loops, costs, record_limit, parallel_epi_loops)
             if not truncated or not expanded:
                 return result, displayed_loops, rejected, truncated
             key, _ = expanded.popitem()
@@ -317,27 +323,34 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
 
 
 def select_executed_loop_records(records, structure, starts, selections, expanded, changes, append_record,
-                                 output, displayed_loops, costs, record_limit):
+                                 output, displayed_loops, costs, record_limit, parallel_epi_loops):
     # A conditional can skip timed records and list operations, so observe the
     # actual execution path while retaining only the requested iterations.
     enclosing = [[] for _ in records]
     by_end = {}
+    expanded_keys = set(expanded) | parallel_epi_loops
     for start, loops in starts.items():
         for end, loop, key in loops:
             by_end[end] = loop, key
-            entry = end, selections.get(key, 0), key in expanded
+            entry = end, selections.get(key, 0), key in expanded_keys
             for index in range(start, end + 1):
                 enclosing[index].append(entry)
 
     state = {}
     openings = {}
+    structured_openers = {}
+    for end, (loop, _) in by_end.items():
+        opener = loop["source_record_index"]
+        if opener != end:
+            structured_openers[opener] = end
+    displayed_openers = set()
     displayed_instructions = 0
 
     def skip_limit(end, iteration, count):
         if end not in by_end:
             return 0
         _, key = by_end[end]
-        if key in expanded:
+        if key in expanded_keys:
             return 0
         selected = min(selections.get(key, 0), count - 1)
         return selected - iteration - 1 if selected > iteration else count - iteration - 1
@@ -368,20 +381,30 @@ def select_executed_loop_records(records, structure, starts, selections, expande
             if index in by_end:
                 loop, key = by_end[index]
                 iteration, count = counted_state(index)
-                unfolded = key in expanded
-                if not unfolded or iteration + 1 == count:
+                expanded_loop = key in expanded_keys
+                if not expanded_loop or iteration + 1 == count:
                     position = len(output)
-                    append_record(index, state, text=records[loop["source_record_index"]]["text"], timing=timing)
+                    source_text = records[loop["source_record_index"]]["text"]
+                    if index in displayed_openers:
+                        # The compiled EPI block still contains its opening brace.
+                        # Preserve the closing brace and keep the label for the loop marker.
+                        append_record(index, state, timing=timing)
+                        output[-1]["source_text"] = source_text
+                        displayed_openers.remove(index)
+                    else:
+                        append_record(index, state, text=source_text, timing=timing)
                     displayed_loops[position] = {
                         **loop, "source_record_index": position, "start_record_index": openings.pop(index),
-                        "count": count, "iteration": iteration, "unfolded": unfolded,
+                        "count": count, "iteration": iteration, "unfolded": expanded_loop,
                     }
-                    if count > 1:
+                    if count > 1 and key not in parallel_epi_loops:
                         displayed_loops[position]["selection_key"] = key
                 elif delay:
                     append_record(index, state, text=delay, timing=timing)
             else:
                 append_record(index, state, text=delay, timing=timing)
+                if index in structured_openers:
+                    displayed_openers.add(structured_openers[index])
             if len(output) > previous_size:
                 if execution_state:
                     output[-1].update(execution_state)

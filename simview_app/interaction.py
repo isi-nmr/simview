@@ -914,6 +914,8 @@ class InteractionMixin:
                     epi_readout_end = end_index
                     if readout is not None:
                         readout.update(record_index=record_index, end_record_index=end_index)
+                        if record.get("pv_dummy_scan"):
+                            readout["pv_dummy_scan"] = True
                         events.append(readout)
                         events.extend(
                             loop_event(index, expanded=True)
@@ -1003,6 +1005,8 @@ class InteractionMixin:
             }
             if list_indices is not None:
                 event["loop_list_indices"] = list_indices
+            if record.get("pv_dummy_scan"):
+                event["pv_dummy_scan"] = True
             if shim_ramp:
                 options = tuple(option.strip() for option in (shim_ramp[2] or "").split(","))
                 ramp = gradient_duration_option(options)
@@ -2280,6 +2284,8 @@ class InteractionMixin:
                 event_times.update((physical_start, physical_start + gate))
                 if adc_lane in lanes:
                     caption = f"{adc_lane} · {self.format_ppg_duration(gate)}"
+                    if event.get("pv_dummy_scan"):
+                        caption = f"Dummy scan · {caption}"
                     if event.get("adc_nominal_duration"):
                         caption += " (nominal)"
                     if title := event.get("adc_job_title"):
@@ -2296,7 +2302,8 @@ class InteractionMixin:
                         angle = f"{degrees:g}°" if degrees is not None else "Unresolved"
                         details = f"Synthesizer reference phase · {angle} ({symbol})"
                     self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption,
-                                               channel=adc_lane, base=lanes[adc_lane], details=details)
+                                               channel=adc_lane, base=lanes[adc_lane], details=details,
+                                               dummy=event.get("pv_dummy_scan", False))
             elif event.get("adc_start"):
                 event_times.add(physical_start)
                 if adc_lane in lanes:
@@ -3234,6 +3241,9 @@ class InteractionMixin:
 
         center = (left + right) * 0.5
         caption_text = f"EPI readout · {self.format_ppg_duration(duration)}"
+        dummy = event.get("pv_dummy_scan", False)
+        if dummy:
+            caption_text = f"Dummy scan · {caption_text}"
         count = event.get("count")
         if isinstance(count, int) and count > 0:
             caption_text += f" · {count} echo {'pair' if count == 1 else 'pairs'}"
@@ -3250,15 +3260,17 @@ class InteractionMixin:
 
         for window_start, window_end in event["acquisition_windows"] if "ADC" in lanes else ():
             acq_left, acq_right = map_time([window_start, window_end])
-            self.render_ppg_adc_window(plot, acq_left, acq_right, f"ADC {self.format_time(window_end - window_start)}")
+            self.render_ppg_adc_window(plot, acq_left, acq_right, f"ADC {self.format_time(window_end - window_start)}",
+                                       dummy=dummy, details="Dummy scan · discarded" if dummy else None)
         return [states[axis] for axis in colors]
 
     @staticmethod
     def render_ppg_adc_window(plot: pg.PlotWidget, left: float, right: float, caption: str,
-                              *, channel="ADC", base=0.0, details=None) -> None:
-        curve = plot.plot([left, right], [base + .28, base + .28], pen=pg.mkPen(_ADC_COLOR, width=3),
-                          fillLevel=base + .06, brush=pg.mkBrush(70, 120, 210, 110))
-        cursor_samples(curve, channel, [left, right], "Acquiring")
+                              *, channel="ADC", base=0.0, details=None, dummy=False) -> None:
+        pen = pg.mkPen(_ADC_COLOR, width=3, style=Qt.PenStyle.DashLine if dummy else Qt.PenStyle.SolidLine)
+        curve = plot.plot([left, right], [base + .28, base + .28], pen=pen,
+                          fillLevel=base + .06, brush=pg.mkBrush(70, 120, 210, 50 if dummy else 110))
+        cursor_samples(curve, channel, [left, right], "Dummy scan · discarded" if dummy else "Acquiring")
         curve.setToolTip(f"{caption}\n{details}" if details else caption)
         item = pg.TextItem(caption, color=_ADC_COLOR, anchor=(.5, 1.0))
         item.setPos((left + right) * .5, base + .38)

@@ -1385,6 +1385,33 @@ def test_ppg_legacy_gradient_axes_accept_sized_waveforms_and_constants(tmp_path)
     assert off["compiled_gradient_samples"].tolist() == [[0]] * 3
 
 
+@pytest.mark.parametrize("prefix_navigator", [False, True])
+def test_collapsed_parallel_gradient_loop_keeps_brace_and_leaves_adc_on_the_main_clock(tmp_path, prefix_navigator):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ('define loopcounter dummy = {$PVM_DummyScans}\n'
+            'again, 0u gc_control\n{\nloop Echos\n{\n10u grad_ramp{1, 0, 0}\n}\n}\n'
+            '10u\n30u dwgen_job0\n"dummy=dummy-1"\nif "dummy>=0"\n{\n0u times.res\ngoto again\n}\nexit\n')
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "epi.mod"),
+        {"Echos": "3", "PVM_DummyScans": "1", "PVM_EpiPrefixNavYes": "Yes" if prefix_navigator else "No"},
+        "epi.mod")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = False
+    events = viewer.build_full_ppg_schematic_events()
+    gradients = [event for event in events if event["kind"] == "gradient"]
+    receivers = [event for event in events if "dwgen_job0" in event["text"]]
+    loops = [event for event in events if event["kind"] == "loop" and event["count_token"] == "Echos"]
+    assert len(gradients) == (6 if prefix_navigator else 2)
+    assert len(receivers) == len(loops) == 2
+    assert all("gcon_control" in event for event in gradients)
+    assert all("gcon_control" not in event for event in receivers)
+    assert [event.get("pv_dummy_scan", False) for event in receivers] == [True, False]
+    assert all(event["text"] == "loop Echos" and event["count"] == 3 for event in loops)
+    assert all(event["unfolded"] == prefix_navigator for event in loops)
+
+
 def test_ppg_topspin_legacy_phase_ramp_follows_indirect_loop(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass

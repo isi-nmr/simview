@@ -377,6 +377,15 @@ def has_early_exit(codes):
     return False
 
 
+def use_compiled_epi_train(structure):
+    """The compact waveform builder expects one shaped train and a gate at EpiD2."""
+    parameters = structure["parameters"]
+    return (parameters.get("PVM_EpiRampMode") != "SystemRamp"
+            and parameters.get("PVM_EpiPrefixNavYes") not in ("Yes", 1)
+            and parameters.get("PVM_EpiDynCorr") not in ("Yes", 1)
+            and parameters.get("PVM_MbEncNBands", 1) == 1)
+
+
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS):
     """Return the preview trace and whether it reached the instruction limit."""
@@ -454,6 +463,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                  for _, corrected, _, delay in groups)
     structured = {loop["source_record_index"] for index, loop in loops.items()
                   if loop["source_record_index"] != index}
+    compact_epi = use_compiled_epi_train(structure)
 
     for index, code in enumerate(codes):
         if label := LABEL.match(code):
@@ -499,7 +509,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if opener != index:
                 # The combined EPI renderer needs its original loop to build
                 # simultaneous gradient and receiver timing for the train.
-                if records[opener]["source"].casefold() == "epi.mod":
+                if compact_epi and records[opener]["source"].casefold() == "epi.mod":
                     continue
                 block_starts[opener] = start, index, loop["count_token"]
                 branches[index] = start, None, None
@@ -595,6 +605,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             break
         tracked.update(additional)
     assignments = {index: (name, expr) for index, (name, expr) in assignments.items() if name in tracked}
+    dummy_counters = tuple(name for name, expression in aliases.items()
+                           if not topspin and expression.strip() in {"PVM_DummyScans", "NDummyScans"}
+                           and any(target == name and re.fullmatch(rf"{name}\s*-\s*1", update)
+                                   for target, update in assignments.values()))
     expanded = []
     remaining = {}
     totals = {}
@@ -965,6 +979,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             elif receiver := record.get("topspin_prescan_receiver"):
                 dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[receiver], 0) > 0
             state = {}
+            if any((numeric_value(name, parameters, aliases, values) or 0) > 0 for name in dummy_counters):
+                state["pv_dummy_scan"] = True
             if record.get("scan_tag_job"):
                 state["runtime_scan_tags"] = tuple(integer_value(name, parameters, aliases, values) for name in SCAN_TAG_COUNTERS)
             for selector, channel, position, unit in power_commands.get(index, ()):
