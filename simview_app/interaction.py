@@ -2125,6 +2125,22 @@ class InteractionMixin:
             physical_edges.append(end)
         physical_edges = np.asarray(physical_edges)
         display_edges = np.asarray(display_edges)
+        if delay_scale != "linear":
+            # A delay on the main clock can overlap an independent gradient or ADC.
+            # Keep those spans linear and preserve the chosen scale between them.
+            active_spans = [(start, stop) for event, start, stop in scheduled
+                            if event["kind"] == "gradient" and "gcon_control" in event and stop > start]
+            active_spans.extend((start, start + gate) for event, start, _ in scheduled
+                                if (gate := event.get("adc_gate")) is not None and gate > 0)
+            if active_spans:
+                starts, stops = np.sort(active_spans, axis=0).T
+                edges = np.unique(np.concatenate((physical_edges, starts, stops)))
+                working = (np.searchsorted(starts, edges[:-1], side="right")
+                           > np.searchsorted(stops, edges[:-1], side="right"))
+                scaled_steps = np.diff(np.interp(edges, physical_edges, display_edges))
+                linear_steps = np.diff(edges) / _PPG_SECONDS_PER_UNIT
+                display_edges = np.r_[0., np.cumsum(np.where(working, linear_steps, scaled_steps))]
+                physical_edges = edges
 
         def display_time(seconds):
             return np.interp(seconds, physical_edges, display_edges)

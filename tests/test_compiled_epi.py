@@ -1,10 +1,40 @@
 from pathlib import Path
 
 import numpy as np
+import pyqtgraph as pg
 import pytest
+from PyQt6.QtWidgets import QApplication
 
-from simview_app.interaction import InteractionMixin
+from simview_app.interaction import InteractionMixin, _PPG_SECONDS_PER_UNIT
+from simview_app.ppg_execution import ProgramExecutionView
+from simview_app.ppg_gradients import ProgramGradientView
+from simview_app.ppg_source import evaluate_program, program_records
 from utils import simUtilsBrkr
+
+
+@pytest.mark.parametrize("scale", ["compressed", "uniform"])
+def test_epi_idle_delay_scaling_keeps_parallel_gradients_and_adc_linear(tmp_path, scale):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    app = QApplication.instance() or QApplication([])
+    program = ("100m\n0u gc_control\n{\n30m grad_ramp{4, 0, 0}\n}\n"
+               "5m\n2m dwgen_job0\n40m\n0u eoscnpzbwrif_job0\n100m\nexit\n")
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(program, tmp_path / "epi.mod"),
+                                                    {"PVM_SpecAcquisitionTime": "25"}, "epi.mod")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    plot = pg.PlotWidget()
+    try:
+        viewer.render_full_ppg_schematic(plot, delay_scale=scale)
+        position = plot.cursor_x_from_time
+        assert position(.100) - position(0) < .100 / _PPG_SECONDS_PER_UNIT
+        assert position(.105) - position(.100) == pytest.approx(.005 / _PPG_SECONDS_PER_UNIT)
+        assert position(.130) - position(.105) == pytest.approx(.025 / _PPG_SECONDS_PER_UNIT)
+        assert position(.147) - position(.130) < .017 / _PPG_SECONDS_PER_UNIT
+    finally:
+        plot.close()
+        app.processEvents()
 
 
 def test_compiled_epi_builds_the_gradient_train_without_xml(tmp_path: Path) -> None:
