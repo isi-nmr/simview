@@ -1247,9 +1247,12 @@ class ProgramExecutionView:
         try:
             if self.unresolved_condition is not None:
                 raise ValueError(f"Unresolved condition {self.unresolved_condition}")
-            expanded, truncated = execute_records(selected, self.pulseProgramStructure)
+            instruction_limit = getattr(self, "ppg_instruction_limit", MAX_INSTRUCTIONS)
+            expanded, truncated = execute_records(selected, self.pulseProgramStructure,
+                                                  instruction_limit=instruction_limit)
             if truncated:
-                self.execution_status = f"Showing the start of the sequence. Preview limit is {MAX_INSTRUCTIONS:,} instructions."
+                self.execution_status = (f"Showing the start of the sequence. Preview limit is "
+                                         f"{instruction_limit:,} instructions.")
             elif setup_cycle:
                 self.execution_status = setup_status
             elif expanded is not selected:
