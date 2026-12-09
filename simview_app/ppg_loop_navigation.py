@@ -106,6 +106,8 @@ def rendered_list_names(structure):
              | set(structure.get("frequency_program_lists", {}))
              | {name.casefold() for name in structure.get("shim_vector_widths", {})}
              | set(structure.get("rf_shape_schedules", {})) | {name.casefold() for name in gradients})
+    if "grad_matrix" in structure["parameters"]:
+        names.add("grad_matrix")
     return names, phases, gradients
 
 
@@ -204,8 +206,6 @@ def select_loop_records(records, loops, structure, aliases, selections, expanded
     gradient_names.update(name for name, values in structure["parameters"].items()
                           if isinstance(values, list) and name.casefold() in pointer_names)
     names.update(name.casefold() for name in gradient_names)
-    if "grad_matrix" in structure["parameters"]:
-        names.add("grad_matrix")
     changes = [pointer_updates(code, names, registers, structure, aliases) for code in codes]
     for record, updates in zip(records, changes):
         if "phase_reset_offset" in record:

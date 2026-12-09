@@ -3,10 +3,21 @@ import pytest
 from simview_app.interaction import InteractionMixin
 from simview_app.ppg_execution import ProgramExecutionView, execute_records, independent_channel_blocks
 from simview_app.ppg_gradients import ProgramGradientView
+from simview_app.ppg_loop_navigation import bind_executed_pointer_positions
 from simview_app.ppg_loops import numeric_value
 from simview_app.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
+
+
+def test_executed_frequency_lists_preserve_gradient_matrix_advances():
+    structure = {"parameters": {"grad_matrix": [None, None, None]},
+                 "execute_counted_loops": True, "frequency_program_lists": {"freqRx": [0., 0., 0.]}}
+    records = [{"text": code} for code in (
+        "10u grad_ramp{1, 0, 0}", "0u grad_matrix.inc", "0u freqRx.inc",
+        "10u grad_ramp{1, 0, 0}", "0u grad_matrix.inc", "0u freqRx.inc", "10u grad_ramp{1, 0, 0}")]
+    indexed = bind_executed_pointer_positions(records, structure, {})
+    assert [row["loop_list_indices"].get("grad_matrix", 0) for row in indexed[::3]] == [0, 1, 2]
 
 
 @pytest.mark.parametrize(("recorded_de", "station_de", "topspin", "effective_de"), [
