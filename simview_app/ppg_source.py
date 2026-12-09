@@ -9,7 +9,7 @@ from .ppg_acquisition import (
     receiver_numeric_fields, scan_tag_commands,
 )
 from .ppg_decoupling import cpd_program_names, cpd_program_sources, cpd_shape_names
-from .ppg_gradients import prepare_topspin_gradients
+from .ppg_gradients import GRADIENT_EXPRESSION, VECTOR_USE, prepare_topspin_gradients
 from .ppg_jcamp import ARRAY_HEADER, INDEXED_ARRAY_HEADER, numeric_values, parameter_text, topspin_receiver_times
 from .ppg_phases import PHASE_CONTINUATION, PHASE_PROGRAM, phase_tables
 from .ppg_relations import QUOTED_RELATION, relation_records
@@ -330,6 +330,16 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     delay_updates = set()
     for record in records:
         code = record["text"].partition(";")[0].strip()
+        if gradient := GRADIENT_EXPRESSION.search(code):
+            options = {part.strip().casefold() for part in (gradient[1] or "").split(",")}
+            if "shims" not in options:
+                # Dataset-backed XYZ vectors can be used without a list declaration.
+                for name in VECTOR_USE.findall(gradient[2]):
+                    shape = dimensions.get(name, ())
+                    values = parameters.get(name)
+                    if (len(shape) in (1, 2) and shape[-1] == 3
+                            and isinstance(values, list) and math.prod(shape) == len(values)):
+                        gradient_vectors.add(name)
         if directive := SETUP_ZERO_GRADIENTS.fullmatch(code):
             setup_zero.update(re.findall(r"\w+", directive[1]))
             continue

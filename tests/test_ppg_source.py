@@ -3281,6 +3281,29 @@ def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleave
         assert event["b0_samples"].tolist() == b0
 
 
+@pytest.mark.parametrize("expand", [True, False])
+def test_direct_vector_parameter_resolves_magnet_coordinate_ramps(tmp_path, expand):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("0u SlabGrad.res\n"
+            "slab, 100u grad_ramp<magnet_coord>{SlabGrad[]}\n"
+            "0u SlabGrad.inc\nlo to slab times 2\nexit\n")
+    raw = {"SlabGrad": "( 2, 3 )\n4 0 2 0 -7 1",
+           "ACQ_grad_matrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "sat.ppg"), raw, "sat.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = expand
+    if not expand:
+        loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
+        viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
+    ramps = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    expected = [[4., 0., 2.], [0., -7., 1.]]
+    assert [ramp["programmed_gradient_targets"][:, 0].tolist() for ramp in ramps] == (
+        expected if expand else expected[1:])
+
+
 def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
@@ -3306,4 +3329,4 @@ def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
     events = view.build_full_ppg_schematic_events()
     assert events[0]["compiled_gradient_samples"].tolist() == [[0., 0.], [-7., -11.], [0., 0.]]
     assert events[1]["programmed_gradient_targets"].tolist() == [[20.], [0.], [0.]]
-    assert "programmed_gradient_targets" not in events[2]
+    assert events[2]["programmed_gradient_targets"].tolist() == [[0.], [20.], [0.]]

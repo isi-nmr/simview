@@ -14,7 +14,7 @@ from .ppg_rf import GLOBAL_ALIGNMENT, RF_GROUP
 from .ppg_timed_lists import NUMBER
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
-B0_GRADIENT = re.compile(r"\bgrad_(?:shape|ramp)\s*<\s*([^<>]*)\s*>\s*\{([^}]*)\}", re.I)
+GRADIENT_EXPRESSION = re.compile(r"\bgrad_(?:shape|ramp)\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
@@ -306,7 +306,7 @@ def with_gradient_list_indices(records, parameters, names):
 def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None,
                      vector_lists=(), b0=False):
     """Evaluate axis expressions or one vector expression with a sample axis."""
-    match = (B0_GRADIENT if b0 else SHAPED_GRADIENT).search(text.partition(";")[0])
+    match = (GRADIENT_EXPRESSION if b0 else SHAPED_GRADIENT).search(text.partition(";")[0])
     if not match:
         return None
     qualifiers = {option.strip().casefold() for option in (match[1] or "").split(",")}
@@ -476,7 +476,7 @@ class ProgramGradientView:
                     ], dtype=float)
                     components = components[:3]
                 components = components * 3 if len(components) == 1 else components
-                if (matrix is not None or registers) and len(components) == 3:
+                if (matrix is not None or registers or "magnet_coord" in qualifiers) and len(components) == 3:
                     logical = np.asarray([
                         [self.resolve_ppg_gradient_component(component, axis, index, indexed_lists=lists,
                                                              list_indices=pointers, registers=registers) for index in indices]
