@@ -298,7 +298,7 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
     legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
     by_record = {event["record_index"]: event for event in events}
     for event in events:
-        if event["kind"] not in {"acquisition", "gradient"}:
+        if event["kind"] not in {"acquisition", "gradient", "epi_readout"}:
             continue
         code = event["text"].partition(";")[0]
         if receiver := ADC_SETUP_PHASE.search(code):

@@ -845,10 +845,12 @@ def build_compiled_epi_waveform(
     cursor = setup
     times = [np.array([0.0])] if setup > 0 else []
     values = [np.zeros((vectors[0].shape[0], 1))] if setup > 0 else []
+    gradient_segments = []
     for delay, samples in prefix + loop_body * int(repeat_count) + suffix:
         sample_count = samples.shape[1]
         times.append(cursor + np.arange(sample_count) * (delay / sample_count))
         values.append(samples)
+        gradient_segments.append((cursor, delay, samples[:3]))
         cursor += delay
     times.append(np.array([duration]))
     values.append(values[-1][:, -1:])
@@ -857,6 +859,7 @@ def build_compiled_epi_waveform(
         "duration": duration,
         "gradient_time": np.concatenate(times),
         "gradient_values": waveforms[:3],
+        "gradient_segments": gradient_segments,
         **({"b0_samples": waveforms[3]} if waveforms.shape[0] == 4 else {}),
         "gradient_shape_durations": shape_durations,
         "gradient_train_duration": train_end - setup,

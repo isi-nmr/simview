@@ -2296,7 +2296,7 @@ class InteractionMixin:
                 receiver = "rx1"
             adc_lane = f"ADC {receiver.title()}" if len(receivers) > 1 and receiver.startswith("rx") else "ADC"
             phase = event.get("adc_phase")
-            if (gate := event.get("adc_gate")) is not None and gate > 0:
+            if kind != "epi_readout" and (gate := event.get("adc_gate")) is not None and gate > 0:
                 event_times.update((physical_start, physical_start + gate))
                 if adc_lane in lanes:
                     caption = f"{adc_lane} · {self.format_ppg_duration(gate)}"
@@ -2320,7 +2320,7 @@ class InteractionMixin:
                     self.render_ppg_adc_window(plot, left, float(display_time(physical_start + gate)), caption,
                                                channel=adc_lane, base=lanes[adc_lane], details=details,
                                                dummy=event.get("pv_dummy_scan", False))
-            elif event.get("adc_start"):
+            elif kind != "epi_readout" and event.get("adc_start"):
                 event_times.add(physical_start)
                 if adc_lane in lanes:
                     caption = f"{adc_lane} timing unavailable"

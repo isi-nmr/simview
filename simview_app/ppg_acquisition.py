@@ -511,10 +511,18 @@ def attach_receiver_gates(events, structure):
         return nominal_duration if job_key(token) == "job0" else None
 
     instructions = [(event, event["text"].partition(";")[0])
-                    for event in events if event["kind"] in ("acquisition", "gradient")]
+                    for event in events if event["kind"] in ("acquisition", "gradient", "epi_readout")]
     gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code))}
     pending = {}
     for event, code in instructions:
+        if event["kind"] == "epi_readout":
+            setup = ADC_SETUP.search(code)
+            windows = event["acquisition_windows"]
+            if setup and len(windows) == 1 and (job := jobs.get(setup[1].casefold())) is not None:
+                start, end = windows[0]
+                event.update(adc_start=setup[1], adc_gate=end - start, adc_gate_offset=start - event["start"],
+                             adc_phase=event.get("adc_setup_phase"), pv_receiver_action=("start", job))
+            continue
         if event.get("topspin_acquisition"):
             receiver = event.get("topspin_receiver", "job0")
             duration = topspin_aq_duration(parameters, receiver.removeprefix("rx") if receiver.startswith("rx") else "1")

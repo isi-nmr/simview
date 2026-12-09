@@ -6,6 +6,7 @@ import pytest
 from PyQt6.QtWidgets import QApplication
 
 from simview_app.interaction import InteractionMixin, _PPG_SECONDS_PER_UNIT
+from simview_app.ppg_acquisition import ReceiverJob
 from simview_app.ppg_execution import ProgramExecutionView
 from simview_app.ppg_gradients import ProgramGradientView
 from simview_app.ppg_source import evaluate_program, program_records
@@ -104,6 +105,9 @@ def test_compiled_epi_builds_the_gradient_train_without_xml(tmp_path: Path) -> N
 
     gui = InteractionMixin()
     gui.pulseProgramStructure = structure
+    job = ReceiverJob(0, "job0", 11, 1e6, 1)
+    structure["receiver_jobs"] = {"job0": job}
+    structure["rf_phase_lists"] = {("ph0", 0): [90.], ("ph1", 0): [180.]}
     structure["records"] = [
         {"source": "DwiHead.mod", "line": 165, "text": "144u grad_ramp{100*DwGR1,0,0}"},
         *({"source": "epi.mod", "line": index, "text": line} for index, line in enumerate(lines)),
@@ -118,5 +122,10 @@ def test_compiled_epi_builds_the_gradient_train_without_xml(tmp_path: Path) -> N
     np.testing.assert_array_equal(after["compiled_ramped_target"][0], [-.2])
     assert readout["kind"] == "epi_readout" and loop["kind"] == "loop"
     assert loop["expanded"] and loop["count"] == 2
+    assert readout["pv_receiver_action"] == ("start", job)
+    assert readout["adc_phase"] == ("ph0", 90.)
+    assert readout["adc_synth_reference"] == ("ph1", 180.)
+    assert readout["adc_gate"] == pytest.approx(11e-6)
+    assert readout["adc_gate_offset"] == pytest.approx(23e-6)
     np.testing.assert_array_equal(readout["gradient_values"], waveform["gradient_values"])
     np.testing.assert_array_equal(readout["b0_samples"], waveform["b0_samples"])
