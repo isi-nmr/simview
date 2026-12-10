@@ -410,6 +410,11 @@ def gradient_matrix(parameters, list_indices, options):
     gram = matrix.T @ matrix
     if np.allclose(gram, np.eye(3), atol=1e-5, rtol=0.):
         return matrix
+    if parameters.get("ACQ_dim") == 1 and parameters.get("ACQ_dim_desc") == "Spatial":
+        # A spatial profile can leave unused logical axes at zero.
+        active = np.diag(gram) > .5
+        if active[0] and np.allclose(gram, np.diag(active), atol=1e-5, rtol=0.):
+            return matrix
     if parameters.get("PVM_EpiAdjustMode") == 3:
         # Trajectory calibration excites two slices along read and disables phase encoding.
         calibration = np.array(((1., 0., 1.), (0., 0., 0.), (1., 0., 1.)))

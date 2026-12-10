@@ -3346,6 +3346,20 @@ def test_epi_trajectory_gradient_transform_maps_slice_and_read_onto_read_axis(tm
     assert event["programmed_gradient_targets"].tolist() == [[0.], [10.], [0.]]
 
 
+def test_spatial_profile_gradient_transform_keeps_active_axes(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = "20u grad_ramp{4,5,0}\n"
+    raw = {"ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 1  0 1 0  0 0 0",
+           "ACQ_dim": "1", "ACQ_dim_desc": "( 1 )\nSpatial"}
+    preview = Preview()
+    preview.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "profile.ppg"),
+                                                     raw, "profile.ppg")
+    event, = preview.build_full_ppg_schematic_events()
+    assert event["programmed_gradient_targets"].tolist() == [[0.], [5.], [4.]]
+
+
 def test_continued_gradient_instruction_keeps_its_source_line(tmp_path):
     program = "20u grad_ramp<magnet_coord>{1,\n 2,\n 3}\n30u grad_off\n"
     records = program_records(program, tmp_path / "trajectory.ppg")
