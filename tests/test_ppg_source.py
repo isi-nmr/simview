@@ -3330,3 +3330,17 @@ def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
     assert events[0]["compiled_gradient_samples"].tolist() == [[0., 0.], [-7., -11.], [0., 0.]]
     assert events[1]["programmed_gradient_targets"].tolist() == [[20.], [0.], [0.]]
     assert events[2]["programmed_gradient_targets"].tolist() == [[0.], [20.], [0.]]
+
+
+def test_epi_trajectory_gradient_transform_maps_slice_and_read_onto_read_axis(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = "20u grad_ramp{4,5,6}\n"
+    raw = {"ACQ_GradientMatrix": "( 1, 3, 3 )\n0 1 0  0 0 0  0 1 0",
+           "PVM_EpiAdjustMode": "3"}
+    preview = Preview()
+    preview.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "trajectory.ppg"),
+                                                     raw, "trajectory.ppg")
+    event, = preview.build_full_ppg_schematic_events()
+    assert event["programmed_gradient_targets"].tolist() == [[0.], [10.], [0.]]

@@ -407,7 +407,15 @@ def gradient_matrix(parameters, list_indices, options):
         return None
     index = (list_indices or {}).get("grad_matrix", 0) % len(matrices)
     matrix = np.asarray(matrices[index])
-    return matrix if np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-5, rtol=0.) else None
+    gram = matrix.T @ matrix
+    if np.allclose(gram, np.eye(3), atol=1e-5, rtol=0.):
+        return matrix
+    if parameters.get("PVM_EpiAdjustMode") == 3:
+        # Trajectory calibration excites two slices along read and disables phase encoding.
+        calibration = np.array(((1., 0., 1.), (0., 0., 0.), (1., 0., 1.)))
+        if np.allclose(gram, calibration, atol=1e-5, rtol=0.):
+            return matrix
+    return None
 
 
 class ProgramGradientView:
