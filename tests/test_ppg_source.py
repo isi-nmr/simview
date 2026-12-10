@@ -3344,3 +3344,12 @@ def test_epi_trajectory_gradient_transform_maps_slice_and_read_onto_read_axis(tm
                                                      raw, "trajectory.ppg")
     event, = preview.build_full_ppg_schematic_events()
     assert event["programmed_gradient_targets"].tolist() == [[0.], [10.], [0.]]
+
+
+def test_continued_gradient_instruction_keeps_its_source_line(tmp_path):
+    program = "20u grad_ramp<magnet_coord>{1,\n 2,\n 3}\n30u grad_off\n"
+    records = program_records(program, tmp_path / "trajectory.ppg")
+    assert [record["text"] for record in records] == [
+        "20u grad_ramp<magnet_coord>{1, 2, 3}", "30u grad_off",
+    ]
+    assert [record["line"] for record in records] == [1, 4]

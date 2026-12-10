@@ -87,7 +87,26 @@ def program_records(text, path, *, include_blank=False, initial_source=None):
                                                  internal_line=internal_line, text=instruction))
             records.extend(realtime_update_records(record))
         line += 1
-    return records
+    # The C preprocessor can preserve physical line breaks inside a
+    # backslash-continued gradient instruction in ParaVision source.
+    joined = []
+    pending = None
+    depth = 0
+    for record in records:
+        code = record["text"].partition(";")[0].strip()
+        if pending is not None and record["source_path"] == pending["source_path"] and code:
+            pending["text"] += " " + code
+            depth += code.count("{") - code.count("}")
+            if depth <= 0:
+                pending = None
+            continue
+        pending = None
+        joined.append(record)
+        if re.search(r"\bgrad_(?:shape|ramp)\b[^{}]*\{", code, re.IGNORECASE):
+            depth = code.count("{") - code.count("}")
+            if depth > 0:
+                pending = record
+    return joined
 
 
 def call_arguments(text):
