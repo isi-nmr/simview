@@ -3198,6 +3198,26 @@ def test_ppg_setup_goto_previews_one_sequence_cycle(tmp_path, expand, mode):
     assert ("one setup cycle" in view.execution_status) == (mode != "1")
 
 
+def test_ppg_bounded_setup_goto_advances_program_lists(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("subroutine SetupGoTo(any label)\n{\nif (ACQ_scan_type != Scan_Experiment)\n{\ngoto label\n}\n}\n"
+            "define list<delay> waits = {$WaitList}\n0u waits.res\nfirst, waits\n"
+            "0u waits.inc\nsubr SetupGoTo(first)\nexit\n")
+    records = expand_subroutines(program_records(text, tmp_path / "program.ppg"))
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(
+        records, {"ACQ_scan_type": "Setup_Experiment", "WaitList": "( 3 )\n0.00005 0.0001 0.00015"},
+        "program.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = True
+    view.ppg_setup_cycles = 4
+    events = view.build_full_ppg_schematic_events()
+    assert [event["duration"] for event in events if event["duration"]] == pytest.approx([50e-6, 100e-6, 150e-6, 50e-6])
+    assert "4 setup cycles" in view.execution_status
+
+
 def test_executed_gradient_lists_advance_independently(tmp_path):
     class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
         pass
