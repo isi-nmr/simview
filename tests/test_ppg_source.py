@@ -2190,6 +2190,28 @@ def test_ppg_topspin_relations_read_and_set_timed_list_entries(tmp_path, expand)
         [900, 400, 400, 400, 100, 400] if expand else [400, 400])
 
 
+def test_ppg_indexed_frequency_lists_resolve_joined_subroutine_arguments(tmp_path):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ("define list<frequency> sweep_f1 = {$Sweeps[0]}\n"
+            "define list<frequency> sweep_f2 = {$Sweeps[1]}\n"
+            "subroutine Step(any channel)\n{\n"
+            "1u sweep_ channel(receive):channel\n2u sweep_ channel:channel\n1u sweep_ channel.inc\n}\n"
+            "start, 1u\nsubr Step(f1)\nsubr Step(f2)\nlo to start times Three\nexit\n")
+    raw = {"Sweeps": "( 2, 3 )\n-100 -250 0 25 100 300", "Three": "3"}
+    records = expand_subroutines(program_records(text, tmp_path / "demo.ppg"))
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(records, raw, "demo.ppg")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    changes = [(role, channel, lower, upper) for event in events
+               for role, channel, _, lower, upper in event.get("frequency_offsets", ())]
+    assert changes == [(role, channel, value, value) for pair in ((-100, -250), (0, 25), (100, 300))
+                       for channel, value in zip(("f1", "f2"), pair) for role in ("Rx", "Tx")]
+
+
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_direct_frequency_and_runtime_phase_commands(tmp_path, expand):
     class Preview(ProgramExecutionView, InteractionMixin):

@@ -50,6 +50,8 @@ SETUP_RETURN = re.compile(r"goto\s+\w+", re.I)
 DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
 DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
+LIST_DECLARATION = re.compile(r"define\s+list\s*<[^>]+>\s+(\w+)\s*=", re.I)
+SPLIT_LIST_TOKEN = re.compile(r"\b(\w+_)[ \t]+(\w+)\b")
 
 
 def macro_instructions(line):
@@ -284,6 +286,12 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     # ParaVision uses comment concatenation in its receiver macros.
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
+    list_names = {match[1].casefold() for record in records if (match := LIST_DECLARATION.match(record["text"]))}
+
+    def join_list_token(match):
+        symbol = match[1] + match[2]
+        return symbol if symbol.casefold() in list_names else match[0]
+
     normalized_records = []
     setup_module = False
     for index, record in enumerate(combine_rf_groups(combine_list_initializers(records))):
@@ -296,7 +304,7 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 normalized_records.append({**statement, "text": "exit", "source_text": statement["text"],
                                            "setup_cycle_end": True})
                 continue
-            joined = RECEIVER_JOB_TOKEN.sub(r"\1\2", code)
+            joined = SPLIT_LIST_TOKEN.sub(join_list_token, RECEIVER_JOB_TOKEN.sub(r"\1\2", code))
             normalized_records.append(statement if joined == code else {**statement, "text": joined + separator + comment})
     records = list(scan_tag_commands(normalized_records, raw))
 
@@ -459,7 +467,14 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
         value = parameters.get(f"{parameter}.{field}" if field else parameter)
         if index is not None:
             index = int(index)
-            value = value[index] if isinstance(value, list) and index < len(value) else None
+            shape = dimensions.get(parameter, ())
+            if kind.startswith("list") and not field and len(shape) > 1:
+                # PARX stores the first index contiguously. An indexed
+                # list fixes that index and advances through the remaining axes.
+                value = (value[index::shape[0]] if isinstance(value, list) and index < shape[0]
+                         and len(value) == math.prod(shape) else None)
+            else:
+                value = value[index] if isinstance(value, list) and index < len(value) else None
         if kind in ("delay", "pulse") and isinstance(value, (int, float)):
             seconds = value * (1e-6 if kind == "pulse" else 1)
             delays[name.casefold()] = seconds
