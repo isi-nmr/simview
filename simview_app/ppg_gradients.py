@@ -403,18 +403,16 @@ def b0_waveforms(text, parameters, dimensions, indices, lists, pointers):
 def gradient_matrix(parameters, list_indices, options):
     matrices = parameters.get("grad_matrix")
     options = set(options)
-    if not matrices or options & {"magnet_coord", "shims"} or ("xyzb0" in options and "rps_coord" not in options):
+    # xyzb0 adds a B0 component to the active read/phase/slice frame.
+    if not matrices or options & {"magnet_coord", "shims"}:
         return None
     index = (list_indices or {}).get("grad_matrix", 0) % len(matrices)
     matrix = np.asarray(matrices[index])
     gram = matrix.T @ matrix
-    if np.allclose(gram, np.eye(3), atol=1e-5, rtol=0.):
+    # A profile or trajectory prescan can mask the inactive columns.
+    active = np.diag(gram) > .5
+    if active.any() and np.allclose(gram, np.diag(active), atol=1e-5, rtol=0.):
         return matrix
-    if parameters.get("ACQ_dim") == 1 and parameters.get("ACQ_dim_desc") == "Spatial":
-        # A spatial profile can leave unused logical axes at zero.
-        active = np.diag(gram) > .5
-        if active[0] and np.allclose(gram, np.diag(active), atol=1e-5, rtol=0.):
-            return matrix
     if parameters.get("PVM_EpiAdjustMode") == 3:
         # Trajectory calibration excites two slices along read and disables phase encoding.
         calibration = np.array(((1., 0., 1.), (0., 0., 0.), (1., 0., 1.)))

@@ -3313,11 +3313,11 @@ def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleave
                 if event["kind"] == "gradient"]
 
     viewer.expand_ppg_loops = True
-    assert endpoints() == [[0, 0, -20], [20, 0, 0], [20, 0, 0], [0, 0, -40], [40, 0, 0], [40, 0, 0]]
+    assert endpoints() == [[0, 0, -20], [20, 0, 0], [0, 0, -20], [0, 0, -40], [40, 0, 0], [0, 0, -40]]
     viewer.expand_ppg_loops = False
     loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
     viewer.ppg_loop_iterations = {loop["selection_key"]: 1}
-    assert endpoints() == [[0, 0, -40], [40, 0, 0], [40, 0, 0]]
+    assert endpoints() == [[0, 0, -40], [40, 0, 0], [0, 0, -40]]
     for event, b0 in zip([event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"],
                          [[200, 400], [250, 500], [250, 500]], strict=True):
         assert event["b0_samples"].tolist() == b0
@@ -3400,6 +3400,24 @@ def test_spatial_profile_gradient_transform_keeps_active_axes(tmp_path):
                                                      raw, "profile.ppg")
     event, = preview.build_full_ppg_schematic_events()
     assert event["programmed_gradient_targets"].tolist() == [[0.], [5.], [4.]]
+
+
+def test_trajectory_prescan_applies_each_masked_gradient_matrix(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = ("define list<grad_shape> shape = {0.5, 1}\n"
+            "profile, 100u grad_shape<xyzb0>{4*shape(),5*shape(),0,6*shape()}\n"
+            "grad_matrix.inc\nlo to profile times 2\n")
+    raw = {"ACQ_GradientMatrix": "( 2, 3, 3 )\n1 0 0 0 0 0 0 0 0  0 0 0 0 -1 0 0 0 0"}
+    preview = Preview()
+    preview.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "trajectory.ppg"),
+                                                     raw, "trajectory.ppg")
+    preview.pulseProgramStructure["execute_counted_loops"] = True
+    preview.expand_ppg_loops = True
+    profiles = [event for event in preview.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
+    assert [event["compiled_gradient_samples"][:, -1].tolist() for event in profiles] == [[4, 0, 0], [0, -5, 0]]
+    assert [event["b0_samples"].tolist() for event in profiles] == [[3, 6], [3, 6]]
 
 
 def test_continued_gradient_instruction_keeps_its_source_line(tmp_path):
