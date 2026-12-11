@@ -748,6 +748,9 @@ class InteractionMixin:
 
     def build_full_ppg_schematic_events(self) -> list[dict]:
         structure = getattr(self, "pulseProgramStructure", {})
+        checkpoint = getattr(self, "ppg_execution_checkpoint", None)
+        if checkpoint is not None:
+            checkpoint()
         # pulseprogram.precomp is already in compiler/execution order. Do not
         # sort it by source line: included module bodies deliberately jump
         # between files and may revisit the same source location.
@@ -805,6 +808,8 @@ class InteractionMixin:
                         f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
                     )
         active_records = bind_executed_pointer_positions(active_records, structure, loop_aliases)
+        if checkpoint is not None:
+            checkpoint()
         frequency_offsets = ppg_frequency_offsets(
             active_records, loops, structure.get("frequency_lists_hz", {}), structure, loop_aliases,
         )
@@ -901,6 +906,8 @@ class InteractionMixin:
         receiver_gain_lists = structure.get("receiver_gain_lists", {})
         rf_positions = rf_shape_list_positions(active_records, structure, loop_aliases)
         for record_index, (record, shape_positions) in enumerate(zip(active_records, rf_positions, strict=True)):
+            if checkpoint is not None and record_index % 1024 == 0:
+                checkpoint()
             list_indices = record.get("loop_list_indices")
             if record_index <= epi_readout_end:
                 continue
@@ -1283,6 +1290,8 @@ class InteractionMixin:
             if record_index in frequency_offsets:
                 event["frequency_offsets"] = frequency_offsets[record_index]
             events.append(event)
+        if checkpoint is not None:
+            checkpoint()
         assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
                          aliases=structure.get("rf_phase_aliases", {}),
                          parameters=structure.get("parameters", {}),

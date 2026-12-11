@@ -2,6 +2,7 @@
 
 from collections import ChainMap, defaultdict
 from dataclasses import dataclass, field
+import itertools
 import math
 import operator
 import re
@@ -387,7 +388,7 @@ def use_compiled_epi_train(structure):
 
 
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
-                    instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1):
+                    instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None):
     """Return the preview trace and whether it reached the instruction limit."""
     codes = [(record["source_text"] if setup_cycles > 1 and record.get("setup_cycle_end") else record["text"])
              .partition(";")[0].strip() for record in records]
@@ -731,9 +732,16 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     iteration = None
     index = 0
-    for instruction_number in range(instruction_limit):
+    for instruction_number in itertools.count():
+        if checkpoint is not None and instruction_number % 1024 == 0:
+            checkpoint()
         if index == len(records):
             return expanded, False
+        if instruction_number >= instruction_limit:
+            next_limit = extend_limit(instruction_limit, expanded) if extend_limit is not None else None
+            if next_limit is None or next_limit <= instruction_limit:
+                break
+            instruction_limit = next_limit
         record = records[index]
         scoped_channels = phase_channels.get(index, phase_programs)
         active_phase_programs = tuple(phase_programs[channel] for channel in scoped_channels)
@@ -1254,11 +1262,15 @@ class ProgramExecutionView:
                 raise ValueError(f"Unresolved condition {self.unresolved_condition}")
             instruction_limit = getattr(self, "ppg_instruction_limit", MAX_INSTRUCTIONS)
             cycles = getattr(self, "ppg_setup_cycles", 1)
+            extend_limit = getattr(self, "ppg_extend_instruction_limit", None)
             expanded, truncated = execute_records(selected, self.pulseProgramStructure,
-                                                  instruction_limit=instruction_limit, setup_cycles=cycles)
+                                                  instruction_limit=instruction_limit, setup_cycles=cycles,
+                                                  checkpoint=getattr(self, "ppg_execution_checkpoint", None),
+                                                  extend_limit=extend_limit)
             if truncated:
-                self.execution_status = (f"Showing the start of the sequence. Preview limit is "
-                                         f"{instruction_limit:,} instructions.")
+                self.execution_status = "Showing the start of the sequence. " + (
+                    "Pulse-program execution reached its instruction limit." if extend_limit is not None
+                    else f"Preview limit is {instruction_limit:,} instructions.")
             elif setup_cycle:
                 self.execution_status = setup_status if cycles == 1 else f"Preview shows {cycles} setup cycles."
             elif expanded is not selected:

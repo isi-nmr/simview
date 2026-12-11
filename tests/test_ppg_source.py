@@ -3014,6 +3014,30 @@ def test_loop_counter_list_store_restore_and_reset(tmp_path):
         ["first, 1u"] * 4 + ["second, 2u"] * 2 + ["third, 3u"] * 4 + ["fourth, 4u"] * 2)
 
 
+def test_execution_can_extend_a_live_trace_or_cancel_it(tmp_path):
+    records = program_records('first, 1u\nlo to first times 2000\nexit\n', tmp_path / "demo.ppg")
+    structure = evaluate_program(records, {}, "demo.ppg")
+    expected, _ = execute_records(records, structure, instruction_limit=6000)
+    prefixes = []
+
+    def extend(limit, expanded):
+        prefixes.append(len(expanded))
+        return limit + 1000
+
+    actual, truncated = execute_records(records, structure, instruction_limit=1000, extend_limit=extend)
+    assert not truncated
+    assert actual == expected
+    assert len(prefixes) > 1 and prefixes == sorted(set(prefixes))
+
+    def checkpoint():
+        if prefixes:
+            raise InterruptedError
+
+    prefixes.clear()
+    with pytest.raises(InterruptedError):
+        execute_records(records, structure, instruction_limit=1000, extend_limit=extend, checkpoint=checkpoint)
+
+
 def test_saved_topspin_loop_counter_file_and_list_expressions(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
