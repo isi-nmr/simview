@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Collection
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from time import perf_counter
 
@@ -52,6 +53,7 @@ from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, th
 
 
 _PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+_PPG_DELAY_NAME = re.compile(r"[A-Za-z_]\w*")
 _PPG_PREDICATE_PARAMETER = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*\[\s*(?:\d+|[A-Za-z_]\w*)\s*\])*"
 _PPG_PREDICATE_NUMBER = re.compile(rf"[-+]?{_PPG_NUMBER}")
 _PPG_PREDICATE_OPERAND = rf"{_PPG_PREDICATE_PARAMETER}|{_PPG_PREDICATE_NUMBER.pattern}"
@@ -105,6 +107,18 @@ _SCHEMATIC_TICKS = [
     *((position, "RF phase 0°" if label == "RF phase" else label) for label, position in _SCHEMATIC_LANES.items()),
     (_RF_PHASE_LANE + _RF_PHASE_HEIGHT / 2, "180°"), (_RF_PHASE_LANE + _RF_PHASE_HEIGHT, "360°"),
 ]
+
+
+@lru_cache(maxsize=1024)
+def ppg_delay_expression(expression: str) -> ast.Expression:
+    if _PPG_DELAY_NAME.fullmatch(expression):
+        return ast.Expression(ast.Name(id=expression))
+    converted = re.sub(
+        rf"(?<![\w.])({_PPG_NUMBER})\s*(ns?|us?|ms?|s)\b",
+        lambda match: f"({match[1]}*{_PPG_TIME_FACTORS[match[2][0].casefold()]})",
+        expression.strip(), flags=re.IGNORECASE,
+    )
+    return ast.parse(converted, mode="eval")
 
 
 @dataclass
@@ -3462,29 +3476,25 @@ class InteractionMixin:
         runtime_timing: dict | None = None,
     ) -> float | None:
         """Resolve a PPG delay token to seconds using the output D array."""
-        if fixed := FIXED_PULSE.fullmatch(token.strip()):
+        token = token.strip()
+        if fixed := FIXED_PULSE.fullmatch(token):
             seconds = float(fixed[1]) * _PPG_TIME_FACTORS[fixed[2].casefold()]
             return max(0.0, seconds) if np.isfinite(seconds) else None
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
         compiled_delays = structure.get("compiled_delays", {})
+        runtime_timing = runtime_timing or {}
+        if _PPG_DELAY_NAME.fullmatch(token):
+            name = token.casefold()
+            if name in runtime_timing or name in compiled_delays:
+                seconds = runtime_timing.get(name, compiled_delays.get(name))
+                return max(0.0, float(seconds)) if seconds is not None and np.isfinite(seconds) else None
         duration_lists = structure.get("compiled_delay_lists", {})
         if pulse_lists := structure.get("compiled_pulse_lists"):
             duration_lists = {**duration_lists, **pulse_lists}
         list_indices = list_indices or {}
-        runtime_timing = runtime_timing or {}
         aliases = {name.casefold(): value for name, value in (aliases or {}).items()}
         resolving = set()
-
-        def parse(expression: str) -> ast.Expression:
-            if re.fullmatch(r"[A-Za-z_]\w*", expression):
-                return ast.Expression(ast.Name(id=expression))
-            converted = re.sub(
-                rf"(?<![\w.])({_PPG_NUMBER})\s*(ns?|us?|ms?|s)\b",
-                lambda match: f"({match[1]}*{_PPG_TIME_FACTORS[match[2][0].casefold()]})",
-                expression.strip(), flags=re.IGNORECASE,
-            )
-            return ast.parse(converted, mode="eval")
 
         def evaluate(node: ast.AST) -> float:
             if isinstance(node, ast.Expression): return evaluate(node.body)
@@ -3508,7 +3518,7 @@ class InteractionMixin:
                         raise ValueError
                     resolving.add(name)
                     try:
-                        return evaluate(parse(aliases[name]))
+                        return evaluate(ppg_delay_expression(aliases[name]))
                     finally:
                         resolving.remove(name)
                 value = parameters.get(node.id)
@@ -3538,7 +3548,7 @@ class InteractionMixin:
                 return left / right
             raise ValueError
         try:
-            duration = evaluate(parse(token))
+            duration = evaluate(ppg_delay_expression(token))
             return max(0.0, duration) if np.isfinite(duration) else None
         except (SyntaxError, ValueError, ZeroDivisionError):
             return None
