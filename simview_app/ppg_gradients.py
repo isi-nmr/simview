@@ -454,6 +454,8 @@ class ProgramGradientView:
         parameters = self.pulseProgramStructure["parameters"]
         dimensions = self.pulseProgramStructure.get("parameter_dimensions")
         vector_lists = self.pulseProgramStructure.get("gradient_vector_lists", ())
+        matrices = {}
+        matrix_count = len(parameters.get("grad_matrix") or ())
         for event in events:
             if track := event.get("parallel_gradient"):
                 registers = track.get("runtime_gradient_registers")
@@ -476,8 +478,14 @@ class ProgramGradientView:
             pointers = event.get("gradient_list_indices")
             registers = event.get("runtime_gradient_registers")
             event_parameters = ChainMap(registers, parameters) if registers else parameters
-            matrix_pointers = event.get("loop_list_indices", pointers)
-            matrix = gradient_matrix(parameters, matrix_pointers, qualifiers)
+            matrix = mask = None
+            if matrix_count and not qualifiers & {"magnet_coord", "shims"}:
+                matrix_pointers = event.get("loop_list_indices", pointers)
+                index = (matrix_pointers or {}).get("grad_matrix", 0) % matrix_count
+                if index not in matrices:
+                    matrix = gradient_matrix(parameters, {"grad_matrix": index}, ())
+                    matrices[index] = matrix, None if matrix is None else np.abs(matrix) > 1e-12
+                matrix, mask = matrices[index]
             if command == "grad_ramp":
                 components = event["gradient_components"]
                 if has_b0 and len(components) == 4:
@@ -495,9 +503,11 @@ class ProgramGradientView:
                     ], dtype=float)
                     if matrix is not None:
                         # Preserve unresolved components only on the physical axes they affect.
-                        known = matrix @ np.nan_to_num(logical)
-                        unknown = (np.abs(matrix) > 1e-12) @ np.isnan(logical)
-                        logical = np.where(unknown, np.nan, known)
+                        if np.isfinite(logical).all():
+                            logical = matrix @ logical
+                        else:
+                            known = matrix @ np.nan_to_num(logical)
+                            logical = np.where(mask @ np.isnan(logical), np.nan, known)
                     event["programmed_gradient_targets"] = logical
                 continue
             if has_b0:
@@ -523,7 +533,7 @@ class ProgramGradientView:
                           [component not in {"0", "0.", "0.0"} for component in components[:3]])
                 if matrix is not None:
                     waveform = np.einsum("ab,b...->a...", matrix, waveform)
-                    active = (np.abs(matrix) > 1e-12) @ active
+                    active = mask @ active
                 event["compiled_gradient_samples"] = waveform
                 event["programmed_gradient"] = True
                 event["programmed_gradient_axes"] = tuple(active)

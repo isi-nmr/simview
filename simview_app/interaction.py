@@ -121,6 +121,11 @@ def ppg_delay_expression(expression: str) -> ast.Expression:
     return ast.parse(converted, mode="eval")
 
 
+@lru_cache(maxsize=1024)
+def ppg_gradient_expression(expression: str) -> ast.Expression:
+    return ast.parse(expression.replace("[]", "").strip(), mode="eval")
+
+
 @dataclass
 class TimingCaption:
     text: str
@@ -3438,9 +3443,8 @@ class InteractionMixin:
         parameters = structure.get("parameters", {})
         vector_lists = structure.get("gradient_vector_lists", ())
         list_indices = list_indices or {}
-        cleaned = expression.replace("[]", "").strip()
         try:
-            tree = ast.parse(cleaned, mode="eval")
+            tree = ppg_gradient_expression(expression)
         except SyntaxError:
             return None
 
