@@ -847,6 +847,12 @@ class InteractionMixin:
             return bool(_PPG_TIME.fullmatch(name) or re.fullmatch(r"d\d+", name)
                         or name in delay_names or name in delay_aliases)
 
+        @lru_cache(maxsize=1024)
+        def parse_rf_train(code):
+            return rf_trains(code, pulse_names, is_delay, pulse_lists)
+
+        parse_rf_control = lru_cache(maxsize=1024)(rf_control_actions)
+
         def loop_event(index: int, *, expanded: bool = False) -> dict:
             loop = loops[index]
             record = active_records[loop["source_record_index"]]
@@ -989,8 +995,8 @@ class InteractionMixin:
             message = record.get("program_message")
             gain_changes = (tuple(receiver_gain_changes(code, receiver_gain_lists, list_indices or {}))
                             if receiver_gain_lists else ())
-            rf_commands = rf_control_actions(codes[record_index])
-            trains = rf_trains(record.get("rf_track_code", codes[record_index]), pulse_names, is_delay, pulse_lists)
+            rf_commands = parse_rf_control(code)
+            trains = parse_rf_train(record.get("rf_track_code", code))
             if phase_setup := record.get("runtime_phase_setup"):
                 phase_delays = {token: self.resolve_ppg_duration(
                     token, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"))
