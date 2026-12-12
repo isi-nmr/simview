@@ -103,6 +103,7 @@ class Jump:
     destination: int
     condition: str | None = None
     comparison: tuple | None = None
+    trigger: str | None = None
 
 
 @dataclass
@@ -388,7 +389,8 @@ def use_compiled_epi_train(structure):
 
 
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
-                    instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None):
+                    instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None,
+                    trigger_decision=None):
     """Return the preview trace and whether it reached the instruction limit."""
     codes = [(record["source_text"] if setup_cycles > 1 and record.get("setup_cycle_end") else record["text"])
              .partition(";")[0].strip() for record in records]
@@ -503,7 +505,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
             jumps[index] = Jump(destination)
         elif trigger := TRIGGER_JUMP.fullmatch(code):
-            raise ValueError(describe_trigger_branch(trigger))
+            if trigger_decision is None or observe is not None:
+                raise ValueError(describe_trigger_branch(trigger))
+            target = trigger["target"]
+            destination = labels.get(target, first_labels.get(target))
+            if destination is None:
+                raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
+            jumps[index] = Jump(destination, trigger=trigger["trigger"])
         elif index in loops:
             loop = loops[index]
             start = loop["start_record_index"]
@@ -889,7 +897,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             jump = jumps[index]
             loop_exits = record.get("loop_exits", ())
             take_jump = True
-            if jump.condition is not None:
+            if jump.trigger is not None:
+                take_jump = trigger_decision(jump.trigger, record, expanded)
+                expanded.append({**record, "runtime_trigger_decision": take_jump})
+                iteration = None
+            elif jump.condition is not None:
                 outcome = numeric_value(jump.condition, parameters, aliases, values)
                 if outcome is None:
                     raise ValueError(f"Unresolved condition {jump.condition} at {record['source']}:{record['line']}")
@@ -1266,7 +1278,8 @@ class ProgramExecutionView:
             expanded, truncated = execute_records(selected, self.pulseProgramStructure,
                                                   instruction_limit=instruction_limit, setup_cycles=cycles,
                                                   checkpoint=getattr(self, "ppg_execution_checkpoint", None),
-                                                  extend_limit=extend_limit)
+                                                  extend_limit=extend_limit,
+                                                  trigger_decision=getattr(self, "ppg_trigger_decision", None))
             if truncated:
                 self.execution_status = "Showing the start of the sequence. " + (
                     "Pulse-program execution reached its instruction limit." if extend_limit is not None
@@ -1277,16 +1290,19 @@ class ProgramExecutionView:
                 self.execution_status = "Preview runs the counted loops with the current method values."
             else:
                 self.execution_status = "Preview uses the current method values."
-            structure = self.pulseProgramStructure
-            lists = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
-            lists.update(structure.get("shim_vector_widths", {}))
-            if "grad_matrix" in structure["parameters"]:
-                lists.add("grad_matrix")
-            return with_gradient_list_indices(expanded, structure["parameters"], lists)
+            return self.bind_executed_gradient_lists(expanded)
         except ValueError as error:
             self.execution_status = f"Schematic preview. {error}."
             return (super().select_active_ppg_records(records, parameters, compiled_lines)
                     if planned is not records else selected)
+
+    def bind_executed_gradient_lists(self, records):
+        structure = self.pulseProgramStructure
+        lists = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
+        lists.update(structure.get("shim_vector_widths", {}))
+        if "grad_matrix" in structure["parameters"]:
+            lists.add("grad_matrix")
+        return with_gradient_list_indices(records, structure["parameters"], lists)
 
     def note_unresolved_ppg_condition(self, expression):
         self.unresolved_condition = expression

@@ -773,6 +773,13 @@ class InteractionMixin:
             records, {**structure.get("parameters", {}), **structure.get("loop_values", {})},
             structure.get("compiled_lines", ()),
         )
+        return self.build_ppg_events_from_records(active_records)
+
+    def build_ppg_events_from_records(self, active_records, *, timing_only=False) -> list[dict]:
+        """Render a resolved execution trace or the prefix before a runtime branch."""
+        structure = self.pulseProgramStructure
+        records = structure.get("records", ())
+        checkpoint = getattr(self, "ppg_execution_checkpoint", None)
         loop_aliases = {}
         delay_aliases = {}
         pulse_lists = structure.get("compiled_pulse_lists", {})
@@ -1112,8 +1119,14 @@ class InteractionMixin:
             if (trigger_jump or trigger_wait or outputs or realtime_updates or nco_resets or rotor_operation
                     or control_action or gain_changes or message):
                 if trigger_jump:
-                    event["trigger"] = (*trigger_label(trigger_jump["trigger"]),
-                                        f"Branch to {trigger_jump['target']} depends on the runtime input.")
+                    target = trigger_jump["target"]
+                    if "runtime_trigger_decision" in record:
+                        taken = record["runtime_trigger_decision"]
+                        event["trigger_branch_taken"] = taken
+                        description = f"Branch to {target} {'taken' if taken else 'skipped'}."
+                    else:
+                        description = f"Branch to {target} depends on the runtime input."
+                    event["trigger"] = (*trigger_label(trigger_jump["trigger"]), description)
                 elif trigger_wait:
                     event["trigger"] = (*trigger_label(trigger_wait[0]),
                                         "The preview excludes time spent waiting for this input.")
@@ -1306,15 +1319,18 @@ class InteractionMixin:
             events.append(event)
         if checkpoint is not None:
             checkpoint()
-        assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
-                         aliases=structure.get("rf_phase_aliases", {}),
-                         parameters=structure.get("parameters", {}),
-                         resolve_pulses=structure.get("execute_counted_loops", False))
+        if not timing_only:
+            assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
+                             aliases=structure.get("rf_phase_aliases", {}),
+                             parameters=structure.get("parameters", {}),
+                             resolve_pulses=structure.get("execute_counted_loops", False))
         if channel_tracks:
             for event in events:
                 if track := channel_tracks.get(event["record_index"]):
                     event["channel_track"] = track
         attach_receiver_gates(events, structure)
+        if timing_only:
+            return events
         return self.annotate_ppg_gradient_variants(
             events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
         )

@@ -607,6 +607,24 @@ def test_ppg_temporary_relation_variables_do_not_leak_between_calls(tmp_path):
         execute_records(structure["records"], structure)
 
 
+def test_runtime_trigger_jump_receives_the_executed_prefix(tmp_path):
+    text = "5u\nif trignl1 goto target\n8u\ntarget, 3u\nexit\n"
+    records = program_records(text, tmp_path / "demo.ppg")
+    structure = evaluate_program(records, {}, "demo.ppg")
+
+    def decide(command, record, prefix):
+        assert command == "trignl1" and record["line"] == 2
+        assert [row["text"] for row in prefix] == ["5u"]
+        return True
+
+    with pytest.raises(ValueError, match="Runtime trigger trignl1"):
+        execute_records(records, structure)
+    trace, truncated = execute_records(records, structure, trigger_decision=decide)
+    assert not truncated
+    assert [row["runtime_trigger_decision"] for row in trace if "runtime_trigger_decision" in row] == [True]
+    assert [row["text"] for row in trace if row["text"] != text.splitlines()[1]] == ["5u", "target, 3u", "exit"]
+
+
 def test_ppg_reports_unsupported_statements_within_a_relation(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
