@@ -390,9 +390,10 @@ def use_compiled_epi_train(structure):
 
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None,
-                    trigger_decision=None):
+                    trigger_decision=None, setup_boundaries=False):
     """Return the preview trace and whether it reached the instruction limit."""
-    codes = [(record["source_text"] if setup_cycles > 1 and record.get("setup_cycle_end") else record["text"])
+    codes = [(record["source_text"] if (setup_cycles > 1 or setup_boundaries) and record.get("setup_cycle_end")
+              else record["text"])
              .partition(";")[0].strip() for record in records]
     aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
     declared_counters = {match[1] for code in codes
@@ -891,6 +892,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     iteration = None
         elif index in jumps:
             if record.get("setup_cycle_end"):
+                if setup_boundaries and observe is None:
+                    expanded.append({**record, "setup_boundary": True})
                 setup_cycles -= 1
                 if not setup_cycles:
                     return expanded, False
@@ -1279,7 +1282,8 @@ class ProgramExecutionView:
                                                   instruction_limit=instruction_limit, setup_cycles=cycles,
                                                   checkpoint=getattr(self, "ppg_execution_checkpoint", None),
                                                   extend_limit=extend_limit,
-                                                  trigger_decision=getattr(self, "ppg_trigger_decision", None))
+                                                  trigger_decision=getattr(self, "ppg_trigger_decision", None),
+                                                  setup_boundaries=getattr(self, "ppg_setup_boundaries", False))
             if truncated:
                 self.execution_status = "Showing the start of the sequence. " + (
                     "Pulse-program execution reached its instruction limit." if extend_limit is not None

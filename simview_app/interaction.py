@@ -943,6 +943,9 @@ class InteractionMixin:
             list_indices = record.get("loop_list_indices")
             if record_index <= epi_readout_end:
                 continue
+            if record.get("setup_boundary"):
+                events.append({**record, "kind": "flow", "duration": 0.0, "record_index": record_index})
+                continue
             if record_index in channel_joins:
                 events.append({**record, "kind": "flow", "duration": 0.0, "record_index": record_index,
                                "channel_join": True})

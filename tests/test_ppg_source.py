@@ -3277,8 +3277,10 @@ def test_ppg_bounded_setup_goto_advances_program_lists(tmp_path):
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = True
     view.ppg_setup_cycles = 4
+    view.ppg_setup_boundaries = True
     events = view.build_full_ppg_schematic_events()
     assert [event["duration"] for event in events if event["duration"]] == pytest.approx([50e-6, 100e-6, 150e-6, 50e-6])
+    assert [event["duration"] for event in events if event.get("setup_boundary")] == [0.] * 4
     assert "4 setup cycles" in view.execution_status
 
 
