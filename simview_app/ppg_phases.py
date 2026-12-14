@@ -288,13 +288,16 @@ def phase_correction(symbol, parameters, *, default=0.0):
     return phase_offset(parameters, f"phcor{register[1]}") if register else default
 
 
-def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pulses):
+def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pulses, continuation=None):
     """Track phase pointers on the displayed instruction stream."""
     phases = phase_tables_by_name(tables)
     cursors = dict.fromkeys(phases, 0)
     if not cursors and not any(record.get("runtime_direct_phases") for record in records):
         return
     saved_cursors = cursors.copy()
+    if continuation is not None:
+        cursors = continuation.setdefault("cursors", cursors)
+        saved_cursors = continuation.setdefault("saved_cursors", saved_cursors)
     legacy_registers = [name for name in cursors if re.fullmatch(r"ph\d+", name)]
     by_record = {event["record_index"]: event for event in events}
     for event in events:

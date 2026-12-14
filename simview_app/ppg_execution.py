@@ -397,8 +397,10 @@ def use_compiled_epi_train(structure):
 
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None,
-                    trigger_decision=None, setup_boundaries=False, dummy_navigation=None):
+                    trigger_decision=None, setup_boundaries=False, dummy_navigation=None, record_sink=None):
     """Return the preview trace and whether it reached the instruction limit."""
+    if record_sink is not None and (extend_limit is not None or trigger_decision is not None):
+        raise ValueError("Streaming cannot use callbacks that inspect the expanded trace.")
     codes = [(record["source_text"] if (setup_cycles > 1 or setup_boundaries) and record.get("setup_cycle_end")
               else record["text"])
              .partition(";")[0].strip() for record in records]
@@ -628,6 +630,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                            and any(target == name and re.fullmatch(rf"{name}\s*-\s*1", update)
                                    for target, update in assignments.values()))
     expanded = []
+    emit = expanded.append if record_sink is None else record_sink
     remaining = {}
     totals = {}
     pending_totals = {}
@@ -854,7 +857,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     if not observe(index, counted_state, None, timing, state):
                         return expanded, True
                 else:
-                    expanded.append({**record, **state})
+                    emit({**record, **state})
                 iteration = None
             elif name in timed:
                 seconds = numeric_value(expression, parameters, aliases, values)
@@ -904,7 +907,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         elif index in jumps:
             if record.get("setup_cycle_end"):
                 if setup_boundaries and observe is None:
-                    expanded.append({**record, "setup_boundary": True})
+                    emit({**record, "setup_boundary": True})
                 setup_cycles -= 1
                 if not setup_cycles:
                     return expanded, False
@@ -913,7 +916,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             take_jump = True
             if jump.trigger is not None:
                 take_jump = trigger_decision(jump.trigger, record, expanded)
-                expanded.append({**record, "runtime_trigger_decision": take_jump})
+                emit({**record, "runtime_trigger_decision": take_jump})
                 iteration = None
             elif jump.condition is not None:
                 outcome = numeric_value(jump.condition, parameters, aliases, values)
@@ -975,7 +978,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if iteration:
                     iteration.records.append(index)
             elif delay:
-                expanded.append(timed_record({**record, "text": delay, **rf_control_state(rf_controls)}))
+                emit(timed_record({**record, "text": delay, **rf_control_state(rf_controls)}))
             if can_skip and (iteration is None or iteration.end == index):
                 limit = min(remaining[index], skip_limit(index, *counted_state(index)))
                 if iteration:
@@ -1010,7 +1013,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     if not observe(index, counted_state, None, timing, state):
                         return expanded, True
                 else:
-                    expanded.append({**record, **state})
+                    emit({**record, **state})
         else:
             dummy_scan = False
             acquisition_receiver = None
@@ -1145,7 +1148,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 if iteration:
                     iteration.records.append(index)
             else:
-                expanded.append(timed_record({**record, **state} if state else record))
+                emit(timed_record({**record, **state} if state else record))
             if PROGRAM_EXIT.fullmatch(codes[index]):
                 return expanded, False
         finished_receiver = record.get("topspin_scan_finish")
@@ -1247,7 +1250,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             else:
                 set_list_position(name, list_positions[name] + (1 if mode == "inc" else -1))
         index += 1
-    if not observe and not expanded:
+    if not observe and not expanded and record_sink is None:
         raise ValueError(f"No timed records reached in {MAX_INSTRUCTIONS:,} instructions")
     return expanded, index != len(records)
 
@@ -1293,12 +1296,14 @@ class ProgramExecutionView:
             instruction_limit = getattr(self, "ppg_instruction_limit", MAX_INSTRUCTIONS)
             cycles = getattr(self, "ppg_setup_cycles", 1)
             extend_limit = getattr(self, "ppg_extend_instruction_limit", None)
+            record_sink = getattr(self, "ppg_record_sink", None)
             expanded, truncated = execute_records(selected, self.pulseProgramStructure,
                                                   instruction_limit=instruction_limit, setup_cycles=cycles,
                                                   checkpoint=getattr(self, "ppg_execution_checkpoint", None),
                                                   extend_limit=extend_limit,
                                                   trigger_decision=getattr(self, "ppg_trigger_decision", None),
-                                                  setup_boundaries=getattr(self, "ppg_setup_boundaries", False))
+                                                  setup_boundaries=getattr(self, "ppg_setup_boundaries", False),
+                                                  record_sink=record_sink)
             if truncated:
                 self.execution_status = "Showing the start of the sequence. " + (
                     "Pulse-program execution reached its instruction limit." if extend_limit is not None
@@ -1311,17 +1316,19 @@ class ProgramExecutionView:
                 self.execution_status = "Preview uses the current method values."
             return self.bind_executed_gradient_lists(expanded)
         except ValueError as error:
+            if getattr(self, "ppg_record_sink", None) is not None:
+                raise
             self.execution_status = f"Schematic preview. {error}."
             return (super().select_active_ppg_records(records, parameters, compiled_lines)
                     if planned is not records else selected)
 
-    def bind_executed_gradient_lists(self, records):
+    def bind_executed_gradient_lists(self, records, *, continuation=None):
         structure = self.pulseProgramStructure
         lists = set(structure.get("gradient_scalar_lists", ())) | set(structure.get("gradient_vector_lists", ()))
         lists.update(structure.get("shim_vector_widths", {}))
         if "grad_matrix" in structure["parameters"]:
             lists.add("grad_matrix")
-        return with_gradient_list_indices(records, structure["parameters"], lists)
+        return with_gradient_list_indices(records, structure["parameters"], lists, continuation=continuation)
 
     def note_unresolved_ppg_condition(self, expression):
         self.unresolved_condition = expression

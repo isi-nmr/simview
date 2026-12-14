@@ -273,15 +273,19 @@ def gradient_binary(node, evaluate):
     return left * evaluate(node.right)
 
 
-def with_gradient_list_indices(records, parameters, names):
+def with_gradient_list_indices(records, parameters, names, *, continuation=None):
     """Track list pointers on the executed records before any display grouping."""
     operations = [[match.groups() for match in LIST_OPERATION.finditer(record["text"].partition(";")[0])]
                   for record in records]
     listed = set(names) | {name for row in operations for name, _ in row}
     positions = {name: 0 for name in listed if isinstance(parameters.get(name), list)}
+    if continuation is not None:
+        positions.update(continuation.get("positions", {}))
     if not positions:
         return records
     saved = positions.copy()
+    if continuation is not None:
+        saved.update(continuation.get("saved", {}))
     result = []
     for record, changes in zip(records, operations, strict=True):
         indices = record.get("runtime_gradient_indices")
@@ -300,6 +304,8 @@ def with_gradient_list_indices(records, parameters, names):
                 positions[name] = 0
             else:
                 positions[name] += 1 if command == "inc" else -1
+    if continuation is not None:
+        continuation.update(positions=positions, saved=saved)
     return result
 
 
@@ -433,7 +439,9 @@ class ProgramGradientView:
         return text
 
     def build_full_ppg_schematic_events(self):
-        events = super().build_full_ppg_schematic_events()
+        return self.resolve_ppg_gradient_events(super().build_full_ppg_schematic_events())
+
+    def resolve_ppg_gradient_events(self, events):
         if not self.pulseProgramStructure.get("source_program"):
             saved = self.pulseProgramStructure.get("saved_gradient_source", {})
             for event in events:

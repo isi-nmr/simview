@@ -111,17 +111,20 @@ def rendered_list_names(structure):
     return names, phases, gradients
 
 
-def bind_executed_pointer_positions(records, structure, aliases):
+def bind_executed_pointer_positions(records, structure, aliases, *, continuation=None):
     """Resolve list positions on an already executed pulse-program trace."""
     if not records or "loop_list_indices" in records[0]:
         return records
     uses_lists = structure.get("receiver_gain_lists") or (structure.get("execute_counted_loops") and (
         structure.get("compiled_delay_lists") or structure.get("compiled_pulse_lists") or structure.get("frequency_program_lists")))
-    if not uses_lists and not any("runtime_pointer_reset" in row for row in records):
+    if continuation is None and not uses_lists and not any("runtime_pointer_reset" in row for row in records):
         return records
     names, phases, gradients = rendered_list_names(structure)
     registers = [name for name in phases if re.fullmatch(r"ph\d+", name)]
-    state, positions = {}, dict.fromkeys(names, 0)
+    if continuation is None:
+        continuation = {}
+    state = continuation.setdefault("registers", {})
+    positions = continuation.setdefault("positions", dict.fromkeys(names, 0))
     result = []
     for record in records:
         result.append({**record, "loop_list_indices": positions,
@@ -136,6 +139,7 @@ def bind_executed_pointer_positions(records, structure, aliases):
         if updates:
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in updates.items()})
             positions = {name: state.get((name, "current"), 0) for name in names}
+    continuation["positions"] = positions
     return result
 
 

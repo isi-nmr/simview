@@ -491,7 +491,7 @@ def receiver_reference_symbol(code):
     return None
 
 
-def attach_receiver_gates(events, structure):
+def attach_receiver_gates(events, structure, *, continuation=None):
     """Attach the selected receiver gate to each active acquisition instruction."""
     jobs = structure.get("receiver_jobs", {})
     multiple_jobs = len({job.index for job in jobs.values()}) > 1
@@ -513,7 +513,9 @@ def attach_receiver_gates(events, structure):
     instructions = [(event, event["text"].partition(";")[0])
                     for event in events if event["kind"] in ("acquisition", "gradient", "epi_readout")]
     gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code))}
-    pending = {}
+    pending = {} if continuation is None else continuation.setdefault("pending", {})
+    if continuation is not None:
+        gated_jobs.update(continuation["gated_jobs"])
     for event, code in instructions:
         if event["kind"] == "epi_readout":
             setup = ADC_SETUP.search(code)

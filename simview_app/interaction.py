@@ -833,7 +833,11 @@ class InteractionMixin:
                     self.execution_status = (
                         f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
                     )
-        active_records = bind_executed_pointer_positions(active_records, structure, loop_aliases)
+        continuation = getattr(self, "ppg_render_continuation", None)
+        active_records = bind_executed_pointer_positions(
+            active_records, structure, loop_aliases,
+            continuation=None if continuation is None else continuation.setdefault("pointers", {}),
+        )
         if checkpoint is not None:
             checkpoint()
         frequency_offsets = ppg_frequency_offsets(
@@ -890,7 +894,7 @@ class InteractionMixin:
             }
 
         events: list[dict] = []
-        module_stack: list[str] = []
+        module_stack: list[str] = [] if continuation is None else continuation.setdefault("modules", [])
         gradient_order = 0
         epi_readouts: dict[int, tuple[int, dict | None]] = {}
         codes = [instruction_code(record["text"]) for record in active_records]
@@ -1349,12 +1353,13 @@ class InteractionMixin:
             assign_rf_phases(events, active_records, structure.get("rf_phase_lists", {}),
                              aliases=structure.get("rf_phase_aliases", {}),
                              parameters=structure.get("parameters", {}),
-                             resolve_pulses=structure.get("execute_counted_loops", False))
+                             resolve_pulses=structure.get("execute_counted_loops", False),
+                             continuation=None if continuation is None else continuation.setdefault("phases", {}))
         if channel_tracks:
             for event in events:
                 if track := channel_tracks.get(event["record_index"]):
                     event["channel_track"] = track
-        attach_receiver_gates(events, structure)
+        attach_receiver_gates(events, structure, continuation=continuation)
         if timing_only:
             return events
         return self.annotate_ppg_gradient_variants(
