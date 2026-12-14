@@ -852,12 +852,30 @@ class InteractionMixin:
             return rf_trains(code, pulse_names, is_delay, pulse_lists)
 
         parse_rf_control = lru_cache(maxsize=1024)(rf_control_actions)
+        parse_duration_token = lru_cache(maxsize=1024)(self.get_ppg_duration_token)
+        parse_shim_command = lru_cache(maxsize=1024)(SHIM_RAMP.search)
+
+        @lru_cache(maxsize=1024)
+        def parse_actions(code):
+            jump = TRIGGER_JUMP.fullmatch(code)
+            return (ADC_SWITCH.search(code), jump, TRIGGER_WAIT.search(code) if not jump else None,
+                    ROTOR_OPERATION.search(code), execution_control(code),
+                    tuple(realtime_output_labels(code)), tuple(realtime_update_labels(code)),
+                    tuple(nco_reset_labels(code)) if "reset" in code.lower() else ())
+
+        @lru_cache(maxsize=1024)
+        def source_is_epi(source):
+            return Path(source).name.lower() == "epi.mod"
+
+        @lru_cache(maxsize=1024)
+        def instruction_code(text):
+            return text.partition(";")[0].strip()
 
         def loop_event(index: int, *, expanded: bool = False) -> dict:
             loop = loops[index]
             record = active_records[loop["source_record_index"]]
             text = str(record["text"])
-            token = self.get_ppg_duration_token(text)
+            token = parse_duration_token(text)
             duration = (self.resolve_ppg_duration(token, delay_aliases, list_indices=record.get("loop_list_indices"),
                                                   runtime_timing=record.get("runtime_timing"))
                         if token else None)
@@ -875,10 +893,11 @@ class InteractionMixin:
         module_stack: list[str] = []
         gradient_order = 0
         epi_readouts: dict[int, tuple[int, dict | None]] = {}
+        codes = [instruction_code(record["text"]) for record in active_records]
         for index, record in enumerate(active_records):
-            if Path(str(record.get("source", ""))).name.lower() != "epi.mod":
+            if not source_is_epi(str(record.get("source", ""))):
                 continue
-            adc_job = re.search(r"\badc_job(\d+)\b", str(record["text"]).partition(";")[0], re.IGNORECASE)
+            adc_job = re.search(r"\badc_job(\d+)\b", codes[index], re.IGNORECASE)
             if adc_job:
                 readout = self.build_ppg_epi_readout(active_records, index, adc_job.group(1), delay_aliases, loop_aliases)
                 if readout is not None:
@@ -898,10 +917,9 @@ class InteractionMixin:
         # Match the compiler's instruction order before replacing the EPI
         # commands with one readout event. Hardware groff uses no table point.
         point_targets = structure.get("ramped_gradient_targets", ())
-        codes = [record["text"].partition(";")[0].strip() for record in active_records]
         channel_tracks, channel_joins = independent_channel_blocks(codes)
         rotor_input = rotor_trigger_input(codes)
-        shim_commands = [SHIM_RAMP.search(code) for code in codes]
+        shim_commands = [parse_shim_command(code) for code in codes]
         polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.IGNORECASE) for code in codes)
         point_records = [
             index for index, code in enumerate(codes) if index not in omitted_records
@@ -970,10 +988,8 @@ class InteractionMixin:
             text = str(record.get("text", "")).strip()
             lowered = text.lower()
             code = codes[record_index]
-            receiver_switch = ADC_SWITCH.search(code)
             shim_ramp = shim_commands[record_index]
             legacy_shim = shim_ramp and shim_ramp[1].casefold() == "grad_ramp"
-            trigger_jump = TRIGGER_JUMP.fullmatch(code)
             if marker := MODULE_MARKER.match(text):
                 if marker[1].casefold() == "begin":
                     module_stack.append(marker[2])
@@ -982,17 +998,13 @@ class InteractionMixin:
                 continue
             if not text or text.startswith(";") or re.match(r"define\b", lowered) or text in {"{", "}"}:
                 continue
+            (receiver_switch, trigger_jump, trigger_wait, rotor_operation, control_action,
+             outputs, realtime_updates, nco_resets) = parse_actions(code)
             if (not trigger_jump and lowered.startswith(("if", "else", '"'))) or re.match(r"\w+\s*=", text):
                 continue
-            trigger_wait = TRIGGER_WAIT.search(code) if not trigger_jump else None
-            rotor_operation = ROTOR_OPERATION.search(code)
-            control_action = execution_control(code)
-            outputs = tuple(realtime_output_labels(code))
-            realtime_updates = tuple(realtime_update_labels(code))
-            nco_resets = tuple(nco_reset_labels(code)) if "reset" in lowered else ()
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
-            duration_token = self.get_ppg_duration_token(text)
+            duration_token = parse_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             receiver_phase_setups = record.get("runtime_receiver_phase_setups", ())
             message = record.get("program_message")
