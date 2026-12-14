@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 import re
 
 from .ppg_decoupling import rf_control_actions
-from .ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit, use_compiled_epi_train
+from .ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit, unit_counter_guard, use_compiled_epi_train
 from .ppg_gradients import has_gradient_register_assignments
 from .ppg_loops import (
-    ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, INDEX_ASSIGNMENT, UNCONDITIONAL_JUMP, has_pulse_list_index_assignments,
+    ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, INDEX_ASSIGNMENT, UNCONDITIONAL_JUMP, has_pulse_list_index_assignments,
     resolve_loop_count, timing_targets,
 )
 from .ppg_phases import phase_pointer_changes
@@ -148,7 +148,8 @@ def navigable_loops(records, loops, structure, *, runtime_counts):
         if start is None or (not runtime and (not isinstance(count, int) or count < 1)):
             continue
         # A conditional backward jump need not run the same body each time.
-        if loop["source_record_index"] == end and not re.search(r"\blo\s+to\b", records[end]["text"], re.I):
+        if (loop["source_record_index"] == end and not loop.get("dummy_countdown")
+                and not re.search(r"\blo\s+to\b", records[end]["text"], re.I)):
             continue
         opener = records[loop["source_record_index"]]
         identity = (structure.get("source"), opener.get("source_path", opener.get("source")), opener["line"],
@@ -159,9 +160,33 @@ def navigable_loops(records, loops, structure, *, runtime_counts):
     return starts
 
 
+def dummy_countdown_loops(codes, loops, structure, aliases):
+    """Recognize leading PV dummy passes that re-enter a counted scan loop."""
+    parameters = {match[1]: match[2].strip() for code in codes
+                  if (match := ALIAS.fullmatch(code.strip())) and match[2].strip() in {"PVM_DummyScans", "NDummyScans"}}
+    counted_starts = {loop["start_record_index"]: end for end, loop in loops.items()
+                      if COUNTED.fullmatch(codes[end].strip())}
+    result = {}
+    for end, loop in loops.items():
+        start = loop["start_record_index"]
+        if start is None or counted_starts.get(start, -1) <= end:
+            continue
+        if not (branch := CONDITIONAL_JUMP.fullmatch(codes[end].strip())):
+            continue
+        update = next((code.strip() for code in reversed(codes[start:end]) if code.strip()), "")
+        guard = unit_counter_guard(branch[1], update)
+        if not guard or guard[1:] != (">=", "0", -1) or guard[0] not in parameters:
+            continue
+        count = resolve_loop_count(parameters[guard[0]], structure, aliases)
+        if isinstance(count, int) and count > 0:
+            result[end] = {**loop, "count": count, "dummy_countdown": True}
+    return result
+
+
 def select_loop_records(records, loops, structure, aliases, selections, expanded_loops, *, follow_jumps=True):
     codes = [record["text"].partition(";")[0] for record in records]
-    starts = navigable_loops(records, loops, structure, runtime_counts=follow_jumps)
+    dummy_loops = dummy_countdown_loops(codes, loops, structure, aliases) if follow_jumps else {}
+    starts = navigable_loops(records, {**loops, **dummy_loops}, structure, runtime_counts=follow_jumps)
     parallel_epi_loops = {
         key for entries in starts.values() for end, loop, key in entries
         if end != loop["source_record_index"]
@@ -339,10 +364,29 @@ def select_executed_loop_records(records, structure, starts, selections, expande
     state = {}
     openings = {}
     structured_openers = {}
+    dummy_by_start = {}
     for end, (loop, _) in by_end.items():
         opener = loop["source_record_index"]
+        if loop.get("dummy_countdown"):
+            dummy_by_start[loop["start_record_index"]] = end
         if opener != end:
             structured_openers[opener] = end
+    dummy_at_record = {}
+    for start, end in dummy_by_start.items():
+        dummy_at_record.update(dict.fromkeys(range(start, end + 1), end))
+    last_end = max(by_end, default=-1)
+    terminal_end = None
+    if last_end >= 0:
+        for record in records[last_end + 1:]:
+            code = record["text"].partition(";")[0].strip()
+            if code.casefold() == "exit":
+                terminal_end = last_end
+                break
+            if code and not re.fullmatch(r"subr\s+\w+", code, re.I):
+                break
+        else:
+            terminal_end = last_end
+    finished_preview = False
     displayed_openers = set()
     displayed_instructions = 0
 
@@ -363,9 +407,24 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                       for slot, (source, offset) in repeat(update, count).items()})
 
     def observe(index, counted_state, delay, timing, execution_state=None):
-        nonlocal displayed_instructions
+        nonlocal displayed_instructions, finished_preview
         visible = True
+        active = []
+        dummy_end = dummy_at_record.get(index)
+        dummy_active = False
+        if dummy_end is not None:
+            iteration, count = counted_state(dummy_end)
+            dummy_active = iteration < count
         for end, selected, unfolded in enclosing[index]:
+            loop, _ = by_end[end]
+            if loop.get("dummy_countdown") and not dummy_active:
+                continue
+            if (dummy_active and end > dummy_end
+                    and dummy_by_start.get(loop["start_record_index"]) == dummy_end):
+                # The dummy preamble is outside the acquired loop even
+                # though the pulse program jumps to the same label.
+                continue
+            active.append(end)
             if not unfolded:
                 iteration, count = counted_state(end)
                 if count is not None and iteration != min(selected, count - 1):
@@ -376,7 +435,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
             if displayed_instructions + cost > MAX_INSTRUCTIONS or len(output) >= record_limit:
                 return False
             previous_size = len(output)
-            for end, _, _ in enclosing[index]:
+            for end in active:
                 openings.setdefault(end, len(output))
             if index in by_end:
                 loop, key = by_end[index]
@@ -393,6 +452,8 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                         displayed_openers.remove(index)
                     else:
                         append_record(index, state, text=source_text, timing=timing)
+                    if loop.get("dummy_countdown"):
+                        output[-1]["loop_label"] = "Dummy scans"
                     displayed_loops[position] = {
                         **loop, "source_record_index": position, "start_record_index": openings.pop(index),
                         "count": count, "iteration": iteration, "unfolded": expanded_loop,
@@ -410,6 +471,11 @@ def select_executed_loop_records(records, structure, starts, selections, expande
                     output[-1].update(execution_state)
                     output[-1]["gradient_list_indices"].update(execution_state.get("runtime_gradient_indices", {}))
                 displayed_instructions += cost
+            if index == terminal_end and index in by_end and by_end[index][1] not in expanded_keys:
+                # The outer loop's selected body and brace are already on
+                # screen, and there are no displayable records after it.
+                finished_preview = True
+                return False
         if changes[index]:
             state.update({slot: state.get(source, 0) + offset for slot, (source, offset) in changes[index].items()})
         if execution_state:
@@ -418,5 +484,7 @@ def select_executed_loop_records(records, structure, starts, selections, expande
         return True
 
     _, truncated = execute_records(records, structure, observe=observe, skip_limit=skip_limit,
-                                   repeat_pointers=repeat_pointers, instruction_limit=MAX_CONDITIONAL_STEPS)
-    return truncated
+                                   repeat_pointers=repeat_pointers, instruction_limit=MAX_CONDITIONAL_STEPS,
+                                   dummy_navigation={end: loop["count"] for end, (loop, _) in by_end.items()
+                                                     if loop.get("dummy_countdown")})
+    return truncated and not finished_preview

@@ -287,6 +287,13 @@ def fold_linear_counter_loops(records):
         if not tail or not (close_guard := unit_counter_guard(guard[1], codes[tail[-1]])):
             continue
         counter, _, bound, _ = close_guard
+        if (aliases.get(counter, "").strip() in {"PVM_DummyScans", "NDummyScans"}
+                and close_guard[1:] == (">=", "0", -1)
+                and any(closer > end and target == start and COUNTED.fullmatch(codes[closer])
+                        for closer, target in edges.items())):
+            # The last pass through the countdown body is the first
+            # acquisition. Keep the jump so the preview can separate them.
+            continue
         dependencies = counter_references((bound,), aliases)
         if counter in dependencies:
             continue
@@ -390,7 +397,7 @@ def use_compiled_epi_train(structure):
 
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None,
-                    trigger_decision=None, setup_boundaries=False):
+                    trigger_decision=None, setup_boundaries=False, dummy_navigation=None):
     """Return the preview trace and whether it reached the instruction limit."""
     codes = [(record["source_text"] if (setup_cycles > 1 or setup_boundaries) and record.get("setup_cycle_end")
               else record["text"])
@@ -687,7 +694,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     for name in list_names:
         set_list_position(name, 0)
 
+    dummy_iterations = dict.fromkeys(dummy_navigation or (), 0)
+
     def counted_state(end):
+        if end in dummy_iterations:
+            return dummy_iterations[end], dummy_navigation[end]
         if end in totals:
             count = totals[end]
             return count - 1 - remaining[end], count
@@ -922,6 +933,10 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                             right_value = numeric_value(right, parameters, aliases, runtime)
                             iteration.guards.append((left, left_value, compare, right, right_value))
             if take_jump:
+                if index in dummy_iterations and dummy_iterations[index] < dummy_navigation[index]:
+                    if not observe(index, counted_state, None, timing):
+                        return expanded, True
+                    dummy_iterations[index] += 1
                 for end in loop_exits:
                     # The final shot skips the normal closer but still ends
                     # the loop at this point in the displayed sequence.

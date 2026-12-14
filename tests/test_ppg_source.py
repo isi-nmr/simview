@@ -304,6 +304,56 @@ def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_
         assert "execution limit" not in view.execution_status
 
 
+def test_dummy_countdown_stays_outside_counted_loops_with_the_same_label(tmp_path):
+    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
+        pass
+
+    text = (
+        "define loopcounter lds = {$PVM_DummyScans}\n"
+        "define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6, 7}\n"
+        "start, 10u grad_ramp{Phase,0,0}\n"
+        '0u Phase.inc\n"lds = lds - 1"\nif "lds >= 0" goto start\n'
+        "lo to start times l2\nlo to start times NR\nexit\n"
+    )
+    source = program_records(text, tmp_path / "demo.ppg")
+    view = Preview()
+    raw = {"PVM_DummyScans": "2", "L": "(3)\n0 0 3", "NR": "2"}
+    view.pulseProgramStructure = evaluate_program(source, raw, "demo.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = False
+
+    events = view.build_full_ppg_schematic_events()
+    dummy = next(event for event in events if event.get("loop_label") == "Dummy scans")
+    repetition = next(event for event in events if event.get("count_token") == "NR")
+    assert dummy["count"] == repetition["count"] == 2
+    assert dummy["record_index"] < repetition["start_record_index"]
+    assert [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"] == [0, 2]
+
+    view.ppg_loop_iterations = {dummy["selection_key"]: 1, repetition["selection_key"]: 1}
+    events = view.build_full_ppg_schematic_events()
+    assert [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"] == [1, 5]
+
+    view.ppg_loop_iterations = {}
+    view.ppg_expanded_loops = {dummy["selection_key"]: True}
+    events = view.build_full_ppg_schematic_events()
+    assert [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"] == [0, 1, 2]
+
+
+def test_terminal_collapsed_loop_can_finish_after_the_selected_repetition(tmp_path, monkeypatch):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = ('"l3 = 99"\nscan, 10u\n"l3 = l3 - 1"\n'
+            'if "l3 == 0" goto scan\nlo to scan times 100\nexit\n')
+    view = Preview()
+    view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
+    view.pulseProgramStructure["execute_counted_loops"] = True
+    view.expand_ppg_loops = False
+    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 15)
+    events = view.build_full_ppg_schematic_events()
+    assert next(event for event in events if event["kind"] == "loop")["count"] == 100
+    assert "execution limit" not in view.execution_status
+
 def test_ppg_topspin_go_skips_the_digitizer_enable_marker_during_dummy_scans(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
