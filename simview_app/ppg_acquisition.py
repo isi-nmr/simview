@@ -20,6 +20,11 @@ ADC_SETUP = re.compile(r"\badc_(?:init_\s*\(\s*)?(\w+)\b", re.I)
 ADC_RINGDOWN = re.compile(r"\badc_init_\s*\(|\(\s*rde1\s+de1\s+adc_\w+", re.I)
 ADC_GATE = re.compile(r"\b(?:dwgen_|adc_start_\s*\(\s*)(\w+)\b", re.I)
 ACQUIRE = re.compile(r"\baq_(?:\s*\(\s*)?(\w+)\b", re.I)
+# A receiver carrier can run alongside RF in a parenthesized channel group.
+PARALLEL_ADC = re.compile(
+    r"\(\s*aq_(\w+)\s+(?:start_next_scan(?:_f[1-8])?|setrtp[1-8]\s*\|\s*0)\s*\)"
+    r"\s*:\s*f[1-8]\b", re.I,
+)
 ADC_END = re.compile(r"\b(?:eoscnpzbwrif_|adc_end_\s*\(\s*)(\w+)\b", re.I)
 ADC_TAG_END = re.compile(rf"((?:\w+\s*,\s*)?)adc_end_infotag_?\s*\(\s*(\w+)\s*,\s*({CARRIER_DURATION})\s*\)", re.I)
 SCAN_TAG_MODULE = re.compile(r";\s*exec_(begin|end)\s+AdcEnd_InfoTag\b", re.I)
@@ -511,8 +516,10 @@ def attach_receiver_gates(events, structure, *, continuation=None):
         return nominal_duration if job_key(token) == "job0" else None
 
     instructions = [(event, event["text"].partition(";")[0])
-                    for event in events if event["kind"] in ("acquisition", "gradient", "epi_readout")]
-    gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code))}
+                    for event in events if event["kind"] in ("acquisition", "gradient", "epi_readout", "rf")]
+    instructions = [(event, code) for event, code in instructions
+                    if event["kind"] != "rf" or PARALLEL_ADC.search(code)]
+    gated_jobs = {job_key(gate[1]) for _, code in instructions if (gate := ADC_GATE.search(code) or PARALLEL_ADC.search(code))}
     pending = {} if continuation is None else continuation.setdefault("pending", {})
     if continuation is not None:
         gated_jobs.update(continuation["gated_jobs"])
@@ -547,7 +554,8 @@ def attach_receiver_gates(events, structure, *, continuation=None):
                     event["adc_phase"] = phase
             continue
         acquisition = ACQUIRE.search(code)
-        gate = ADC_GATE.search(code)
+        parallel_gate = PARALLEL_ADC.search(code)
+        gate = ADC_GATE.search(code) or parallel_gate
         start = gate or acquisition
         if start:
             token = start[1]
@@ -569,7 +577,12 @@ def attach_receiver_gates(events, structure, *, continuation=None):
                     event["adc_phase"] = setup.get("adc_setup_phase")
                     if reference := setup.get("adc_synth_reference"):
                         event["adc_synth_reference"] = reference
-            if acquisition:
+            if parallel_gate and duration is not None:
+                if "rf_pulses" not in event:
+                    event["rf_pulses"] = [dict(event)]
+                event["parallel_adc_duration"] = duration
+                event["duration"] = max(event.get("duration") or 0., duration)
+            elif acquisition:
                 wait = duration if job_key(acquisition[1]) == key else job_duration(acquisition[1])
                 if wait is not None:
                     event["duration"] = (max(event.get("duration") or 0., wait)

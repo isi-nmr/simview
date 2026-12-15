@@ -3521,3 +3521,33 @@ def test_continued_gradient_instruction_keeps_its_source_line(tmp_path):
         "20u grad_ramp<magnet_coord>{1, 2, 3}", "30u grad_off",
     ]
     assert [record["line"] for record in records] == [1, 4]
+
+
+@pytest.mark.parametrize("start", ["START_NEXT_SCAN", "setrtp1|0"])
+def test_ppg_parallel_receiver_carrier_and_sgu_power(tmp_path, start):
+    class Preview(ProgramExecutionView, InteractionMixin):
+        pass
+
+    text = (
+        "define list<power> sgu={ dBo $TxLevels }\n"
+        "0u sgu.inc\n"
+        "ADC_INIT_(job0, ph0, ph0)\n"
+        f"(p0 sgu ph1):f1 (aq_job0 {start}):f1\n"
+        "0u ADC_END_(job0)\n"
+        "exit\nph0=0\nph1=1\n"
+    )
+    raw = {"P": "( 1 )\n20", "TxLevels": "( 2 )\n-6 -4.5",
+           "ACQ_jobs": "( 1 )\n(16, 1, 0, 1, 1, 100000, 0, 1, <job0>)"}
+    viewer = Preview()
+    viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
+    viewer.pulseProgramStructure["execute_counted_loops"] = True
+    viewer.expand_ppg_loops = True
+    events = viewer.build_full_ppg_schematic_events()
+    event, = (event for event in events if event["kind"] == "rf")
+    pulse, = event["rf_pulses"]
+    assert pulse["rf_shape"] is None
+    assert pulse["rf_programmed_power"] == (-4.5, "dBo")
+    assert pulse["duration"] == pytest.approx(20e-6)
+    assert event["adc_gate"] == event["duration"] == pytest.approx(80e-6)
+    assert event["pv_receiver_action"][0] == "start"
+    assert event["adc_phase"] == ("ph0", 0.)

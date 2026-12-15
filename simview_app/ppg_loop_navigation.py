@@ -83,7 +83,7 @@ def pointer_updates(code, names, registers, structure, aliases):
 
 def rf_shape_list_positions(records, structure, aliases):
     """Yield the RF list state before each displayed instruction."""
-    names = structure.get("rf_shape_schedules", {})
+    names = structure.get("rf_shape_schedules", {}).keys() | structure.get("power_program_lists", {}).keys()
     if not names or (records and "loop_list_indices" in records[0]):
         yield from (record.get("loop_list_indices", {}) for record in records)
         return

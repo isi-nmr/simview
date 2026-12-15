@@ -851,9 +851,11 @@ class InteractionMixin:
             return bool(_PPG_TIME.fullmatch(name) or re.fullmatch(r"d\d+", name)
                         or name in delay_names or name in delay_aliases)
 
+        power_lists = structure.get("power_program_lists", {})
+
         @lru_cache(maxsize=1024)
         def parse_rf_train(code):
-            return rf_trains(code, pulse_names, is_delay, pulse_lists)
+            return rf_trains(code, pulse_names, is_delay, pulse_lists, power_lists)
 
         parse_rf_control = lru_cache(maxsize=1024)(rf_control_actions)
         parse_duration_token = lru_cache(maxsize=1024)(self.get_ppg_duration_token)
@@ -1294,7 +1296,13 @@ class InteractionMixin:
                         continue
                     if selector := pulse.get("rf_power_register"):
                         channel_power[channel] = watts_power(registers.get(f"plw{selector[2:]}"))
-                    if (shape := pulse.get("rf_shape")) and not pulse.get("rf_uses_current_power"):
+                    shape = pulse.get("rf_shape")
+                    if shape in power_lists:
+                        unit, levels = power_lists[shape]
+                        position = pulse["rf_shape_index"]
+                        pulse["rf_shape"] = None
+                        power = (levels[position % len(levels)], unit) if levels else None
+                    elif shape and not pulse.get("rf_uses_current_power"):
                         power = watts_power(registers.get(f"spw{shape[2:]}")) if re.fullmatch(r"sp\d+", shape) else None
                     else:
                         initial = watts_power(structure["parameters"].get(f"plw{channel}"))
@@ -2062,6 +2070,8 @@ class InteractionMixin:
                                                for channel, symbol, degrees, delay in updates)
             elif "rf_pulses" in event:
                 event["duration"] = max(pulse.get("duration") or 0.0 for pulse in event["rf_pulses"]) or None
+            if receiver_span := event.get("parallel_adc_duration"):
+                event["duration"] = max(event.get("duration") or 0., receiver_span)
         recorded_rf = recorded_rf_envelopes(
             recorded_candidates, self.__dict__.get("pulseProgramTimeline"),
             schematic_rf_channels(getattr(self, "channels", [])) if recorded_candidates else {},

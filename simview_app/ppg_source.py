@@ -33,7 +33,7 @@ SUBROUTINE_BRANCH_LABEL = re.compile(
 )
 LIST_REFERENCE = re.compile(
     r"define\s+(delay|pulse|list\s*<\s*(?:delay|pulse|power|frequency|loopcounter|grad_scalar|grad_shape|grad_vector)\s*>)\s+(\w+)\s*=\s*"
-    r"\{\s*(?:(Watt|dB)\s+)?\$(\w+(?:\.\w+)*)(?:\[(\d+)\](?:\.(\w+))?)?\s*\}", re.I,
+    r"\{\s*(?:(Watt|dBo?)\s+)?\$(\w+(?:\.\w+)*)(?:\[(\d+)\](?:\.(\w+))?)?\s*\}", re.I,
 )
 SHAPE_LIST = re.compile(r"define\s+list\s*<\s*shape\s*>\s+(\w+)\s*=\s*\{\s*\$(\w+)\s*\}", re.I)
 SAVED_SHAPE_ROW = re.compile(r"\(\s*<([^<>]*)>\s*,\s*([^,]+),\s*([^,]+),")

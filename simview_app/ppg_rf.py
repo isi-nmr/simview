@@ -3,7 +3,7 @@
 import math
 import re
 
-from .ppg_acquisition import TOPSPIN_PULSE_PHASE
+from .ppg_acquisition import PARALLEL_ADC, TOPSPIN_PULSE_PHASE
 from .ppg_loops import DURATION_MULTIPLIER, DURATION_REGISTER, duration_base
 from .ppg_timed_lists import NUMBER
 
@@ -85,8 +85,9 @@ def is_rf_duration(duration, pulse_names):
     return bool(base in pulse_names or re.fullmatch(r"p\d+", base) or FIXED_PULSE.fullmatch(base))
 
 
-def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
+def rf_trains(code, pulse_names, is_delay, pulse_lists=(), power_lists=()):
     """Read RF instructions, preserving serial delays and per-pulse modifiers."""
+    code = PARALLEL_ADC.sub(" ", code)
     groups = []
     global_alignment = GLOBAL_ALIGNMENT.match(code)
     body = re.sub(r"^\w+\s*,\s*", "", code.strip())
@@ -116,6 +117,9 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=()):
             base = duration_base(duration).casefold()
             body = body[item.end():]
             shape = SHAPE.match(body)
+            if shape is None and (power_list := re.match(r"\s+(\w+)\b", body)):
+                if power_list[1].casefold() in power_lists:
+                    shape = power_list
             pulse = bool(is_rf_duration(duration, pulse_names) or shape)
             if not pulse and not is_delay(base):
                 return []

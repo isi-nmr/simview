@@ -101,12 +101,12 @@ def delay_values(tokens, default_unit="s"):
 
 def power_values(tokens):
     head, *entries = tokens or ("",)
-    unit = {"watt": "W", "db": "dB"}.get(head.casefold())
+    unit = {"watt": "W", "db": "dB", "dbo": "dBo"}.get(head.casefold())
     try:
         values = tuple(map(float, entries))
     except ValueError:
         values = ()
-    if not unit or not all(math.isfinite(value) and (unit == "dB" or value >= 0) for value in values):
+    if not unit or not all(math.isfinite(value) and (unit != "W" or value >= 0) for value in values):
         return "", ()
     return unit, values
 
