@@ -951,11 +951,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 destination = jump.destination
                 for end in tuple(remaining):
                     start = branches[end][0]
-                    if not start <= destination <= end:
+                    # A branch in an overlapping inner loop can run before
+                    # this loop's label while the loop is still counting.
+                    if start <= index <= end and not start <= destination <= end:
                         del remaining[end], totals[end]
                 for end in tuple(pending_totals):
                     start = loops[end]["start_record_index"]
-                    if not start <= destination <= end:
+                    if start <= index <= end and not start <= destination <= end:
                         del pending_totals[end]
                 index = destination
                 continue

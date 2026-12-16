@@ -3082,6 +3082,18 @@ def test_loop_counter_list_store_restore_and_reset(tmp_path):
         ["first, 1u"] * 4 + ["second, 2u"] * 2 + ["third, 3u"] * 4 + ["fourth, 4u"] * 2)
 
 
+def test_branch_before_overlapping_counted_loop_preserves_its_iteration(tmp_path):
+    text = ('start, 1u\nif "1 == 1" goto joined\n9u\njoined, 3u\n'
+            'slice, 2u\nlo to start times 2\nlo to slice times 3\nexit\n')
+    records = program_records(text, tmp_path / "demo.ppg")
+    structure = evaluate_program(records, {}, "demo.ppg")
+    expanded, truncated = execute_records(records, structure, instruction_limit=100)
+
+    assert not truncated
+    assert sum(row["text"] == "slice, 2u" for row in expanded) == 6
+    assert sum(row["text"] == "joined, 3u" for row in expanded) == 4
+
+
 def test_execution_can_extend_a_live_trace_or_cancel_it(tmp_path):
     records = program_records('first, 1u\nlo to first times 2000\nexit\n', tmp_path / "demo.ppg")
     structure = evaluate_program(records, {}, "demo.ppg")
