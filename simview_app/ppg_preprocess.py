@@ -126,6 +126,7 @@ def preprocess_saved_topspin(source, text, include_directories=(), zg_options=""
             result = subprocess.run(
                 ["cpp", "-undef", "-nostdinc", *definitions, "-x", "c", entry], cwd=directory,
                 capture_output=True, text=True, errors="replace", timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return text, (f"Saved TopSpin source was left unexpanded. {error}",)
