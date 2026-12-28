@@ -927,16 +927,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 take_jump = bool(outcome)
                 # These loops' entry counts already include the early exit.
                 if iteration and iteration.end not in loop_exits:
-                    if jump.comparison is None:
+                    comparison = jump.comparison
+                    if comparison is None or comparison[0] in aliases or comparison[2] in aliases:
                         iteration = None
                     else:
-                        left, compare, right = jump.comparison
-                        if left in aliases or right in aliases:
-                            iteration = None
-                        else:
-                            left_value = numeric_value(left, parameters, aliases, runtime)
-                            right_value = numeric_value(right, parameters, aliases, runtime)
-                            iteration.guards.append((left, left_value, compare, right, right_value))
+                        left, compare, right = comparison
+                        left_value = numeric_value(left, parameters, aliases, runtime)
+                        right_value = numeric_value(right, parameters, aliases, runtime)
+                        iteration.guards.append((left, left_value, compare, right, right_value))
             if take_jump:
                 if index in dummy_iterations and dummy_iterations[index] < dummy_navigation[index]:
                     if not observe(index, counted_state, None, timing):
