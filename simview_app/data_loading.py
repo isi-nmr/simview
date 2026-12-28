@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import numpy as np
@@ -8,7 +7,7 @@ from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
 from utils import multiplot
 from utils.simUtilsBrkr import parseBrkrChannels, read_origin_rf_pulse_calibrations, read_pulse_program_structure
-from utils.simUtilsNMRScopeB import readNMRScopeBChannels
+from utils.simUtilsNMRScopeB import channel_file, readNMRScopeBChannels
 from widgets.mulitPlotCursor import CursorPlot
 
 
@@ -228,7 +227,7 @@ class DataLoadingMixin:
         self.show_sequence_schematic()
         return True
 
-    def loadData(self, data: str | None = None) -> None:
+    def loadData(self, data: str | dict | None = None) -> None:
         self._loadRequestId = getattr(self, "_loadRequestId", 0) + 1
         load_id = self._loadRequestId
         self.resetApp()
@@ -243,16 +242,12 @@ class DataLoadingMixin:
         progress.setValue(5)
         QCoreApplication.processEvents()
 
-        if data is None:
-            if os.path.exists(self.dataPath + "/" + "pulse_seq.json"):
-                self.channels = readNMRScopeBChannels(self.dataPath, progress, self)
-            else:
-                self.dataPath = _bruker_simulation_path(self.dataPath)
-                self._start_bruker_load(path=self.dataPath, progress=progress, load_id=load_id)
-                return
-        else:
-            self.channels = readNMRScopeBChannels(data, progress, self)
-
+        source = data if data is not None else channel_file(self.dataPath)
+        if source is None:
+            self.dataPath = _bruker_simulation_path(self.dataPath)
+            self._start_bruker_load(path=self.dataPath, progress=progress, load_id=load_id)
+            return
+        self.channels = readNMRScopeBChannels(source, progress, self)
         self._complete_channel_load(progress=progress)
 
     def _complete_channel_load(self, progress: QtWidgets.QProgressDialog) -> None:

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -1299,6 +1300,18 @@ def test_read_nmrscopeb_channels_accepts_list_based_time_payload() -> None:
     np.testing.assert_allclose(rf_channel["t"], np.array([0.0, 0.001, 0.002]))
     assert rf_channel["show"] is True
     assert gx_channel["show"] is False
+
+
+def test_read_nmrscopeb_drawing_export_and_preserve_gradient_order(tmp_path: Path) -> None:
+    data = {"t": {"val": [0., 25., 25.], "units": "us"},
+            "gz": [0., 2., 0.], "1H_p": {"val": [0., 1., 0.], "units": "rad"},
+            "gx": [0., 1., 0.]}
+    (tmp_path / "pulse_seq_draw.json").write_text(json.dumps(data), encoding="utf-8")
+    for source in (data, str(tmp_path)):
+        channels = readNMRScopeBChannels(source, DummyProgress(), DummyMainWindow())
+        assert [row[0]["label"] for row in channels] == ["1H_p", "gx", "gz"]
+        assert channels[0][0]["plotType"] == "phase"
+        np.testing.assert_array_equal(channels[0][0]["t"], [0., .025, .025])
 
 
 def test_read_nmrscopeb_channels_from_fixture_path(nmrscopeb_fixture_path: Path) -> None:
