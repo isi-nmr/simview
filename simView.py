@@ -13,9 +13,9 @@ from simview_app.constants import PROTON_GAMMA_MHZ_PER_T
 from simview_app.data_loading import DataLoadingMixin
 from simview_app.exporting import ExportMixin
 from simview_app.interaction import InteractionMixin
-from simview_app.ppg_execution import ProgramExecutionView
-from simview_app.ppg_gradients import ProgramGradientView
-from simview_app.ppg_phases import ProgramPhaseView
+from simview_app.schematic_execution import ProgramExecutionView
+from simview_app.pulse_program.ppg_gradients import ProgramGradientView
+from simview_app.pulse_program.ppg_phases import ProgramPhaseView
 
 if TYPE_CHECKING:
     from widgets.mulitPlotCursor import CursorPlot

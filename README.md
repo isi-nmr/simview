@@ -11,6 +11,22 @@ It is intended for quick inspection of RF, gradient, and derived channels during
 - Export measurements to Excel
 - Use either the GUI file picker or launch directly from the command line
 
+## Source layout
+
+- `simview_app/pulse_program/` reads ParaVision and TopSpin programs and
+  supplies resolved records. Start with `ppg_source.py` for source and
+  parameters, `ppg_preprocess.py` for preprocessing, and `ppg_execution.py`
+  for execution, including the `record_sink` used for streaming.
+- `simview_app/schematic_execution.py` adapts execution to the schematic,
+  and `ppg_loop_navigation.py` controls the displayed loop index.
+- `simView.py`, `simview_app/interaction.py`, and `simview_app/schematic_*.py`
+  handle the viewer, plots and interaction. `utils/` reads saved simulator
+  output. The interpreter package needs no Qt widgets and does not
+  evolve spin states.
+
+Existing `simview_app.ppg_*` imports still resolve for integration callers.
+Use `simview_app.pulse_program` for new interpreter imports.
+
 ## Requirements
 - Python 3.12 or newer
 - A working Qt desktop environment for `PyQt6`

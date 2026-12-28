@@ -22,27 +22,27 @@ from utils import dialog
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .constants import _UNSET
-from .ppg_acquisition import (
+from .pulse_program.ppg_acquisition import (
     ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS, TOPSPIN_PULSE_PHASE,
     attach_receiver_gates, receiver_gain_changes, receiver_timing_issues, topspin_dwell_windows, topspin_receiver_phase_segments,
 )
-from .ppg_decoupling import (
+from .pulse_program.ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_actions,
     rf_control_delay, rf_control_intervals,
 )
-from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
-from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
-from .ppg_signals import (
+from .pulse_program.ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
+from .pulse_program.ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
+from .pulse_program.ppg_signals import (
     ROTOR_OPERATION, TRIGGER_JUMP, TRIGGER_WAIT, RotorSynchronization, execution_control, nco_reset_labels, realtime_output_labels,
     realtime_update_labels, rotor_trigger_input, trigger_label,
 )
 from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
-from .ppg_loops import (
+from .pulse_program.ppg_loops import (
     ALIAS, ASSIGNMENT, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base, gradient_duration_option,
     numeric_value, ppg_frequency_offsets, resolve_loop_count,
 )
-from .ppg_phases import assign_rf_phases
-from .ppg_rf import FIXED_PULSE, rf_trains, schedule_rf_trains, watts_power
+from .pulse_program.ppg_phases import assign_rf_phases
+from .pulse_program.ppg_rf import FIXED_PULSE, rf_trains, schedule_rf_trains, watts_power
 from .schematic_rf import (
     compiled_rf_shape, cpd_envelope, cpd_waveform_samples, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels,
 )

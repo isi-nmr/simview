@@ -82,12 +82,12 @@ def read_pulse_program_structure(
     rf_shape_libraries: tuple[Path, ...] = (),
 ) -> dict[str, object]:
     """Extract the exact precompiled PPG used by the simulation and loop counts."""
-    from simview_app.ppg_acquisition import receiver_jobs, receiver_numeric_fields, scan_tag_commands
-    from simview_app.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
-    from simview_app.ppg_loops import SHIM_RAMP
-    from simview_app.ppg_preprocess import join_topspin_relations, preprocess_saved_topspin
-    from simview_app.ppg_signals import program_message_record
-    from simview_app.ppg_source import (
+    from simview_app.pulse_program.ppg_acquisition import receiver_jobs, receiver_numeric_fields, scan_tag_commands
+    from simview_app.pulse_program.ppg_jcamp import parameter_text, read_parameters, read_topspin_acquisition
+    from simview_app.pulse_program.ppg_loops import SHIM_RAMP
+    from simview_app.pulse_program.ppg_preprocess import join_topspin_relations, preprocess_saved_topspin
+    from simview_app.pulse_program.ppg_signals import program_message_record
+    from simview_app.pulse_program.ppg_source import (
         add_saved_program_waveforms, evaluate_program, expand_subroutines, program_records, read_counter_list,
     )
 
