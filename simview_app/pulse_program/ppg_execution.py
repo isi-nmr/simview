@@ -254,14 +254,20 @@ def unit_counter_count(guard, initial=None):
     return f"max(1, trunc({distance}) + {extra_step})"
 
 
-def fold_linear_counter_loops(records):
-    """Expose unit-counter back edges, including a separate limit in the tail."""
-    codes = [record["text"].partition(";")[0].strip() for record in records]
-    aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
+def _first_labels(codes):
+    """Forward jumps use the first label until a local definition overrides it."""
     first_labels = {}
     for index, code in enumerate(codes):
         if label := LABEL.match(code):
             first_labels.setdefault(label[1], index)
+    return first_labels
+
+
+def fold_linear_counter_loops(records):
+    """Expose unit-counter back edges, including a separate limit in the tail."""
+    codes = [record["text"].partition(";")[0].strip() for record in records]
+    aliases = {match[1]: match[2] for code in codes if (match := ALIAS.fullmatch(code))}
+    first_labels = _first_labels(codes)
     labels = {}
     edges = {}
     candidates = []
@@ -395,6 +401,98 @@ def use_compiled_epi_train(structure):
             and parameters.get("PVM_MbEncNBands", 1) == 1)
 
 
+@dataclass(frozen=True)
+class _ControlFlow:
+    """Static destinations and loop boundaries, indexed by source record."""
+
+    branches: dict[int, tuple]
+    counted_starts: dict[int, list[int]]
+    block_starts: dict[int, tuple]
+    jumps: dict[int, Jump]
+    zero_skip: set[int]
+
+
+def _compile_control_flow(records, codes, loops, parameters, timed, *, compact_epi, allow_triggers):
+    """Resolve labels before execution. Counted loops require a preceding label."""
+    first_labels = _first_labels(codes)
+    labels = {}
+    branches = {}
+    counted_starts = defaultdict(list)
+    zero_skip = set()
+    block_starts = {}
+    jumps = {}
+    structured = {loop["source_record_index"] for index, loop in loops.items()
+                  if loop["source_record_index"] != index}
+
+    def destination(target, index):
+        line = labels.get(target, first_labels.get(target))
+        if line is None:
+            record = records[index]
+            raise ValueError(f"Unresolved jump target {target} at {record['source']}:{record['line']}")
+        return line
+
+    for index, code in enumerate(codes):
+        if label := LABEL.match(code):
+            labels[label[1]] = index
+        if match := COUNTED.fullmatch(code):
+            delay, target, expression = match.groups()
+            start = labels.get(target)
+            if start is None:
+                raise ValueError(f"Unresolved counted loop at {records[index]['source']}:{records[index]['line']}")
+            if (expression == "PVM_MbEpiSegShift" and expression not in parameters
+                    and parameters.get("PVM_MbEncNBands") == 1
+                    and all(not item or re.fullmatch(r"(?:\w+\s*,\s*)?0u(?:\s+mbBlipFactor\.inc)?", item, re.I)
+                            for item in codes[start:index])):
+                # The single-band method leaves this zero-time blip-list shift unset.
+                continue
+            branches[index] = start, expression, delay
+            counted_starts[start].append(index)
+            if not delay and all(POINTER_ONLY.fullmatch(item) for item in codes[start:index]):
+                zero_skip.add(index)
+            continue
+        if match := CONDITIONAL_JUMP.fullmatch(code):
+            condition, target = match.groups()
+            comparison = None
+            if simple := COUNTER_TEST.fullmatch(condition.strip()):
+                left, operator_name, right = simple.groups()
+                comparison = left, COMPARISONS["".join(operator_name.split())], right
+            jumps[index] = Jump(destination(target, index), condition, comparison)
+            continue
+        if match := UNCONDITIONAL_JUMP.fullmatch(code):
+            jumps[index] = Jump(destination(match["target"], index))
+            continue
+        if trigger := TRIGGER_JUMP.fullmatch(code):
+            if not allow_triggers:
+                raise ValueError(describe_trigger_branch(trigger))
+            jumps[index] = Jump(destination(trigger["target"], index), trigger=trigger["trigger"])
+            continue
+        if index in loops:
+            loop = loops[index]
+            opener = loop["source_record_index"]
+            if opener == index:
+                raise ValueError(f"Unresolved loop at {records[index]['source']}:{records[index]['line']}")
+            # The combined EPI renderer needs its original loop to build
+            # simultaneous gradient and receiver timing for the train.
+            if compact_epi and records[opener]["source"].casefold() == "epi.mod":
+                continue
+            start = loop["start_record_index"]
+            block_starts[opener] = start, index, loop["count_token"]
+            branches[index] = start, None, None
+            continue
+        if (re.search(r"\b(?:goto|lo\s+to)\b", code, re.I) or re.match(r'if\s+"', code, re.I)
+                or re.match(r"loop\b", code, re.I) and index not in structured and code.split()[0] not in timed):
+            raise ValueError(f"Unsupported jump at {records[index]['source']}:{records[index]['line']}")
+
+    for start, ends in counted_starts.items():
+        # A shared label can also begin alternative loops on different jump paths.
+        # Only skip from that label if the path cannot go around this closer.
+        for end in ends:
+            if len(ends) == 1 or all(start <= jump.destination <= end
+                                     for index, jump in jumps.items() if start <= index < end):
+                zero_skip.add(end)
+    return _ControlFlow(branches, counted_starts, block_starts, jumps, zero_skip)
+
+
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None,
                     trigger_decision=None, setup_boundaries=False, dummy_navigation=None, record_sink=None):
@@ -435,23 +533,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             frequency_commands[index] = changes
         if phases := DIRECT_PHASE.findall(code):
             absolute_phases[index] = phases
-        if topspin and not records[index].get("topspin_mc_phase_change"):
-            if commands := PHASE_ARITHMETIC.findall(code):
-                phase_commands[index] = commands
+        if (topspin and not records[index].get("topspin_mc_phase_change")
+                and (commands := PHASE_ARITHMETIC.findall(code))):
+            phase_commands[index] = commands
     phase_increments = phase_program_increments(codes) if phase_commands else {}
     loops = collect_ppg_loops(records, structure, aliases)
     topspin_loops = {record["topspin_scan_end"]: index for index, record in enumerate(records) if "topspin_scan_end" in record}
     mc_loops = {record["topspin_mc_end"]: index for index, record in enumerate(records) if "topspin_mc_end" in record}
-    first_labels = {}
-    for index, code in enumerate(codes):
-        if label := LABEL.match(code):
-            first_labels.setdefault(label[1], index)
-    labels = {}
-    branches = {}
-    counted_starts = defaultdict(list)
-    pointer_loops = set()
-    block_starts = {}
-    jumps = {}
     receiver_delays = [delay for record in records if (group := record.get("topspin_adc_delay_group"))
                        for delay in group[1] if delay is not None]
     if any(record.get("topspin_prescan_receiver") for record in records):
@@ -475,81 +563,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         phase_groups.clear()
     has_receiver_reference = any(corrected and delay for groups in phase_groups.values()
                                  for _, corrected, _, delay in groups)
-    structured = {loop["source_record_index"] for index, loop in loops.items()
-                  if loop["source_record_index"] != index}
-    compact_epi = use_compiled_epi_train(structure)
-
-    for index, code in enumerate(codes):
-        if label := LABEL.match(code):
-            labels[label[1]] = index
-        if match := COUNTED.fullmatch(code):
-            delay, target, expression = match.groups()
-            start = labels.get(target)
-            if start is None:
-                raise ValueError(f"Unresolved counted loop at {records[index]['source']}:{records[index]['line']}")
-            if (expression == "PVM_MbEpiSegShift" and expression not in parameters
-                    and parameters.get("PVM_MbEncNBands") == 1
-                    and all(not item or re.fullmatch(r"(?:\w+\s*,\s*)?0u(?:\s+mbBlipFactor\.inc)?", item, re.I)
-                            for item in codes[start:index])):
-                # The single-band method leaves this zero-time blip-list shift unset.
-                continue
-            branches[index] = start, expression, delay
-            counted_starts[start].append(index)
-            if not delay and all(POINTER_ONLY.fullmatch(item) for item in codes[start:index]):
-                pointer_loops.add(index)
-        elif match := CONDITIONAL_JUMP.fullmatch(code):
-            condition, target = match.groups()
-            destination = labels.get(target, first_labels.get(target))
-            if destination is None:
-                raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
-            simple = COUNTER_TEST.fullmatch(condition.strip())
-            comparison = None
-            if simple:
-                left, operator_name, right = simple.groups()
-                comparison = left, COMPARISONS["".join(operator_name.split())], right
-            jumps[index] = Jump(destination, condition, comparison)
-        elif match := UNCONDITIONAL_JUMP.fullmatch(code):
-            target = match["target"]
-            destination = labels.get(target, first_labels.get(target))
-            if destination is None:
-                raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
-            jumps[index] = Jump(destination)
-        elif trigger := TRIGGER_JUMP.fullmatch(code):
-            if trigger_decision is None or observe is not None:
-                raise ValueError(describe_trigger_branch(trigger))
-            target = trigger["target"]
-            destination = labels.get(target, first_labels.get(target))
-            if destination is None:
-                raise ValueError(f"Unresolved jump target {target} at {records[index]['source']}:{records[index]['line']}")
-            jumps[index] = Jump(destination, trigger=trigger["trigger"])
-        elif index in loops:
-            loop = loops[index]
-            start = loop["start_record_index"]
-            opener = loop["source_record_index"]
-            if opener != index:
-                # The combined EPI renderer needs its original loop to build
-                # simultaneous gradient and receiver timing for the train.
-                if compact_epi and records[opener]["source"].casefold() == "epi.mod":
-                    continue
-                block_starts[opener] = start, index, loop["count_token"]
-                branches[index] = start, None, None
-                continue
-            raise ValueError(f"Unresolved loop at {records[index]['source']}:{records[index]['line']}")
-        elif (re.search(r"\b(?:goto|lo\s+to)\b", code, re.I) or re.match(r'if\s+"', code, re.I)
-              or re.match(r"loop\b", code, re.I) and index not in structured and code.split()[0] not in timed):
-            raise ValueError(f"Unsupported jump at {records[index]['source']}:{records[index]['line']}")
-
-    zero_skip = set(pointer_loops)
-    for start, ends in counted_starts.items():
-        # A shared label can also begin alternative loops on different jump paths.
-        # Only skip from that label if the path cannot go around this closer.
-        for end in ends:
-            if len(ends) == 1 or all(start <= jump.destination <= end
-                                     for index, jump in jumps.items() if start <= index < end):
-                zero_skip.add(end)
-
+    flow = _compile_control_flow(records, codes, loops, parameters, timed,
+                                 compact_epi=use_compiled_epi_train(structure),
+                                 allow_triggers=trigger_decision is not None and observe is None)
     tagged_scans = any(record.get("scan_tag_job") for record in records)
-    if not (branches or jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands or tagged_scans
+    if not (flow.branches or flow.jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands or tagged_scans
             or has_early_exit(codes)
             or power_commands or inline_power_commands or power_assignments
             or has_pulse_list_index_assignments(codes, structure) or has_gradient_register_assignments(codes)) and not any(
@@ -579,7 +597,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     expressions = [*aliases, *(loop["count_token"] for loop in loops.values()),
                    *(selector for commands in power_commands.values() for selector, _, _, unit in commands if unit),
                    *(expression for _, expression in cpd_bilevel.values()),
-                   *(jump.condition for jump in jumps.values() if jump.condition is not None),
+                   *(jump.condition for jump in flow.jumps.values() if jump.condition is not None),
                    *(expression for changes in frequency_commands.values() for expression, _, _ in changes),
                    *(expression for phases in absolute_phases.values() for expression in phases),
                    *(argument for commands in phase_commands.values() for _, _, _, _, argument in commands if argument)]
@@ -793,13 +811,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if iteration and not iteration.start <= index <= iteration.end:
             iteration = None
         skipped_end = None
-        for end in reversed(counted_starts.get(index, ())):
+        for end in reversed(flow.counted_starts.get(index, ())):
             if end in remaining or end in pending_totals:
                 continue
-            expression = branches[end][1]
+            expression = flow.branches[end][1]
             count = integer_value(expression, parameters, aliases, runtime)
             track_count(end, expression, count)
-            if count == 0 and end in zero_skip:
+            if count == 0 and end in flow.zero_skip:
                 skipped_end = end
                 break
             if count is not None:
@@ -807,8 +825,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if skipped_end is not None:
             index = skipped_end + 1
             continue
-        if index in block_starts:
-            start, end, expression = block_starts[index]
+        if index in flow.block_starts:
+            start, end, expression = flow.block_starts[index]
             if iteration:
                 iteration.count_dependencies.update(counter_references((expression,), aliases))
             count = value(expression, record)
@@ -906,14 +924,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     iteration.counters[name] = iteration.counters.get(name, 0) + change
                 else:
                     iteration = None
-        elif index in jumps:
+        elif index in flow.jumps:
             if record.get("setup_cycle_end"):
                 if setup_boundaries and observe is None:
                     emit({**record, "setup_boundary": True})
                 setup_cycles -= 1
                 if not setup_cycles:
                     return expanded, False
-            jump = jumps[index]
+            jump = flow.jumps[index]
             loop_exits = record.get("loop_exits", ())
             take_jump = True
             if jump.trigger is not None:
@@ -950,7 +968,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                         return expanded, True
                 destination = jump.destination
                 for end in tuple(remaining):
-                    start = branches[end][0]
+                    start = flow.branches[end][0]
                     # A branch in an overlapping inner loop can run before
                     # this loop's label while the loop is still counting.
                     if start <= index <= end and not start <= destination <= end:
@@ -961,8 +979,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                         del pending_totals[end]
                 index = destination
                 continue
-        elif index in branches:
-            start, expression, delay = branches[index]
+        elif index in flow.branches:
+            start, expression, delay = flow.branches[index]
             if index not in remaining:
                 count = pending_totals.pop(index, None)
                 if count is None:

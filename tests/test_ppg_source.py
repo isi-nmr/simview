@@ -676,6 +676,24 @@ def test_runtime_trigger_jump_receives_the_executed_prefix(tmp_path):
     assert [row["text"] for row in trace if row["text"] != text.splitlines()[1]] == ["5u", "target, 3u", "exit"]
 
 
+@pytest.mark.parametrize("jump", ["goto missing", 'if "1 == 1" goto missing', "if trignl1 goto missing"])
+def test_missing_jump_target_reports_original_location(tmp_path, jump):
+    records = program_records(f"10u\n{jump}\nexit\n", tmp_path / "demo.ppg")
+    structure = evaluate_program(records, {}, "demo.ppg")
+    with pytest.raises(ValueError, match="Unresolved jump target missing at demo.ppg:2"):
+        execute_records(records, structure, trigger_decision=lambda *_: True)
+
+
+def test_forward_jump_and_repeated_loop_labels_resolve_at_their_use_site(tmp_path):
+    text = ("goto sample\n9u\nsample, 1u\nlo to sample times 2\n"
+            "sample, 2u\nlo to sample times 3\nexit\n")
+    records = program_records(text, tmp_path / "demo.ppg")
+    structure = evaluate_program(records, {}, "demo.ppg")
+    trace, truncated = execute_records(records, structure)
+    assert not truncated
+    assert [row["text"] for row in trace] == ["sample, 1u"] * 2 + ["sample, 2u"] * 3 + ["exit"]
+
+
 def test_ppg_reports_unsupported_statements_within_a_relation(tmp_path):
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
