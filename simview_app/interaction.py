@@ -2125,9 +2125,9 @@ class InteractionMixin:
             event_width = widths[kind]
             is_control = event["record_index"] in parallel_controls
             idle_delay = (kind in {"delay", "rf_control"} and not is_control) or (kind == "loop" and bool(token))
-            if token and kind != "rf" and not _PPG_TIME.fullmatch(token):
-                if kind in {"delay", "rf_control"} or duration is not None:
-                    delay_lengths.setdefault(token.casefold(), duration)
+            if (token and kind != "rf" and not _PPG_TIME.fullmatch(token)
+                    and (kind in {"delay", "rf_control"} or duration is not None)):
+                delay_lengths.setdefault(token.casefold(), duration)
             if isinstance(duration, (int, float)) and duration > 0:
                 linear_width = duration / _PPG_SECONDS_PER_UNIT
                 if idle_delay and group is None and delay_scale == "uniform":
@@ -2136,9 +2136,7 @@ class InteractionMixin:
                     event_width = max(0.08, 8.0 * linear_width / (8.0 + linear_width))
                 else:
                     event_width = linear_width
-            elif duration == 0 and kind in {"rf_control", "delay"}:
-                event_width = 0.0
-            elif duration == 0 and (kind in {"gradient", "acquisition"} or parallel_controls):
+            elif duration == 0 and (kind in {"rf_control", "delay", "gradient", "acquisition"} or parallel_controls):
                 event_width = 0.0
             elapsed = duration if duration and duration > 0 else event_width * _PPG_SECONDS_PER_UNIT
             control = event.get("gcon_control")

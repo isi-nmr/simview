@@ -117,9 +117,9 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=(), power_lists=()):
             base = duration_base(duration).casefold()
             body = body[item.end():]
             shape = SHAPE.match(body)
-            if shape is None and (power_list := re.match(r"\s+(\w+)\b", body)):
-                if power_list[1].casefold() in power_lists:
-                    shape = power_list
+            if (shape is None and (power_list := re.match(r"\s+(\w+)\b", body))
+                    and power_list[1].casefold() in power_lists):
+                shape = power_list
             pulse = bool(is_rf_duration(duration, pulse_names) or shape)
             if not pulse and not is_delay(base):
                 return []

@@ -627,11 +627,12 @@ def add_program_waveforms(structure, tables, waveforms, *, regenerated=(), shape
             structure["rf_shapes"][selector, 0] = [shape]
     schedules = {}
     for record in structure["records"]:
-        if match := SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip()):
-            if rows := tables.get(match[2]):
-                schedules[match[1].casefold()] = [
-                    envelope(row, len(rows), shape_index=index) for index, row in enumerate(rows)
-                ]
+        match = SHAPE_LIST.fullmatch(record["text"].partition(";")[0].strip())
+        if not match or not (rows := tables.get(match[2])):
+            continue
+        schedules[match[1].casefold()] = [
+            envelope(row, len(rows), shape_index=index) for index, row in enumerate(rows)
+        ]
     structure["rf_shape_schedules"] = schedules
 
 

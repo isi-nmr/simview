@@ -288,6 +288,43 @@ def phase_correction(symbol, parameters, *, default=0.0):
     return phase_offset(parameters, f"phcor{register[1]}") if register else default
 
 
+def _assign_receiver_phase(event, record, phases, aliases, parameters, inputs):
+    """Latch receiver phases before the current instruction advances the phase tables."""
+    if latched := record.get("runtime_receiver_cycle_phase"):
+        event["adc_cycle_phase"] = event["adc_setup_phase"] = latched
+        return
+    if reference := event.get("adc_synth_reference_symbol"):
+        entry = current_phase_entry(reference, 0, phases, *inputs, aliases=aliases)
+        event["adc_synth_reference"] = reference, entry[0] if entry is not None else None
+    go_phases = record.get("topspin_go_phases")
+    symbol = event.get("adc_phase_symbol")
+    if not go_phases and not symbol:
+        return
+    symbols = go_phases or (symbol,)
+
+    programs = record.get("runtime_channel_phase_programs", {})
+    channel = topspin_receiver_channel(event["topspin_receiver"]) if programs and event.get("topspin_receiver") else 0
+    inputs = programs.get(channel, inputs)
+    entries = [current_phase_entry(symbol.removesuffix(":r"), channel, phases, *inputs, aliases=aliases)
+               for symbol in symbols]
+    if any(entry is None for entry in entries):
+        return
+    if event.get("topspin_explicit_adc"):
+        event["adc_cycle_phase"] = symbols[0], entries[0][0]
+    degrees = sum(entry[0] for entry in entries)
+    if go_phases:
+        # In a go instruction PH_ref applies unless a corrected reference
+        # program is present. A standalone ph31:r uses PHCOR31.
+        degrees += (phase_correction(symbols[-1], parameters)
+                    if len(symbols) == 2 or symbols[0] == "ph31:r" else phase_offset(parameters, "PH_ref"))
+    elif ((reference := record.get("topspin_adc_reference"))
+          and (entry := current_phase_entry(reference, channel, phases, *inputs, aliases=aliases))):
+        corrected = f"{reference}:r"
+        degrees += entry[0] + phase_correction(corrected, parameters, default=phase_offset(parameters, "PH_ref"))
+        symbols = (*symbols, corrected)
+    event["adc_setup_phase"] = " ".join(symbols), degrees % 360
+
+
 def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pulses, continuation=None):
     """Track phase pointers on the displayed instruction stream."""
     phases = phase_tables_by_name(tables)
@@ -336,40 +373,8 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
                     degrees, position, size = entry
                     correction = phase_correction(symbol, parameters)
                     pulse["programmed_phase_entry"] = ((degrees + correction) % 360, position, size)
-        if event and (latched_phase := record.get("runtime_receiver_cycle_phase")):
-            event["adc_cycle_phase"] = event["adc_setup_phase"] = latched_phase
-        elif event:
-            if reference := event.get("adc_synth_reference_symbol"):
-                entry = current_phase_entry(reference, 0, phases, cursors, offsets, overrides, aliases=aliases)
-                event["adc_synth_reference"] = reference, entry[0] if entry is not None else None
-            go_phases = record.get("topspin_go_phases", ())
-            receiver_phases = go_phases
-            if not receiver_phases and (symbol := event.get("adc_phase_symbol")):
-                receiver_phases = (symbol,)
-            if receiver_phases:
-                channel = topspin_receiver_channel(event["topspin_receiver"]) if channel_programs and event.get("topspin_receiver") else 0
-                inputs = channel_programs.get(channel, (cursors, offsets, overrides))
-                entries = [current_phase_entry(symbol.removesuffix(":r"), channel, phases, *inputs,
-                                               aliases=aliases) for symbol in receiver_phases]
-                if all(entry is not None for entry in entries):
-                    if event.get("topspin_explicit_adc"):
-                        event["adc_cycle_phase"] = receiver_phases[0], entries[0][0]
-                    # In the standard go form PH_ref applies when there is no
-                    # separate corrected reference program. ph31:r uses PHCOR31.
-                    offset = 0.0
-                    if go_phases:
-                        offset = (phase_correction(go_phases[-1], parameters)
-                                  if len(go_phases) == 2 or go_phases[0] == "ph31:r"
-                                  else phase_offset(parameters, "PH_ref"))
-                    elif reference := record.get("topspin_adc_reference"):
-                        if reference_entry := current_phase_entry(reference, channel, phases, *inputs,
-                                                                 aliases=aliases):
-                            corrected = f"{reference}:r"
-                            correction = phase_correction(corrected, parameters, default=phase_offset(parameters, "PH_ref"))
-                            offset = reference_entry[0] + correction
-                            receiver_phases = (*receiver_phases, corrected)
-                    event["adc_setup_phase"] = (" ".join(receiver_phases),
-                                                (sum(entry[0] for entry in entries) + offset) % 360)
+        if event:
+            _assign_receiver_phase(event, record, phases, aliases, parameters, (cursors, offsets, overrides))
         code = record["text"].partition(";")[0]
         changes = []
         for symbol, operation in phase_pointer_changes(code, legacy_registers):

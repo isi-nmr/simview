@@ -370,10 +370,9 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
                     raise ValueError("Gradient vector index out of bounds")
                 return np.asarray(values[3 * row:3 * row + 3], dtype=float)[:, None]
             return indexed_parameter(node, parameters, dimensions, evaluate)
-        if isinstance(node, ast.UnaryOp):
-            if isinstance(node.op, (ast.UAdd, ast.USub)):
-                value = evaluate(node.operand)
-                return -value if isinstance(node.op, ast.USub) else value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            value = evaluate(node.operand)
+            return -value if isinstance(node.op, ast.USub) else value
         if isinstance(node, ast.BinOp):
             return gradient_binary(node, evaluate)
         raise ValueError("Unresolved gradient expression")
