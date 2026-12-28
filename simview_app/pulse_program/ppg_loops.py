@@ -275,18 +275,21 @@ def ppg_frequency_offsets(
             for name, operation in re.findall(r"\b(\w+)(?:\.(inc|dec|res|store|restore)\b|\s*\^)", code, re.IGNORECASE)
             if name.casefold() in lists
         ]
-        assignment = INDEX_ASSIGNMENT.fullmatch(code.strip())
-        if assignment:
-            destination, source, sign, operand = assignment.groups()
-            name = destination.casefold()
-            if name in lists and (source is None or source.casefold() == name):
-                value = resolve_loop_count(operand, structure, aliases)
-                if isinstance(value, int):
-                    if source is None:
-                        changes.append((name, "set", value))
-                    else:
-                        changes.append((name, "inc", -value if sign == "-" else value))
         operations.append(changes)
+        assignment = INDEX_ASSIGNMENT.fullmatch(code.strip())
+        if not assignment:
+            continue
+        destination, source, sign, operand = assignment.groups()
+        name = destination.casefold()
+        if name not in lists or (source is not None and source.casefold() != name):
+            continue
+        value = resolve_loop_count(operand, structure, aliases)
+        if not isinstance(value, int):
+            continue
+        if source is None:
+            changes.append((name, "set", value))
+        else:
+            changes.append((name, "inc", -value if sign == "-" else value))
     strides = {}
     for end, loop in loops.items():
         start = loop.get("start_record_index")

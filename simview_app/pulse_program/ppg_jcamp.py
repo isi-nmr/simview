@@ -65,14 +65,9 @@ def read_topspin_acquisition(directory):
         if not path.is_file():
             continue
         indirect = read_parameters(path)
-        if "TD" in indirect:
-            raw[f"TD{axis}"] = indirect["TD"]
-        if "NusTD" in indirect:
-            raw[f"NusTD{axis}"] = indirect["NusTD"]
-        if "FnMODE" in indirect:
-            raw[f"FnMODE{axis}"] = indirect["FnMODE"]
-        if "ProjAngle" in indirect:
-            raw[f"ProjAngle{axis}"] = indirect["ProjAngle"]
+        for name in ("TD", "NusTD", "FnMODE", "ProjAngle"):
+            if name in indirect:
+                raw[f"{name}{axis}"] = indirect[name]
         try:
             bandwidth = float(indirect.get("SW_h", ""))
         except ValueError:
