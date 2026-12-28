@@ -1,4 +1,4 @@
-from simview_app.ppg_gradients import with_gradient_list_indices
+from simview_app.pulse_program.ppg_gradients import with_gradient_list_indices
 
 
 def test_gradient_pointer_store_and_restore_across_adc_blocks():

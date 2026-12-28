@@ -6,10 +6,10 @@ import pytest
 from PyQt6.QtWidgets import QApplication
 
 from simview_app.interaction import InteractionMixin, _PPG_SECONDS_PER_UNIT
-from simview_app.ppg_acquisition import ReceiverJob
-from simview_app.ppg_execution import ProgramExecutionView
-from simview_app.ppg_gradients import ProgramGradientView
-from simview_app.ppg_source import evaluate_program, program_records
+from simview_app.pulse_program.ppg_acquisition import ReceiverJob
+from simview_app.schematic_execution import ProgramExecutionView
+from simview_app.pulse_program.ppg_gradients import ProgramGradientView
+from simview_app.pulse_program.ppg_source import evaluate_program, program_records
 from utils import simUtilsBrkr
 
 

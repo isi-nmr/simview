@@ -11,7 +11,7 @@ from PyQt6.QtCore import QSettings
 
 from simView import GUIapp
 from simview_app.interaction import SchematicPlotWidget, SchematicViewBox
-from simview_app.ppg_source import evaluate_program, program_records
+from simview_app.pulse_program.ppg_source import evaluate_program, program_records
 from simview_app.schematic_cursor import cursor_samples, waveform_values_at
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -932,7 +932,7 @@ def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp, start_command) -> No
 
 @pytest.mark.parametrize("restart_in_iteration", [True, False])
 def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path, restart_in_iteration) -> None:
-    from simview_app.ppg_source import evaluate_program, program_records
+    from simview_app.pulse_program.ppg_source import evaluate_program, program_records
     from simview_app.schematic_cursor import waveform_values_at
 
     opening = ("repeat, 0u cpds2:f2\n13u\n4u do:f2\n0u cpd2:f2\n15u\n" if restart_in_iteration
@@ -967,7 +967,7 @@ def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path
 
 
 def test_full_ppg_shaped_pulse_uses_channel_power_only_with_currentpower(qapp, tmp_path) -> None:
-    from simview_app.ppg_source import add_program_waveforms, evaluate_program, program_records
+    from simview_app.pulse_program.ppg_source import add_program_waveforms, evaluate_program, program_records
 
     text = ("define list<power> power={ Watt 12 }\ndefine list<pulse> lengths={25}\n"
             "1u power:f1\n(lengths:sp0):f1\nlengths:sp0 (currentpower):f1\nexit\n")

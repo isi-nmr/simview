@@ -560,7 +560,7 @@ class ProgramGradientView:
         result = super().build_ppg_epi_readout(records, start_index, job, delay_aliases, loop_aliases)
         if result is None or result[1] is not None or not self.pulseProgramStructure.get("source_program"):
             return result
-        from simview_app.ppg_loops import resolve_loop_count
+        from .ppg_loops import resolve_loop_count
         from utils.simUtilsBrkr import build_compiled_epi_waveform
 
         end_index, _ = result

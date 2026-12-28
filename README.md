@@ -24,9 +24,6 @@ It is intended for quick inspection of RF, gradient, and derived channels during
   output. The interpreter package needs no Qt widgets and does not
   evolve spin states.
 
-Existing `simview_app.ppg_*` imports still resolve for integration callers.
-Use `simview_app.pulse_program` for new interpreter imports.
-
 ## Requirements
 - Python 3.12 or newer
 - A working Qt desktop environment for `PyQt6`

@@ -1,11 +1,12 @@
 import pytest
 
 from simview_app.interaction import InteractionMixin
-from simview_app.ppg_execution import ProgramExecutionView, execute_records, independent_channel_blocks
-from simview_app.ppg_gradients import ProgramGradientView
+from simview_app.schematic_execution import ProgramExecutionView
+from simview_app.pulse_program.ppg_execution import execute_records, independent_channel_blocks
+from simview_app.pulse_program.ppg_gradients import ProgramGradientView
 from simview_app.ppg_loop_navigation import bind_executed_pointer_positions
-from simview_app.ppg_loops import numeric_value
-from simview_app.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
+from simview_app.pulse_program.ppg_loops import numeric_value
+from simview_app.pulse_program.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
 
@@ -1155,7 +1156,7 @@ def test_ppg_topspin_dwell_delays_use_each_saved_receiver_dataset(tmp_path):
 
 
 def test_ppg_topspin_dwell_receivers_keep_independent_sample_budgets(tmp_path):
-    from simview_app.ppg_acquisition import topspin_dwell_windows
+    from simview_app.pulse_program.ppg_acquisition import topspin_dwell_windows
 
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
@@ -2414,7 +2415,7 @@ def test_ppg_topspin_scan_decoupling_stops_at_its_programmed_boundary(tmp_path):
 
 
 def test_ppg_topspin_loads_and_resolves_cpd_pulses_for_the_selected_channel(tmp_path):
-    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle
+    from simview_app.pulse_program.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle
 
     library = tmp_path / "lists" / "cpd"
     library.mkdir(parents=True)
@@ -2441,7 +2442,7 @@ def test_ppg_topspin_loads_and_resolves_cpd_pulses_for_the_selected_channel(tmp_
 
 
 def test_ppg_topspin_cpd_power_and_frequency_settings_follow_source_lines(tmp_path):
-    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
+    from simview_app.pulse_program.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
 
     for kind in ("cpd", "f1"):
         (tmp_path / "lists" / kind).mkdir(parents=True)
@@ -2472,7 +2473,7 @@ def test_ppg_topspin_cpd_power_and_frequency_settings_follow_source_lines(tmp_pa
      [[0, 180, 180], [0, 0, 180], [0, 0, 0], [0, 180, 180], [0, 0, 180]]),
 ])
 def test_ppg_topspin_bilevel_uses_the_current_scan_including_dummies(tmp_path, body, expected):
-    from simview_app.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
+    from simview_app.pulse_program.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
 
     class Preview(ProgramExecutionView, InteractionMixin):
         pass
