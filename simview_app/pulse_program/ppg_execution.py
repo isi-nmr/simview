@@ -12,7 +12,7 @@ from .ppg_acquisition import (
     topspin_receiver_channel,
 )
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
-from .ppg_gradients import GRADIENT_VALUE_REGISTER, has_gradient_register_assignments
+from .ppg_gradients import GRADIENT_VALUE_REGISTER
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, PROGRAM_EXIT,
     QUOTED_CONDITION, TIMING_LITERAL, UNCONDITIONAL_JUMP, collect_ppg_loops, counter_instructions,
@@ -493,6 +493,24 @@ def _compile_control_flow(records, codes, loops, parameters, timed, *, compact_e
     return _ControlFlow(branches, counted_starts, block_starts, jumps, zero_skip)
 
 
+def _assignment(match):
+    """Normalize compound updates for dependency tracking and repeat detection."""
+    name, operation, expression = match.groups()
+    if operation:
+        operand = expression.strip()
+        operand = operand if operand.isdecimal() else f"({operand})"
+        expression = f"{name} {operation} {operand}"
+    return name, expression
+
+
+def _register_value(number, default=None):
+    """Leave missing and overflowing register values unresolved in the preview."""
+    try:
+        return float(number) if number is not None else default
+    except OverflowError:
+        return default
+
+
 def execute_records(records, structure, *, observe=None, skip_limit=None, repeat_pointers=None,
                     instruction_limit=MAX_INSTRUCTIONS, setup_cycles=1, checkpoint=None, extend_limit=None,
                     trigger_decision=None, setup_boundaries=False, dummy_navigation=None, record_sink=None):
@@ -516,11 +534,17 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     power_lists = structure.get("power_program_lists", {})
     power_commands = {}
     inline_power_commands = {}
-    power_assignments = False
+    assignments = {}
+    power_targets = set()
+    gradient_targets = set()
     for index, code in enumerate(codes):
         if '"' in code:
             if assignment := ASSIGNMENT.fullmatch(code):
-                power_assignments |= bool(POWER_VALUE_REGISTER.fullmatch(assignment[1]))
+                assignments[index] = _assignment(assignment)
+                if POWER_VALUE_REGISTER.fullmatch(assignment[1]):
+                    power_targets.add(assignment[1])
+                elif GRADIENT_VALUE_REGISTER.fullmatch(assignment[1]):
+                    gradient_targets.add(assignment[1])
             continue
         if commands := rf_power_commands(code, power_lists):
             power_commands[index] = commands
@@ -569,8 +593,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     tagged_scans = any(record.get("scan_tag_job") for record in records)
     if not (flow.branches or flow.jumps or timed or topspin or frequency_commands or absolute_phases or rf_commands or tagged_scans
             or has_early_exit(codes)
-            or power_commands or inline_power_commands or power_assignments
-            or has_pulse_list_index_assignments(codes, structure) or has_gradient_register_assignments(codes)) and not any(
+            or power_commands or inline_power_commands or power_targets or gradient_targets
+            or has_pulse_list_index_assignments(codes, structure)) and not any(
             record.get("unsupported_relation") or record.get("unsupported_topspin_mc") for record in records):
         return records, False
     parameters.update((name, value) for name, value in structure.get("initial_timing", {}).items() if name in timed)
@@ -579,16 +603,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                         if (updates := tuple(counter_instructions(code)))}
     timing_updates = {index: updates for index, code in enumerate(codes)
                       if (updates := tuple(timing_instructions(code)))}
-    assignments = {}
-    for index, code in enumerate(codes):
-        if match := ASSIGNMENT.fullmatch(code):
-            name, operation, expression = match.groups()
-            if operation:
-                # Normalize the update for dependency tracking and repeat detection.
-                operand = expression.strip()
-                operand = operand if operand.isdecimal() else f"({operand})"
-                expression = f"{name} {operation} {operand}"
-            assignments[index] = name, expression
     counter_lists = structure.get("loop_counter_lists", {})
     timed_lists = structure.get("timed_relation_lists", {})
     list_entries = {**counter_lists, **timed_lists}
@@ -625,7 +639,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                if assignment[0].casefold() in list_names}
     expressions.extend(expression for _, expression in pointer_assignments.values())
     tracked = counter_references(expressions, aliases)
-    tracked.update(timed)
+    tracked.update(timed, power_targets, gradient_targets)
     if tagged_scans:
         tracked.update(SCAN_TAG_COUNTERS)
     tracked.update(counter_references((increment for updates in timing_updates.values()
@@ -634,8 +648,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                            if topspin and channel == 0 and len(table) and re.fullmatch(r"ph\d+", name)}
     tracked.update(name for index, (name, _) in assignments.items()
                    if re.fullmatch(r"l\d+", name, re.I) or name in legacy_phase_tables or records[index].get("topspin_mc_phase")
-                   or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer")
-                   or POWER_VALUE_REGISTER.fullmatch(name) or GRADIENT_VALUE_REGISTER.fullmatch(name))
+                   or records[index].get("topspin_mc_gradient") or records[index].get("topspin_mc_pointer"))
     while True:
         dependencies = counter_references((expr for name, expr in assignments.values() if name in tracked), aliases)
         additional = dependencies - tracked
@@ -749,15 +762,36 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
 
     def publish_timing(names):
         nonlocal timing
-        updates = {}
-        for name in names:
-            value = runtime[name]
-            try:
-                updates[name.casefold()] = float(value) if value is not None else None
-            except OverflowError:
-                updates[name.casefold()] = None
+        updates = {name.casefold(): _register_value(runtime[name]) for name in names}
         if updates:
             timing = {**timing, **updates}
+
+    def publish_pointer(index, name, position):
+        state = {"runtime_pointer_reset": {name: position}}
+        if observe:
+            return observe(index, counted_state, None, timing, state)
+        emit({**records[index], **state})
+        return True
+
+    def select_mc_point(record, calculation):
+        target, base, points = calculation
+        if base and base not in runtime:
+            runtime[base] = numeric_value(target, parameters, aliases, runtime)
+        schedule_loop, coordinates = record.get("topspin_mc_schedule", (None, {}))
+        for group, point in points:
+            if group in coordinates:
+                entries = coordinates[group]
+                runtime[point] = 0 if entries is None else entries[counted_state(mc_loops[schedule_loop])[0]]
+            elif group in mc_loops:
+                runtime[point] = counted_state(mc_loops[group])[0]
+            else:
+                raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")
+
+    def required_number(expression, record, values, kind, target=None):
+        number = numeric_value(expression, parameters, aliases, values)
+        if number is None:
+            raise ValueError(f"Unresolved {kind} {target or expression} at {record['source']}:{record['line']}")
+        return number
 
     def track_count(end, expression, count):
         if iteration is None:
@@ -840,29 +874,14 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         if index in assignments:
             name, expression = assignments[index]
             if calculation := record.get("topspin_mc_point"):
-                target, base, points = calculation
-                if base and base not in runtime:
-                    runtime[base] = numeric_value(target, parameters, aliases, runtime)
-                schedule_loop, coordinates = record.get("topspin_mc_schedule", (None, {}))
-                for group, point in points:
-                    if group in coordinates:
-                        entries = coordinates[group]
-                        runtime[point] = 0 if entries is None else entries[counted_state(mc_loops[schedule_loop])[0]]
-                        continue
-                    if group not in mc_loops:
-                        raise ValueError(f"Unresolved mc loop at {record['source']}:{record['line']}")
-                    runtime[point] = counted_state(mc_loops[group])[0]
+                select_mc_point(record, calculation)
                 iteration = None
             if name.startswith("$"):
-                number = numeric_value(expression, parameters, aliases, values)
-                if number is None:
-                    raise ValueError(f"Unresolved temporary {name} at {record['source']}:{record['line']}")
+                number = required_number(expression, record, values, "temporary", name)
                 temporaries[name] = int(bool(number)) if name.startswith("$b") else number
                 iteration = None
             elif phase := record.get("topspin_mc_phase"):
-                offset = numeric_value(expression, parameters, aliases, values)
-                if offset is None:
-                    raise ValueError(f"Unresolved mc phase {phase} at {record['source']}:{record['line']}")
+                offset = required_number(expression, record, values, "mc phase", phase)
                 for phase_program in active_phase_programs:
                     phase_program.calculate(phase, float(offset % 360))
             elif gradient := record.get("topspin_mc_gradient"):
@@ -872,51 +891,31 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 position = value(expression, record, values)
                 if pointer in list_names:
                     set_list_position(pointer, position)
-                state = {"runtime_pointer_reset": {pointer: position}}
-                if observe:
-                    if not observe(index, counted_state, None, timing, state):
-                        return expanded, True
-                else:
-                    emit({**record, **state})
+                if not publish_pointer(index, pointer, position):
+                    return expanded, True
                 iteration = None
-            elif name in timed:
-                seconds = numeric_value(expression, parameters, aliases, values)
-                try:
-                    runtime[name] = float(seconds) if seconds is not None else None
-                except OverflowError:
-                    runtime[name] = None
-                timing = {**timing, name.casefold(): runtime[name]}
-                iteration = None
-            elif (power_register := POWER_VALUE_REGISTER.fullmatch(name)) or GRADIENT_VALUE_REGISTER.fullmatch(name):
-                number = numeric_value(expression, parameters, aliases, values)
-                try:
-                    runtime[name] = float(number) if number is not None else None
-                except OverflowError:
-                    runtime[name] = None
-                if power_register:
-                    power_registers = {**power_registers, name.casefold(): runtime[name]}
+            elif name in timed or name in power_targets or name in gradient_targets:
+                number = _register_value(numeric_value(expression, parameters, aliases, values))
+                runtime[name] = number
+                if name in timed:
+                    timing = {**timing, name.casefold(): number}
+                elif name in power_targets:
+                    power_registers = {**power_registers, name.casefold(): number}
                 else:
-                    gradient_registers = {**gradient_registers, name: runtime[name]}
+                    gradient_registers = {**gradient_registers, name: number}
                 iteration = None
             elif name in declared_counters or re.fullmatch(r"l\d+", name, re.I):
                 if topspin and name in declared_counters:
-                    number = numeric_value(expression, parameters, aliases, values)
-                    if number is None:
-                        raise ValueError(f"Unresolved counter {expression} at {record['source']}:{record['line']}")
+                    number = required_number(expression, record, values, "counter")
                     runtime[name] = relation_round(number, 1)
                 else:
                     runtime[name] = value(expression, record, values)
             elif name in phase_names:
-                number = numeric_value(expression, parameters, aliases, values)
-                if number is None:
-                    raise ValueError(f"Unresolved phase entry {expression} at {record['source']}:{record['line']}")
+                number = required_number(expression, record, values, "phase entry")
                 for phase_program in active_phase_programs:
                     phase_program.override(name, float(number % 360))
             else:
-                number = numeric_value(expression, parameters, aliases, values)
-                if number is None:
-                    raise ValueError(f"Unresolved relation value {expression} at {record['source']}:{record['line']}")
-                runtime[name] = number
+                runtime[name] = required_number(expression, record, values, "relation value")
             if iteration:
                 step = re.fullmatch(rf"{name}\s*([+-])\s*(\d+)", expression)
                 if step:
@@ -939,9 +938,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 emit({**record, "runtime_trigger_decision": take_jump})
                 iteration = None
             elif jump.condition is not None:
-                outcome = numeric_value(jump.condition, parameters, aliases, values)
-                if outcome is None:
-                    raise ValueError(f"Unresolved condition {jump.condition} at {record['source']}:{record['line']}")
+                outcome = required_number(jump.condition, record, values, "condition")
                 take_jump = bool(outcome)
                 # These loops' entry counts already include the early exit.
                 if iteration and iteration.end not in loop_exits:
@@ -1027,13 +1024,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             name, expression = pointer_assignments[index]
             name = name.casefold()
             set_list_position(name, value(expression, record, values))
-            if list_names[name] in timed_lists:
-                state = {"runtime_pointer_reset": {name: list_positions[name]}}
-                if observe:
-                    if not observe(index, counted_state, None, timing, state):
-                        return expanded, True
-                else:
-                    emit({**record, **state})
+            if list_names[name] in timed_lists and not publish_pointer(index, name, list_positions[name]):
+                return expanded, True
         else:
             dummy_scan = False
             acquisition_receiver = None
@@ -1051,11 +1043,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 state["runtime_scan_tags"] = tuple(integer_value(name, parameters, aliases, values) for name in SCAN_TAG_COUNTERS)
             for selector, channel, position, unit in power_commands.get(index, ()):
                 if unit is not None:
-                    number = numeric_value(selector, parameters, aliases, values)
-                    try:
-                        level = float(number) if number is not None else math.nan
-                    except OverflowError:
-                        level = math.nan
+                    level = _register_value(numeric_value(selector, parameters, aliases, values), math.nan)
                     power = watts_power(level) if unit == "W" else (level, "dB") if math.isfinite(level) else None
                 elif selector in power_lists:
                     unit, entries = power_lists[selector]
