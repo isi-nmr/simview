@@ -17,6 +17,13 @@ from simview_app.schematic_cursor import cursor_samples, waveform_values_at
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+def schematic_test_window() -> GUIapp:
+    """Initialize Qt while leaving the application's controls unbuilt."""
+    window = GUIapp.__new__(GUIapp)
+    QtWidgets.QMainWindow.__init__(window)
+    return window
+
+
 def test_schematic_rebuild_batches_curve_bookkeeping(qapp, monkeypatch):
     plot = SchematicPlotWidget()
     updated = []
@@ -32,7 +39,7 @@ def test_schematic_rebuild_batches_curve_bookkeeping(qapp, monkeypatch):
 
 
 def test_schematic_rebuild_disposes_traces_in_place(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     plot = SchematicPlotWidget()
     view = plot.getViewBox()
     # The cursor and measurement guides can live directly in the view.
@@ -86,7 +93,7 @@ def test_schematic_timeline_slider_tracks_zoom_and_pan(qapp, isolated_settings):
 
 @pytest.mark.parametrize("slices", [24, 160])
 def test_schematic_batches_paths_and_keeps_individual_readings(qapp, slices):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     program = "start, 10u grad_ramp{0,0,20}\n100u\nlo to start times NSlices\n"
     gui.pulseProgramStructure = evaluate_program(program_records(program, Path("dense.ppg")),
                                                 {"NSlices": str(slices)}, "dense.ppg")
@@ -271,7 +278,7 @@ def test_schematic_hover_picks_the_closest_combined_gradient(qapp):
 
 @pytest.mark.parametrize("view", ["full_ppg", "executed"])
 def test_schematic_holds_gradient_until_next_sample(qapp: QtWidgets.QApplication, view: str) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.rfPulseCalibrations = []
     gui.channels = [[{
         "key": "Gx",
@@ -317,7 +324,7 @@ def test_schematic_has_zero_gradient_until_first_sample() -> None:
 
 
 def test_full_ppg_draws_nested_loop_counts_above_waveforms(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     program = ["start, 10u", "slice, 20u", "lo to slice times NSLICES", "lo to start times NR"]
     gui.pulseProgramStructure = {
         "records": [{"source": "demo.ppg", "line": index, "text": text} for index, text in enumerate(program)],
@@ -470,7 +477,7 @@ def test_live_ppg_loop_arrows_follow_nested_program_lists(qapp, isolated_setting
 
 
 def test_source_shape_edit_keeps_zero_iteration_visible_and_renders_the_new_samples(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.expand_ppg_loops = False
     gui.ppg_expanded_loops = {}
     records = program_records(
@@ -504,7 +511,7 @@ def test_source_shape_edit_keeps_zero_iteration_visible_and_renders_the_new_samp
 
 
 def test_full_ppg_uses_caption_for_expanded_epi_loop(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = {
         "records": [{"source": "epi.mod", "line": i, "text": code} for i, code in enumerate([
             "start, (rde1 de1 adc_job0 ph0 syrec_job0) (1u 1u ph1:r):f_job0",
@@ -529,7 +536,7 @@ def test_full_ppg_uses_caption_for_expanded_epi_loop(qapp: QtWidgets.QApplicatio
 
 @pytest.mark.parametrize("source", ["MGE.ppg", "RARE.ppg", "custom.ppg"])
 def test_full_ppg_labels_echo_loops_consistently(qapp: QtWidgets.QApplication, source: str) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = {
         "records": [
             {"source": source, "line": 100, "text": "echo, 10u"},
@@ -574,7 +581,7 @@ def test_full_ppg_reuses_validated_events_on_open_and_live_refresh(qapp, monkeyp
 
 
 def test_full_ppg_overlays_distinct_loop_gradient_amplitudes(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     program = [
         "ssfp, 10u",
         "d4 grad_ramp{10, PVM_EncGenValues1*g3, 0}",
@@ -621,7 +628,7 @@ def test_full_ppg_shows_frequency_offsets_and_the_loop_range(
         "0u sliceFreq.inc\n"
         "lo to slice times 2\n"
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg")
     plot = pg.PlotWidget()
     gui.render_full_ppg_schematic(plot)
@@ -664,7 +671,7 @@ def test_full_ppg_marks_phase_changes_in_expanded_echoes(qapp, advance_inside_ec
 
 
 def test_full_ppg_uses_explicit_ramp_time(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = {
         "records": [{"source": "SvGradTest.ppg", "line": 1, "text": "d3 grad_ramp<magnet_coord, d5>{20,0,0}"}],
         "parameters": {"d3": .01, "d5": .002},
@@ -693,7 +700,7 @@ def test_full_ppg_gradient_shape_uses_its_own_duration(qapp, tmp_path, delay_us,
 
     text = ('"shapeTime = 40u"\ndefine list<grad_shape> shape = {0.25, 0.5, 0.75, 1}\n'
             f'{delay_us}u grad_shape<magnet_coord,{shape}>{{40*shape(),0,0}}\n{suffix}exit\n')
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -723,7 +730,7 @@ def test_full_ppg_topspin_rectangular_gradients_switch_and_hold(qapp, tmp_path):
         "##$GPX= (2..2)\n20\n##$GPY= (2..2)\n0\n##$GPZ= (2..2)\n40\n"
     )
     (tmp_path / "pulseprogram").write_text("300u gron2*-0.5\n1m\n100u groff\n")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.expand_ppg_loops = True
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     events = gui.build_full_ppg_schematic_events()
@@ -756,7 +763,7 @@ def test_full_ppg_topspin_shaped_gradient_releases_during_delay(qapp, tmp_path):
     library.mkdir(parents=True)
     (library / "tiny").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n0.5\n1\n##END=\n")
     (tmp_path / "pulseprogram").write_text("100up:gp0\n100up:gp0\n50u\nexit\n")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -798,7 +805,7 @@ def test_full_ppg_topspin_overlays_rf_and_legacy_gradient_tracks(
     if alignment:
         tracks = f"({alignment} {tracks})"
     (tmp_path / "pulseprogram").write_text(f"{tracks}\n50u\nexit\nph1= 1\n")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -829,7 +836,7 @@ def test_full_ppg_topspin_overlays_rf_and_legacy_gradient_tracks(
 
 
 def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -852,7 +859,7 @@ def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.
 def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command, header) -> None:
     from simview_app.schematic_cursor import waveform_values_at
 
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -893,7 +900,7 @@ def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp, start_command) -> No
 
     program = (f"0u {start_command}:f2", "13u", "100u do:f2", "0u cpd2:f2 cpd2:f3", "17u",
                "0u do:f2 do:f3", "11u", "0u cpds2:f2", "10u", "0u do:f2")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -934,7 +941,7 @@ def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path
     structure = evaluate_program(program_records(text, tmp_path / "demo"), {"PCPD2": "10", "CPDPRG2": "<cycle>"}, "demo")
     structure["cpd_program_sources"] = {"cycle": "1 pcpd:0\npcpd:180\npcpd:270\njump to 1\n"}
     structure["execute_counted_loops"] = True
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = False
@@ -968,7 +975,7 @@ def test_full_ppg_shaped_pulse_uses_channel_power_only_with_currentpower(qapp, t
     add_program_waveforms(structure, {"ACQ_RfShapes": [{"waveform": "shape", "power_watts": 5}]},
                           {"shape": [[20, 0], [100, 25]]})
     structure["execute_counted_loops"] = True
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -996,7 +1003,7 @@ def test_full_ppg_draws_saved_cpd_shapes_at_the_programmed_dwell(qapp, tmp_path)
         "##TITLE= demo\n##XYPOINTS= (XY..XY)\n20, 0\n60, 35\n90, 270\n0, 0\n##END=\n")
     (tmp_path / "acqus").write_text("##$CPDPRG2= <demo>\n##$PCPD2= 10\n##$SPNAM= (2..2)\n<demo_shape>\n")
     (tmp_path / "pulseprogram").write_text("0u cpds2:f2\n13u\n0u do:f2\nexit\n")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -1021,7 +1028,7 @@ def test_full_ppg_draws_saved_cpd_shapes_at_the_programmed_dwell(qapp, tmp_path)
 
 
 def test_full_ppg_keeps_centered_rf_pulses_on_both_channels(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.pulseProgramStructure = {
@@ -1044,7 +1051,7 @@ def test_full_ppg_keeps_centered_rf_pulses_on_both_channels(qapp: QtWidgets.QApp
 
 
 def test_full_ppg_draws_every_ramp_after_gradient_variants_return_to_zero(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     program = ["d4 grad_ramp{0, first, 0}", "d4 grad_off", "d4 grad_ramp{0, second, 0}"]
     zero = np.array([0.0])
     targets = np.linspace(-0.2, 0.2, 9)
@@ -1066,7 +1073,7 @@ def test_full_ppg_draws_every_ramp_after_gradient_variants_return_to_zero(qapp: 
 
 
 def test_full_ppg_scales_idle_delays_and_keeps_their_duration_labels(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = {
         "records": [
             {"source": "demo.ppg", "line": 1, "text": "d0"},
@@ -1094,7 +1101,7 @@ def test_full_ppg_scales_idle_delays_and_keeps_their_duration_labels(qapp: QtWid
 
 @pytest.mark.parametrize("scale", ["proportional", "uniform"])
 def test_full_ppg_gradient_ramp_continues_across_following_delays(qapp: QtWidgets.QApplication, scale: str) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     program = ["5u grad_ramp{-20, 0, 0}", "10u", "d1x", "d4 grad_ramp{10, 0, 0}"]
     gui.pulseProgramStructure = {
         "records": [{"source": "FISP.ppg", "line": i, "text": code} for i, code in enumerate(program)],
@@ -1152,7 +1159,7 @@ def test_full_ppg_wheel_zoom_changes_one_axis_at_a_time(qapp: QtWidgets.QApplica
 
 
 def test_full_ppg_labels_rf_and_gradient_durations(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.pulseProgramStructure = {
@@ -1196,7 +1203,7 @@ def test_full_ppg_shows_compiled_preparation_despite_saved_method_flags(
         "fovWait: 2 0 0 1 in lines: 16\n"
         "fovPul: 4 0 1 1 in lines: 14\n",
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg")
@@ -1213,7 +1220,7 @@ def test_full_ppg_shows_compiled_preparation_despite_saved_method_flags(
 
 
 def test_full_ppg_marks_ovs_inside_the_water_suppression_module(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     program = [";EXEC_begin WsOvsMain", "100u", ";EXEC_begin OVS", "200u grad_ramp{0,0,10}",
@@ -1253,7 +1260,7 @@ def test_full_ppg_uses_compiled_ramped_points_for_captured_gradients(
         "ramp 1: 1 items\n----\n0.5\n"
         "ramp 2: 1 items\n----\n0.5\n",
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg", include_recorded_gradients=False)
     plot = pg.PlotWidget()
 
@@ -1292,7 +1299,7 @@ def test_full_ppg_follows_gcon_function_and_modifier_references(
         "ramp 1: 1 items\n----\n0.5\n"
         "ramp 2: 1 items\n----\n0.5\n"
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg", include_recorded_gradients=False)
     plot = pg.PlotWidget()
     gui.render_full_ppg_schematic(plot)
@@ -1337,7 +1344,7 @@ def test_full_ppg_decodes_sampled_gradient_points_and_their_adc_window(
         "shape 1: 3 items\n----\n0.2 -0.4 0\n"
         "shape 2: 3 items\n----\n0 0.8 0\n"
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg", include_recorded_gradients=False)
     plot = pg.PlotWidget()
     gui.render_full_ppg_schematic(plot)
@@ -1377,7 +1384,7 @@ def test_full_ppg_uses_saved_b0_expression_with_xyz_only_compiler_output(qapp, t
         "Gcon: Gradient Points\n----\n"
         + ("Shaped 0, 0 3: 0 0 0 0 0\nRamped 0, 0 1: 0 0 0 0 0\n" * 3)
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.pulseProgramStructure = read_pulse_program_structure(str(simulation), "demo.ppg", include_recorded_gradients=False)
     events = gui.build_full_ppg_schematic_events()
@@ -1392,20 +1399,20 @@ def test_full_ppg_decodes_a_sampled_shape_with_a_phase_encoding_list(
     from utils.simUtilsBrkr import read_pulse_program_structure
 
     (tmp_path / "pulseprogram.precomp").write_text(
-        "vd1 grad_off\n6u grad_shape{0, shape()*phase, 0}\ngrad_ramp{0, 0, 20}\n144u\n"
+        "vd1 grad_off\n6u grad_shape{0, shape()*phase, 0}\n144u grad_ramp<8u>{0, 0, 20}\n"
     )
     (tmp_path / "_FCube1.output").write_text('Delay list "vd1" -- : 1 item\n====\n0.005\n')
     (tmp_path / "_GCube.output").write_text(
         " n_gpoints = 3, n_slices = 1\n digsgradchanmap = 0, 1, 2, 3\n"
         "Gcon: Gradient Points\n----\n"
         + "".join("Ramped 0, 0 1: 0 0 0 0 0\n" f"Shaped 0, 0 3: 0 0 0 0 {int(axis == 1)}\n"
-                  "Ramped 0, 0 1: 0 0 0 0 0\n" for axis in range(3))
+                  f"Ramped 0, 0 1: {0.2 if axis == 2 else 0} 0 0 0 0\n" for axis in range(3))
         + "Gcon: Gradient Points to Function Relation\n----\n0: 1 1 1 1\n1: 2 2 1 -1\n"
         "Gcon: Gradient Shape Values\n----\nshape 1: 3 items\n----\n0 0.5 0\n"
         "shape 2: 2 items\n----\n-1 1\n"
-        "Gcon: Ramp Shape Values\n----\n" + "".join(f"ramp {axis}: 1 items\n----\n0.5\n" for axis in range(3))
+        "Gcon: Ramp Shape Values\n----\n" + "".join(f"ramp {axis}: 2 items\n----\n0 1\n" for axis in range(3))
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg", include_recorded_gradients=False)
     plot = pg.PlotWidget()
     gui.render_full_ppg_schematic(plot)
@@ -1420,8 +1427,8 @@ def test_full_ppg_decodes_a_sampled_shape_with_a_phase_encoding_list(
 
 
 @pytest.mark.parametrize("slice_alter", ["No", "Yes"])
-def test_full_ppg_uses_only_active_slice_polarities(slice_alter: str) -> None:
-    gui = GUIapp.__new__(GUIapp)
+def test_full_ppg_uses_only_active_slice_polarities(qapp, slice_alter: str) -> None:
+    gui = schematic_test_window()
     program = [
         "slice, 10u grad_shape{0,0,shape()*plusminus}",
         "10u grad_ramp{g6,0,g5*plusminus}",
@@ -1498,7 +1505,7 @@ def test_full_ppg_decodes_chained_test_gradient_and_paired_adc(
         "shape 2: 2 items\n----\n0 1\n"
         f"shape 3: {len(scales)} items\n----\n" + " ".join(map(str, scales)) + "\n"
     )
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "demo.ppg", include_recorded_gradients=False)
     compiled = gui.pulseProgramStructure["sampled_gradient_points"][0]
     np.testing.assert_allclose(
@@ -1520,7 +1527,7 @@ def test_full_ppg_decodes_chained_test_gradient_and_paired_adc(
 
 
 def test_full_ppg_keeps_parallel_gradients_on_the_rf_and_adc_timeline(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     program = [
@@ -1550,7 +1557,7 @@ def test_full_ppg_keeps_parallel_gradients_on_the_rf_and_adc_timeline(qapp: QtWi
 
 @pytest.mark.parametrize("command", ["10u dwgen_job0", "10u grad_ramp{0,0,20} dwgen_job0"])
 def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.pulseProgramStructure = evaluate_program(
         program_records("20u\n" + command, Path("test.ppg")),
@@ -1575,7 +1582,7 @@ def test_full_ppg_marks_adc_past_the_last_instruction(qapp, command):
 
 
 def test_full_ppg_parallel_receivers_have_separate_cursor_lanes(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.ppg_expanded_loops = {}
     gui.ppg_loop_iterations = {}
@@ -1602,7 +1609,7 @@ def test_full_ppg_parallel_receivers_have_separate_cursor_lanes(qapp):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_parallel_adc_resolves_receiver_delays_per_iteration(qapp, expand):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_expanded_loops = {}
@@ -1631,7 +1638,7 @@ def test_full_ppg_parallel_adc_resolves_receiver_delays_per_iteration(qapp, expa
 
 
 def test_full_ppg_parallel_adc_keeps_known_gate_when_other_delay_is_unavailable(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = True
     text = "7u\n(missing adc1 ph1 syrec1) (4u adc2 ph2 syrec2)\n50u\nexit\nph1=0\nph2=2\n"
@@ -1651,7 +1658,7 @@ def test_full_ppg_parallel_adc_keeps_known_gate_when_other_delay_is_unavailable(
 
 
 def test_full_ppg_parallel_adc_preserves_the_delayed_receiver_dwell_quota(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = True
     text = ("(adc1 ph1 syrec1) (d0 * 2 adc2 ph2 syrec2)\n"
@@ -1680,7 +1687,7 @@ def test_full_ppg_places_topspin_go_preparation_before_the_adc_gate(qapp, tmp_pa
         "##$TD= 4\n##$DW= 5\n##$DE= 10\n##$DE1= 4.5\n##$DEPA= 3.5\n##$DEADC= 0\n"
     )
     (tmp_path / "pulseprogram").write_text('10u\ngosc\n"de=8u"\n"de1=3u"\ngoscnp\nexit\n')
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_expanded_loops = {}
@@ -1721,7 +1728,7 @@ def test_full_ppg_draws_paused_topspin_adc_until_the_sample_quota_is_met(qapp, t
         f"ACQ_START(ph30,ph31)\n0u {hold}\n0u {start}\n10u\n0u {release}\n20u\n"
         f"0u {hold}\nrepeat, 10u\nlo to repeat times 3\n0u {release}\n10u\n0u {hold}\n5u\n1u {release}\n"
         "100u\neoscnp\nexit\nph30=0\nph31=2\n")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = expand
@@ -1754,7 +1761,7 @@ def test_full_ppg_receiver_reference_switch_during_a_gated_fid(qapp, tmp_path, e
         "0u START_NEXT_SCAN\n10u\n0u DWELL_HOLD\n(2u ph29:r):f1\n0u DWELL_RELEASE\n"
         "echo, 10u\n(3u Ref^:r):f1\nlo to echo times 2\n100u\neoscnp\n"
         "(4u ph28:r):f1\nexit\nph28=0\nph29=1\nph30=0\nph31=2\n")
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = expand
@@ -1796,7 +1803,7 @@ def test_full_ppg_receiver_reference_switch_during_a_gated_fid(qapp, tmp_path, e
 
 @pytest.mark.parametrize(("parallel_rf", "alignment"), [(False, None), (True, None), (True, "center")])
 def test_full_ppg_parallel_reference_changes_split_only_the_target_receiver(qapp, parallel_rf, alignment):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -1830,7 +1837,7 @@ def test_full_ppg_parallel_reference_changes_split_only_the_target_receiver(qapp
 
 
 def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     text = (
         "20u\nADC_INIT_(job0, ph1, TxPhaseList)\n"
@@ -1856,7 +1863,7 @@ def test_gradmap_style_adc_macro_draws_the_receiver_window_on_the_gradient(qapp)
 
 @pytest.mark.parametrize("instruction", ["AQ_(job0)", "AQ_(job0) ADC_START_(job0)", "aq_job0 dwgen_job0"])
 def test_blocking_acquisition_uses_receiver_job_time(qapp, instruction):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     text = f"20u\nADC_INIT_(job0, ph1, ph0)\n{instruction}\n50u\n"
     gui.pulseProgramStructure = evaluate_program(
@@ -1917,7 +1924,7 @@ def test_expanded_echoes_show_adc_and_receiver_phase_without_job_table(
 
 
 def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     text = ("20u\nAQ_(navigator) ADC_START_(job0)\n50u\n"
             "AQ_(navigator) ADC_START_(navigator)\n10u ADC_END_(navigator)\n")
@@ -1941,7 +1948,7 @@ def test_full_ppg_resolves_receiver_gate_and_wait_for_different_jobs(qapp):
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("macro", [True, False])
 def test_full_ppg_preserves_paravision_realtime_update_timing(qapp, expand, macro):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_loop_iterations = {}
@@ -1969,7 +1976,7 @@ def test_full_ppg_preserves_paravision_realtime_update_timing(qapp, expand, macr
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("enabled", [True, False])
 def test_full_ppg_reports_scan_tags_in_the_selected_iteration(qapp, expand, enabled):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_loop_iterations = {}
@@ -2014,7 +2021,7 @@ exit
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_resolves_paravision_receiver_record_fields(qapp, expand):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_loop_iterations = {}
@@ -2056,7 +2063,7 @@ exit
     ("switch_ Navigator", "switch_job0"),
 ])
 def test_full_ppg_marks_receiver_job_switches_at_the_start_of_the_delay(qapp, to_navigator, to_main):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     text = (f"20u\n5u {to_navigator}\n7u switch_realtime_tables\n"
             f"AQ_(Navigator) ADC_START_(Navigator)\n{to_main}\n"
@@ -2088,7 +2095,7 @@ def test_full_ppg_marks_receiver_job_switches_at_the_start_of_the_delay(qapp, to
     ("(rde1 de1 adc_Navigator ph0 syrec_Navigator) (1u 1u ph1:r):f_Navigator", False),
 ])
 def test_full_ppg_displays_separate_paravision_receiver_reference_phase(qapp, setup, execute_loops):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = True
     text = f"start, {setup}\nAQ_(Navigator) ADC_START_(Navigator)\n1u ipp1\n"
@@ -2121,7 +2128,7 @@ def test_full_ppg_displays_separate_paravision_receiver_reference_phase(qapp, se
 ])
 @pytest.mark.parametrize("precompiled", [False, True])
 def test_full_ppg_checks_known_paravision_receiver_timing(qapp, before_end, after_end, next_job, expected, precompiled):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     start = "dwgen_job0" if precompiled else "ADC_START_(job0)"
     end = "eoscnpzbwrif_job0" if precompiled else "ADC_END_(job0)"
@@ -2149,7 +2156,7 @@ def test_full_ppg_checks_known_paravision_receiver_timing(qapp, before_end, afte
 
 
 def test_full_ppg_uses_acquisition_job_titles_and_ignores_unused_rows(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     text = ("5u SWITCH_(Navigator)\nAQ_(Navigator) ADC_START_(Navigator)\n"
             "5u SWITCH_(job0)\nAQ_(job0) ADC_START_(job0)\nexit\n")
@@ -2178,7 +2185,7 @@ def test_full_ppg_uses_acquisition_job_titles_and_ignores_unused_rows(qapp):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_uses_topspin_receiver_gain_list_positions(qapp, expand):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_loop_iterations = {}
@@ -2219,7 +2226,7 @@ exit
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_reports_executed_program_messages_without_writing_files(qapp, tmp_path, expand):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_loop_iterations = {}
@@ -2260,7 +2267,7 @@ exit
 
 @pytest.mark.parametrize(("ttl_low", "ttl_high"), [("TTL1_LOW", "TTL1_HIGH"), ("setrtp0|6", "setrtp0^6")])
 def test_full_ppg_annotates_external_trigger_wait_and_ttl_transitions(qapp, ttl_low, ttl_high):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     program = (f"15u\n20u trigpe1\n10u {ttl_low}\n{ttl_high}\n"
                "5u GRAD_SYNC\n25u trignl2\nexit\n")
@@ -2283,7 +2290,7 @@ def test_full_ppg_annotates_external_trigger_wait_and_ttl_transitions(qapp, ttl_
 
 
 def test_full_ppg_annotates_all_bits_in_realtime_output_commands(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     program = ("10u\n20u setrtp0 | 0 | 6 | 7 setrtp2 | 25 | 26\n"
                "15u REC_BLK_F2 TTL2_HIGH\n5u setrtp0 ^ 0 ^ 6\nexit\n")
@@ -2305,7 +2312,7 @@ def test_full_ppg_annotates_all_bits_in_realtime_output_commands(qapp):
 
 
 def test_full_ppg_annotates_numbered_nco_resets_with_channel_and_source(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = True
     text = ("10u\nrepeat, 5u reset:f1:f2 reset4:f3\nlo to repeat times 2\n"
@@ -2331,7 +2338,7 @@ def test_full_ppg_annotates_numbered_nco_resets_with_channel_and_source(qapp):
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("scale", ["proportional", "uniform"])
 def test_full_ppg_independent_channels_wait_for_the_longest_branch(qapp, monkeypatch, expand, scale):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = expand
@@ -2365,7 +2372,7 @@ def test_full_ppg_independent_channels_wait_for_the_longest_branch(qapp, monkeyp
 
 
 def test_full_ppg_independent_channels_restart_together_inside_an_outer_loop(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.expand_ppg_loops = True
@@ -2394,7 +2401,7 @@ def test_full_ppg_independent_channels_restart_together_inside_an_outer_loop(qap
     ("10u\n1u spincnt_wait\n20u", "0", "2", 31),
 ])
 def test_full_ppg_rotor_sync_shows_the_known_portion_of_the_wait(qapp, body, rate, count, elapsed):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = True
     text = f"spincnt_use2\n{body}\nexit\n"
@@ -2417,7 +2424,7 @@ def test_full_ppg_rotor_sync_shows_the_known_portion_of_the_wait(qapp, body, rat
 @pytest.mark.parametrize("command", ["suspend", "autosuspend", "calcsuspend", "calcautosuspend", "stop_calc", "resume_calc"])
 @pytest.mark.parametrize("expand", [True, False])
 def test_full_ppg_execution_suspension_preserves_programmed_time(qapp, command, expand):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.expand_ppg_loops = expand
     gui.ppg_expanded_loops = {}
@@ -2464,7 +2471,7 @@ def test_full_ppg_reports_runtime_trigger_branch_in_schematic(qapp, conditional,
 
 @pytest.mark.parametrize("command", ["shim_ramp<dsramp>", "grad_ramp<shims,dsramp>"])
 @pytest.mark.parametrize("compiled_timings", [True, False])
-def test_full_ppg_saved_dynamic_shim_recovers_vectors_and_prefers_compiled_timings(tmp_path, command, compiled_timings):
+def test_full_ppg_saved_dynamic_shim_recovers_vectors_and_prefers_compiled_timings(qapp, tmp_path, command, compiled_timings):
     from utils.simUtilsBrkr import read_pulse_program_structure
 
     simulation = tmp_path / "mrScanSim"
@@ -2488,7 +2495,7 @@ def test_full_ppg_saved_dynamic_shim_recovers_vectors_and_prefers_compiled_timin
         f'dshimdur {command} {{dynamicShim[]}}\n'
         f'0u dynamicShim.inc\ndshimdur {command} {{dynamicShim[]}}\n'
         '}\n50u grad_shape{0,unavailable(),0}\nexit\n')
-    viewer = GUIapp.__new__(GUIapp)
+    viewer = schematic_test_window()
     viewer.channels = []
     viewer.pulseProgramStructure = read_pulse_program_structure(str(simulation), "EPI.ppg")
     events = viewer.build_full_ppg_schematic_events()
@@ -2504,7 +2511,7 @@ def test_full_ppg_saved_dynamic_shim_recovers_vectors_and_prefers_compiled_timin
 
 
 def test_full_ppg_shim_ramp_preserves_the_held_imaging_gradient(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     program = ("define list<shim_vector> shimset = {$ShimSet}\n"
                "10u grad_ramp<magnet_coord,0u>{20, 0, 0}\n"
@@ -2528,7 +2535,7 @@ def test_full_ppg_shim_ramp_preserves_the_held_imaging_gradient(qapp):
 
 
 def test_full_ppg_b0_shape_holds_through_gradient_only_commands_and_turns_off(qapp):
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     program = ("define list<grad_shape> shape = {0.5, 1}\n"
                "10u grad_shape<xyzb0,100u>{0,0,0,20*shape()}\n"
@@ -2550,7 +2557,7 @@ def test_full_ppg_b0_shape_holds_through_gradient_only_commands_and_turns_off(qa
 
 
 def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     instructions = [
@@ -2585,7 +2592,7 @@ def test_full_ppg_marks_placeholder_waveforms(qapp: QtWidgets.QApplication) -> N
 
 @pytest.mark.parametrize("regenerated", [False, True])
 def test_full_ppg_uses_compiled_rf_envelope_and_phase_cycle(qapp: QtWidgets.QApplication, regenerated: bool) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.pulseProgramStructure = {
@@ -2611,7 +2618,7 @@ def test_full_ppg_uses_compiled_rf_envelope_and_phase_cycle(qapp: QtWidgets.QApp
 
 
 def test_executed_ppg_displays_recorded_phase_during_rf(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.rfPulseCalibrations = []
     gui.channels = [[{
         "key": key, "type": "NCO", "ind": "1", "t": np.array([0., .001, .002, .003]),
@@ -2628,7 +2635,7 @@ def test_executed_ppg_displays_recorded_phase_during_rf(qapp: QtWidgets.QApplica
 
 
 def test_ppg_rf_shape_offset_is_drawn_once_when_reusing_events(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.pulseProgramStructure = {
@@ -2651,7 +2658,7 @@ def test_ppg_rf_shape_offset_is_drawn_once_when_reusing_events(qapp: QtWidgets.Q
 def test_full_ppg_reports_separate_amplitudes_and_phases_for_parallel_transmit(qapp: QtWidgets.QApplication) -> None:
     from simview_app.schematic_cursor import waveform_values_at
 
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
     gui.pulseProgramStructure = {
@@ -2673,7 +2680,7 @@ def test_full_ppg_reports_separate_amplitudes_and_phases_for_parallel_transmit(q
 
 
 def test_full_ppg_matches_recorded_rf_by_compiler_line_without_registry(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     gui.rfPulseCalibrations = []
     gui.pulseProgramTimeline = (np.array([0., .001, .002, .003, .004]), np.array([8, 8, 99, 99, 100]))
     gui.channels = [[{
@@ -2697,7 +2704,7 @@ def test_full_ppg_matches_recorded_rf_by_compiler_line_without_registry(qapp: Qt
 
 
 def test_full_ppg_dense_preparation_keeps_waveforms_visible(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     instructions = ["d4 grad_ramp{0, 0, 10}"] * 25 + ["aq_job0 dwgen_job0"]
     gui.pulseProgramStructure = {
         "records": [{"source": "demo.ppg", "line": i, "text": code} for i, code in enumerate(instructions)],
@@ -2739,7 +2746,7 @@ def test_full_ppg_dense_preparation_keeps_waveforms_visible(qapp: QtWidgets.QApp
 
 
 def test_full_ppg_delay_labels_fit_the_visible_bracket(qapp: QtWidgets.QApplication) -> None:
-    gui = GUIapp.__new__(GUIapp)
+    gui = schematic_test_window()
     instructions = [
         "d4 grad_ramp{0, 0, 10}",
         *["d6"] * 4,

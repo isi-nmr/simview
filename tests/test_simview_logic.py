@@ -23,8 +23,12 @@ from utils.simUtilsBrkr import (
 from utils.simUtilsNMRScopeB import readNMRScopeBChannels
 
 
-def make_app() -> GUIapp:
-    app = GUIapp.__new__(GUIapp)
+class ViewerLogic(*GUIapp.__bases__[:-1]):
+    """Exercise the viewer mixins without constructing a Qt main window."""
+
+
+def make_app() -> ViewerLogic:
+    app = ViewerLogic()
     app.gradientCalibrationHzPerMm = 0.0
     app.nucleusGammaMHzPerT = PROTON_GAMMA_MHZ_PER_T
     app.gradientDisplayUnits = "hz_per_mm"
