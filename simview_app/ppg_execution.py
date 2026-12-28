@@ -656,6 +656,9 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 phase_pointer_instructions[index] = changes
     phase_programs = {channel: PhaseProgramState(phase_names) for channel in (range(9) if phase_channels else (0,))}
     common_phase_program = phase_programs[0]
+    default_phase_programs = tuple(phase_programs.values())
+    scoped_phase_programs = {index: tuple(phase_programs[channel] for channel in channels)
+                             for index, channels in phase_channels.items()}
     channel_phases = {}
     receiver_cycle_phases = {}
     explicit_receivers = set()
@@ -766,8 +769,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 break
             instruction_limit = next_limit
         record = records[index]
-        scoped_channels = phase_channels.get(index, phase_programs)
-        active_phase_programs = tuple(phase_programs[channel] for channel in scoped_channels)
+        active_phase_programs = scoped_phase_programs.get(index, default_phase_programs)
         if has_receiver_reference:
             if record.get("topspin_explicit_adc"):
                 explicit_receivers.add(topspin_receiver_channel(record["topspin_receiver"]))
