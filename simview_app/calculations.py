@@ -2,6 +2,8 @@ import re
 
 import numpy as np
 
+from .trajectory import Trajectory
+
 
 def _derived_signal(group, label, index, units, time, data, *, key=None,
                     kind="grads_derived", style="line", plot_type="mag", **source):
@@ -595,54 +597,37 @@ class CalculationMixin:
                 if index < len(plot.managed_curves):
                     plot.update_managed_curve(index, step_time, np.repeat(line["data"], 2)[:-1])
 
+    def _trajectory_channel(self, *, allow_raw=False):
+        channels = getattr(self, "channels", [])
+        names = ("Effective Trajectory", "Gradient Trajectory") if allow_raw else ("Effective Trajectory",)
+        for name in names:
+            for channel in channels:
+                if channel and channel[0].get("chanLabel") == name:
+                    return channel
+        return []
+
     def compute_trajectory_residual(self, trajectory_channel: list[dict]) -> tuple[np.ndarray, np.ndarray]:
         if not trajectory_channel:
-            return np.asarray([], dtype=float), np.asarray([], dtype=float)
-        knot_parts = [np.asarray(line.get("t", []), dtype=float) for line in trajectory_channel]
-        knot_parts.append(np.asarray(getattr(self, "trajectoryRefocusTimes", []), dtype=float))
-        if self.trajectoryZeroReferenceTime is not None:
-            knot_parts.append(np.asarray([self.trajectoryZeroReferenceTime], dtype=float))
-        time = np.unique(np.concatenate(knot_parts))
-        sources = []
-        for line in trajectory_channel:
-            times = np.asarray(line.get("t", []), dtype=float)
-            samples = np.asarray(line.get("data", line.get("raw_data", [])), dtype=float)
-            if times.size and samples.size:
-                sources.append((times, samples))
-        if not sources:
-            return time, np.zeros_like(time)
+            return np.empty(0), np.empty(0)
+        return Trajectory(trajectory_channel, getattr(self, "trajectoryRefocusTimes", []),
+                          self.trajectoryZeroReferenceTime).residual()
 
-        def components_at(knots):
-            return np.column_stack([np.interp(knots, times, data) for times, data in sources])
+    def detect_trajectory_echoes(self) -> list[float]:
+        return [candidate["time"] for candidate in self.find_trajectory_echo_candidates()]
 
-        # |K| is not linear between two linearly interpolated vector samples.
-        # Insert each interval's analytic closest approach to the origin so the
-        # displayed magnitude reaches the same minima as the Kx/Ky/Kz curves.
-        vectors = components_at(time)
-        duration = np.diff(time)
-        deltas = np.diff(vectors, axis=0)
-        knots = [time]
-
-        def add_minima(numerator, denominator):
-            fractions = np.divide(numerator, denominator, out=np.zeros_like(denominator),
-                                  where=np.abs(denominator) > 1e-30)
-            inside = (fractions > 1e-12) & (fractions < 1.0 - 1e-12) & (duration > 0)
-            if np.any(inside):
-                knots.append(time[:-1][inside] + fractions[inside] * duration[inside])
-
-        add_minima(-np.sum(vectors[:-1] * deltas, axis=1), np.sum(deltas * deltas, axis=1))
-        for component, change in zip(vectors[:-1].T, deltas.T, strict=True):
-            add_minima(-component, change)
-        if len(knots) > 1:
-            time = np.unique(np.concatenate(knots))
-            vectors = components_at(time)
-        return time, np.linalg.norm(vectors, axis=1)
+    def find_trajectory_echo_candidates(self) -> list[dict[str, float]]:
+        channel = self._trajectory_channel(allow_raw=True)
+        flips = getattr(self, "trajectoryRefocusTimes", [])
+        if not channel or flips is None or len(flips) == 0:
+            return []
+        anchor = getattr(self, "trajectoryZeroReferenceTime", None)
+        trajectory = Trajectory(channel, flips, anchor)
+        start = trajectory.time[0] if anchor is None else float(anchor)
+        tolerance = float(self.__dict__.get("trajectoryEchoRelativeTolerance", 1e-2))
+        return trajectory.echoes(max(start, min(map(float, flips))), tolerance)
 
     def update_trajectory_residual_in_place(self) -> None:
-        trajectory = next(
-            (channel for channel in self.channels if channel and channel[0].get("chanLabel") == "Effective Trajectory"),
-            [],
-        )
+        trajectory = self._trajectory_channel()
         time, residual = self.compute_trajectory_residual(trajectory)
         for channel, plot in zip(self.channels, self.plots, strict=False):
             if channel and channel[0].get("chanLabel") == "Gradient Trajectory Residual":
@@ -738,11 +723,7 @@ class CalculationMixin:
         """Numerically integrate the PDF's b-matrix definition through time_value."""
         if time_value is None:
             return None
-        trajectory = next(
-            (channel for channel in getattr(self, "channels", [])
-             if channel and channel[0].get("chanLabel") == "Effective Trajectory"),
-            [],
-        )
+        trajectory = self._trajectory_channel()
         if not trajectory or any(str(line.get("units", "")) != "cycles/mm" for line in trajectory):
             return None
         parts = [np.asarray(line.get("t", []), dtype=float) for line in trajectory]

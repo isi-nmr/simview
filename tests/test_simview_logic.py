@@ -1680,6 +1680,22 @@ def test_trajectory_residual_skips_empty_axes_when_interpolating_a_zero(app_logi
     np.testing.assert_array_equal(residual, [1.0, 0.0, 1.0])
 
 
+def test_echo_and_residual_agree_on_joint_minimum_between_axis_crossings(app_logic: GUIapp) -> None:
+    app_logic.trajectoryRefocusTimes = np.array([.1, .2])
+    app_logic.trajectoryEchoRelativeTolerance = .25
+    effective = [
+        {"chanLabel": "Effective Trajectory", "t": [0, 2], "data": [-1, 1]},
+        {"t": [0, 1.5, 2], "data": [-1, 2, 3]},
+    ]
+    app_logic.channels = [[{"chanLabel": "Gradient Trajectory"}], effective]
+    time, residual = app_logic.compute_trajectory_residual(effective)
+    # Kx = t - 1, Ky = 2t - 1, so |K|² = 5t² - 6t + 2.
+    echo, = app_logic.find_trajectory_echo_candidates()
+    assert echo["time"] == pytest.approx(.6)
+    assert echo["time"] == time[np.argmin(residual)]
+    assert echo["residual"] == pytest.approx(np.sqrt(.2))
+
+
 def test_trajectory_residual_combines_all_gradient_axes(app_logic: GUIapp) -> None:
     time, residual = app_logic.compute_trajectory_residual([
         {"t": np.array([0.0, 1.0]), "data": np.array([3.0, 0.0])},
