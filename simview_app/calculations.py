@@ -3,6 +3,14 @@ import re
 import numpy as np
 
 
+def _derived_signal(group, label, index, units, time, data, pen, *, key=None,
+                    kind="grads_derived", style="line", **source):
+    """Build one hidden signal with independent annotations and optional source data."""
+    return {"chanLabel": group, "label": label, "type": kind, "ind": index, "key": key or label,
+            "plotType": "mag", "units": units, "t": time, "data": data, "annotations": [],
+            "pen": pen, "drawStyle": style, "show": False, **source}
+
+
 class CalculationMixin:
     def sanitize_filename(self, value: str) -> str:
         sanitized = re.sub(r"[^A-Za-z0-9._-]+", "_", value.strip()).strip("._")
@@ -706,222 +714,82 @@ class CalculationMixin:
                     if hasattr(plot, "refresh_visible_curves"):
                         plot.refresh_visible_curves()
 
+    def _coherence_channels(self, time):
+        def line(group, label, index, knots, data, pen, *, key=None, units="", kind="coherence_pathway"):
+            return _derived_signal(group, label, index, units, knots, data, pen, key=key or index,
+                                   kind=kind, style="step", source_time=time.copy())
+
+        knots, order = self.compute_coherence_order_profile(time)
+        yield [line("Coherence Order", "p(t)", "p", knots, order, "m", kind="coherence_order")]
+        knots, weights = self.compute_imperfect_refocus_pathway_weights(time)
+        yield [line("Imperfect RF Pathway Weights", f"{label} weight", key, knots, values, pen, units="relative weight")
+               for (label, key, pen), values in zip((("p−", "p-", "m"), ("p+", "p+", "c"), ("p0", "p0", "y")),
+                                                     weights, strict=True)]
+        knots, branches = self.compute_imperfect_coherence_branches(time)
+        pens = ("m", "c", "y", "g", "r", "b")
+        yield [line("Candidate Coherence Pathways", branch["label"], str(i), knots, branch["data"],
+                    pens[i % len(pens)], key=f"path{i}") for i, branch in enumerate(branches)]
+
     def build_gradient_derived_channels(self) -> list[list[dict]]:
-        gradient_axes: dict[str, dict] = {}
+        gradient_axes = {}
         for channel in self.channels:
             for line in channel:
-                if line.get("type") != "grads":
-                    continue
-                axis = self.classify_gradient_axis(line)
-                if axis is not None and axis not in gradient_axes:
-                    gradient_axes[axis] = line
-
+                if line.get("type") == "grads" and (axis := self.classify_gradient_axis(line)):
+                    gradient_axes.setdefault(axis, line)
         if not gradient_axes:
             return []
 
-        derived_channels: list[list[dict]] = []
-        axis_meta = {"x": ("Gx", "g"), "y": ("Gy", "r"), "z": ("Gz", "b")}
-
-        slew_channel: list[dict] = []
-        trajectory_channel: list[dict] = []
-        effective_gradient_channel: list[dict] = []
-        effective_trajectory_channel: list[dict] = []
-        duty_cycle_channel: list[dict] = []
-        coherence_source_time: np.ndarray | None = None
-
-        for axis in ("x", "y", "z"):
+        slew, trajectory, effective, refocused, duty = [], [], [], [], []
+        coherence_time = None
+        for axis, pen in (("x", "g"), ("y", "r"), ("z", "b")):
             if axis not in gradient_axes:
                 continue
-
-            source_line = gradient_axes[axis]
-            _, pen = axis_meta[axis]
-            time = np.asarray(source_line["t"], dtype=float)
-            if coherence_source_time is None and time.size > 0:
-                # Coherence order changes only at RF flips, so retaining the
-                # complete (potentially multi-million-sample) gradient clock is
-                # unnecessary. The profile builder inserts all flip times.
-                coherence_source_time = np.asarray([time[0], time[-1]], dtype=float)
-            display_data = np.asarray(source_line["data"], dtype=float)
-            display_units = str(source_line.get("units", "")).strip()
-            physical_hz_per_mm = source_line.get("physical_hz_per_mm")
-
-            if physical_hz_per_mm is not None:
-                physical_hz_per_mm = np.asarray(physical_hz_per_mm, dtype=float)
-                _, slew_hz_per_mm = self.compute_gradient_slew_rate_profile(time, physical_hz_per_mm)
-                if self.get_gradient_display_mode() == "mt_per_m":
-                    slew_time, _ = self.normalize_time_series(time, physical_hz_per_mm)
-                    slew_data = self.hz_per_mm_to_t_per_m(slew_hz_per_mm)
-                    slew_units = "T/m/s"
-                else:
-                    slew_time, _ = self.normalize_time_series(time, physical_hz_per_mm)
-                    slew_data = slew_hz_per_mm
-                    slew_units = "Hz/mm/s"
-
-                traj_time, traj_source = self.normalize_time_series(time, physical_hz_per_mm)
-                raw_traj_data = self.compute_gradient_trajectory(traj_time, traj_source)
-                traj_units = "cycles/mm"
+            source = gradient_axes[axis]
+            index = source.get("ind", axis)
+            time = np.asarray(source["t"], dtype=float)
+            if coherence_time is None and time.size:
+                # The profile inserts flip times. Keep only the gradient clock's endpoints.
+                coherence_time = time[[0, -1]]
+            units = str(source.get("units", "")).strip()
+            physical = source.get("physical_hz_per_mm")
+            # Duty follows the display amplitudes. Keep samples paired with
+            # their original timestamps when coalescing instantaneous edges.
+            duty_time, display = self.normalize_time_series(time, source["data"])
+            if physical is None:
+                times, gradient = duty_time, display
+                slew_time, rate = self.compute_gradient_slew_rate_profile(times, gradient)
+                slew_units = f"{units or 'a.u.'}/s"
+                traj_units = f"{units or 'a.u.'}*s"
             else:
-                time, data = self.normalize_time_series(time, display_data)
-                slew_time, slew_data = self.compute_gradient_slew_rate_profile(time, data)
-                slew_units = f"{display_units}/s" if display_units else "a.u./s"
-                traj_time = time
-                traj_source = data
-                raw_traj_data = self.compute_gradient_trajectory(time, data)
-                traj_units = f"{display_units}*s" if display_units else "a.u.*s"
+                times, gradient = self.normalize_time_series(time, physical)
+                slew_time, rate = self.compute_gradient_slew_rate_profile(time, physical)
+                units, slew_units, traj_units = "Hz/mm", "Hz/mm/s", "cycles/mm"
+                if self.get_gradient_display_mode() == "mt_per_m":
+                    rate = self.hz_per_mm_to_t_per_m(rate)
+                    slew_units = "T/m/s"
 
-            effective_traj_time, effective_traj_data = self.get_trajectory_display_profile(traj_time, raw_traj_data)
-            effective_gradient_time, effective_gradient_data = self.compute_effective_gradient_profile(traj_time, traj_source)
-            duty_cycle_time, duty_cycle_source = self.normalize_time_series(time, display_data)
-            duty_cycle_data = self.compute_gradient_duty_cycle(duty_cycle_time, duty_cycle_source)
+            raw = self.compute_gradient_trajectory(times, gradient)
+            eff_time, eff_data = self.compute_effective_gradient_profile(times, gradient)
+            ref_time, ref_data = self.get_trajectory_display_profile(times, raw)
+            slew.append(_derived_signal("Gradient Slew Rate", f"S{axis}", index, slew_units,
+                                        slew_time, rate, pen, style="step"))
+            trajectory.append(_derived_signal("Gradient Trajectory", f"T{axis}", index, traj_units,
+                                              times, raw.copy(), pen, raw_t=times.copy(), raw_data=raw.copy()))
+            effective.append(_derived_signal("Effective Gradient", f"G{axis},eff", index, units,
+                                             eff_time, eff_data, pen, key=f"G{axis}eff",
+                                             raw_t=times.copy(), raw_data=gradient.copy()))
+            refocused.append(_derived_signal("Effective Trajectory", f"F{axis}", index, traj_units,
+                                             ref_time, ref_data, pen, raw_t=times.copy(), raw_data=raw.copy()))
+            duty.append(_derived_signal("Gradient Duty Cycle", f"D{axis}", index, "%", duty_time,
+                                        self.compute_gradient_duty_cycle(duty_time, display), pen, style="step"))
 
-            slew_channel.append(
-                {
-                    "chanLabel": "Gradient Slew Rate",
-                    "label": f"S{axis}",
-                    "type": "grads_derived",
-                    "ind": source_line.get("ind", axis),
-                    "key": f"S{axis}",
-                    "plotType": "mag",
-                    "units": slew_units,
-                    "t": slew_time,
-                    "data": slew_data,
-                    "annotations": [],
-                    "pen": pen,
-                    "drawStyle": "step",
-                    "show": False,
-                },
-            )
-            trajectory_channel.append(
-                {
-                    "chanLabel": "Gradient Trajectory",
-                    "label": f"T{axis}",
-                    "type": "grads_derived",
-                    "ind": source_line.get("ind", axis),
-                    "key": f"T{axis}",
-                    "plotType": "mag",
-                    "units": traj_units,
-                    "raw_t": traj_time.copy(),
-                    "t": traj_time,
-                    "raw_data": raw_traj_data.copy(),
-                    "data": raw_traj_data.copy(),
-                    "annotations": [],
-                    "pen": pen,
-                    "drawStyle": "line",
-                    "show": False,
-                },
-            )
-            effective_gradient_channel.append(
-                {
-                    "chanLabel": "Effective Gradient", "label": f"G{axis},eff", "type": "grads_derived",
-                    "ind": source_line.get("ind", axis), "key": f"G{axis}eff", "plotType": "mag",
-                    "units": "Hz/mm" if physical_hz_per_mm is not None else display_units,
-                    "raw_t": traj_time.copy(), "t": effective_gradient_time,
-                    "raw_data": np.asarray(traj_source, dtype=float).copy(), "data": effective_gradient_data,
-                    "annotations": [], "pen": pen, "drawStyle": "line", "show": False,
-                },
-            )
-            effective_trajectory_channel.append(
-                {
-                    "chanLabel": "Effective Trajectory", "label": f"F{axis}", "type": "grads_derived",
-                    "ind": source_line.get("ind", axis), "key": f"F{axis}", "plotType": "mag",
-                    "units": traj_units, "raw_t": traj_time.copy(), "t": effective_traj_time,
-                    "raw_data": raw_traj_data.copy(), "data": effective_traj_data,
-                    "annotations": [], "pen": pen, "drawStyle": "line", "show": False,
-                },
-            )
-            duty_cycle_channel.append(
-                {
-                    "chanLabel": "Gradient Duty Cycle",
-                    "label": f"D{axis}",
-                    "type": "grads_derived",
-                    "ind": source_line.get("ind", axis),
-                    "key": f"D{axis}",
-                    "plotType": "mag",
-                    "units": "%",
-                    "t": duty_cycle_time,
-                    "data": duty_cycle_data,
-                    "annotations": [],
-                    "pen": pen,
-                    "drawStyle": "step",
-                    "show": False,
-                },
-            )
-
-        if slew_channel:
-            derived_channels.append(slew_channel)
-        if trajectory_channel:
-            derived_channels.append(trajectory_channel)
-        if effective_gradient_channel:
-            derived_channels.append(effective_gradient_channel)
-        if effective_trajectory_channel:
-            derived_channels.append(effective_trajectory_channel)
-            residual_time, residual_data = self.compute_trajectory_residual(effective_trajectory_channel)
-            derived_channels.append([{
-                "chanLabel": "Gradient Trajectory Residual", "label": "|K|", "type": "grads_derived",
-                "ind": "residual", "key": "Kmag", "plotType": "mag", "units": trajectory_channel[0]["units"],
-                "t": residual_time, "data": residual_data, "annotations": [], "pen": "c", "drawStyle": "line", "show": False,
-            }])
-        if coherence_source_time is not None:
-            coherence_time, coherence_order = self.compute_coherence_order_profile(coherence_source_time)
-            derived_channels.append(
-                [
-                    {
-                        "chanLabel": "Coherence Order",
-                        "label": "p(t)",
-                        "type": "coherence_order",
-                        "ind": "p",
-                        "key": "p",
-                        "plotType": "mag",
-                        "units": "",
-                        "source_time": coherence_source_time.copy(),
-                        "t": coherence_time,
-                        "data": coherence_order,
-                        "annotations": [],
-                        "pen": "m",
-                        "drawStyle": "step",
-                        "show": False,
-                    },
-                ],
-            )
-            pathway_time, pathway_weights = self.compute_imperfect_refocus_pathway_weights(coherence_source_time)
-            derived_channels.append(
-                [
-                    {
-                        "chanLabel": "Imperfect RF Pathway Weights", "label": "p− weight", "type": "coherence_pathway",
-                        "ind": "p-", "key": "p-", "plotType": "mag", "units": "relative weight",
-                        "source_time": coherence_source_time.copy(), "t": pathway_time, "data": pathway_weights[0],
-                        "annotations": [], "pen": "m", "drawStyle": "step", "show": False,
-                    },
-                    {
-                        "chanLabel": "Imperfect RF Pathway Weights", "label": "p+ weight", "type": "coherence_pathway",
-                        "ind": "p+", "key": "p+", "plotType": "mag", "units": "relative weight",
-                        "source_time": coherence_source_time.copy(), "t": pathway_time, "data": pathway_weights[1],
-                        "annotations": [], "pen": "c", "drawStyle": "step", "show": False,
-                    },
-                    {
-                        "chanLabel": "Imperfect RF Pathway Weights", "label": "p0 weight", "type": "coherence_pathway",
-                        "ind": "p0", "key": "p0", "plotType": "mag", "units": "relative weight",
-                        "source_time": coherence_source_time.copy(), "t": pathway_time, "data": pathway_weights[2],
-                        "annotations": [], "pen": "y", "drawStyle": "step", "show": False,
-                    },
-                ],
-            )
-            branch_time, branches = self.compute_imperfect_coherence_branches(coherence_source_time)
-            branch_pens = ("m", "c", "y", "g", "r", "b")
-            derived_channels.append([
-                {
-                    "chanLabel": "Candidate Coherence Pathways", "label": str(branch["label"]),
-                    "type": "coherence_pathway", "ind": str(index), "key": f"path{index}",
-                    "plotType": "mag", "units": "", "source_time": coherence_source_time.copy(),
-                    "t": branch_time, "data": np.asarray(branch["data"], dtype=float), "annotations": [],
-                    "pen": branch_pens[index % len(branch_pens)], "drawStyle": "step", "show": False,
-                }
-                for index, branch in enumerate(branches)
-            ])
-        if duty_cycle_channel:
-            derived_channels.append(duty_cycle_channel)
-
-        return derived_channels
+        time, residual = self.compute_trajectory_residual(refocused)
+        magnitude = _derived_signal("Gradient Trajectory Residual", "|K|", "residual", trajectory[0]["units"],
+                                    time, residual, "c", key="Kmag")
+        channels = [slew, trajectory, effective, refocused, [magnitude]]
+        if coherence_time is not None:
+            channels.extend(self._coherence_channels(coherence_time))
+        return [*channels, duty]
 
     def compute_b_matrix_at_time(self, time_value: float | None) -> np.ndarray | None:
         """Numerically integrate the PDF's b-matrix definition through time_value."""

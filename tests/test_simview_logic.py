@@ -431,6 +431,21 @@ def test_imperfect_coherence_branches_keep_distinct_rf_histories(app_logic: GUIa
     assert len({branch["label"] for branch in branches}) == len(branches)
 
 
+@pytest.mark.parametrize("calibrated", [False, True])
+def test_gradient_duty_cycle_uses_the_last_sample_at_an_edge(app_logic: GUIapp, calibrated: bool) -> None:
+    app_logic.derivedSignalStartupPadding = 0.0
+    data = np.array([0.0, 1.0, 1.0, 0.0, 0.0])
+    app_logic.channels = [[{
+        "type": "grads", "key": "Gx", "units": "%", "data": data,
+        "physical_hz_per_mm": 4 * data if calibrated else None,
+        "t": np.array([0.0, 0.0, 1.0, 1.0, 2.0]),
+    }]]
+    channels = app_logic.build_gradient_derived_channels()
+    duty = next(lines[0] for lines in channels if lines[0]["chanLabel"] == "Gradient Duty Cycle")
+    np.testing.assert_array_equal(duty["t"], [0.0, 1.0, 2.0])
+    np.testing.assert_array_equal(duty["data"], [0.0, 100.0, 50.0])
+
+
 def test_coherence_channel_keeps_only_gradient_time_extent(app_logic: GUIapp) -> None:
     gradient_time = np.linspace(0.0, 10.0, 100_000)
     app_logic.channels = [
