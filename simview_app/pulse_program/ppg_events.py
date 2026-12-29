@@ -7,7 +7,7 @@ markers. It accepts both complete programs and successive execution windows.
 import ast
 from bisect import bisect_left
 from collections.abc import Collection
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 import re
 
@@ -17,7 +17,7 @@ from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .ppg_acquisition import (
     ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS,
-    TOPSPIN_PULSE_PHASE, attach_receiver_gates, receiver_gain_changes,
+    attach_receiver_gates, receiver_gain_changes,
 )
 from .ppg_decoupling import rf_control_actions, rf_control_delay
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
@@ -32,7 +32,7 @@ from .ppg_loops import (
     gradient_duration_option, numeric_value, ppg_frequency_offsets, resolve_loop_count,
 )
 from .ppg_phases import assign_rf_phases
-from .ppg_rf import FIXED_PULSE, rf_trains, schedule_rf_trains, watts_power
+from .ppg_rf import FIXED_PULSE, apply_programmed_power, attach_rf_pulses, rf_trains
 
 _PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _PPG_DELAY_NAME = re.compile(r"[A-Za-z_]\w*")
@@ -486,72 +486,10 @@ class ProgramEvents:
                 if kind == "delay" and not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
-            if kind == "rf" and trains:
-                scheduled = []
-                pulses = []
-                for channel, alignment, segments in trains:
-                    track = []
-                    for is_pulse, token, shape, symbol, power, current_power in segments:
-                        duration = self.resolve_ppg_duration(token, delay_aliases, list_indices=list_indices,
-                                                             runtime_timing=record.get("runtime_timing"))
-                        segment = {"duration": duration}
-                        if is_pulse:
-                            segment = {**event, "duration_token": token, "duration": duration,
-                                       "rf_shape": shape, "rf_channel": channel, "rf_phase": symbol,
-                                       "rf_shape_index": shape_positions.get(shape, 0)}
-                            if power:
-                                segment["rf_power_register"] = power
-                            if current_power:
-                                segment["rf_uses_current_power"] = True
-                            pulses.append(segment)
-                        elif symbol:
-                            segment["phase_setting_channel"] = channel
-                        track.append(segment)
-                    scheduled.append((alignment, track))
-                event.update(pulses[0])
-                if gradient := record.get("parallel_gradient_track"):
-                    alignment, token, instruction = gradient
-                    gradient_track = {
-                        "duration_token": token, "gradient_instruction": instruction,
-                        "duration": self.resolve_ppg_duration(token, delay_aliases, list_indices=list_indices,
-                                                              runtime_timing=record.get("runtime_timing")),
-                        "source": event["source"], "line": event["line"], "text": text,
-                        "gradient_list_indices": record.get("gradient_list_indices"),
-                        "runtime_gradient_registers": record.get("runtime_gradient_registers"),
-                    }
-                    scheduled.append((alignment, [gradient_track]))
-                    event["parallel_gradient"] = gradient_track
-                if len(scheduled) == 1 and len(scheduled[0][1]) == 1:
-                    duration_token = event["duration_token"]
-                else:
-                    event.update(rf_pulses=pulses, rf_trains=scheduled, rf_alignment=scheduled[0][0],
-                                 duration=schedule_rf_trains(scheduled))
-                    duration_token = None
-            elif kind == "rf":
-                pulses = []
-                for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", codes[record_index], re.IGNORECASE):
-                    fields = re.match(rf"\s*(\w+)\s*(?::\s*(\w+)\s*|(sp\w*)\s+)?({TOPSPIN_PULSE_PHASE}|\w+)?",
-                                      body, re.IGNORECASE)
-                    if fields:
-                        pulse_token, shape, shape_list, phase = fields.groups()
-                        shape = shape or shape_list
-                        shape_name = shape.casefold() if shape else None
-                        pulses.append({
-                            **event, "duration_token": pulse_token,
-                            "duration": self.resolve_ppg_duration(pulse_token, delay_aliases, list_indices=list_indices,
-                                                                 runtime_timing=record.get("runtime_timing")),
-                            "rf_shape": shape_name, "rf_channel": int(channel),
-                            "rf_shape_index": shape_positions.get(shape_name, 0),
-                            "rf_phase": phase.casefold().strip().removesuffix("^").rstrip() if phase else None,
-                        })
-                if pulses:
-                    event.update(pulses[0])
-                    duration_token = event["duration_token"]
-                if len(pulses) > 1:
-                    alignment = re.search(r"\(\s*(center|lalign|ralign)\b", codes[record_index], re.IGNORECASE)
-                    event.update(rf_pulses=pulses, rf_alignment=alignment[1].casefold() if alignment else "lalign")
-                    event["duration"] = max(pulse["duration"] or 0.0 for pulse in pulses) or None
-                    duration_token = None
+            if kind == "rf":
+                resolve = partial(self.resolve_ppg_duration, aliases=delay_aliases, list_indices=list_indices,
+                                  runtime_timing=record.get("runtime_timing"))
+                duration_token = attach_rf_pulses(event, record, code, trains, shape_positions, resolve, duration_token)
             elif kind == "rf_control":
                 command, channel = rf_commands[0]
                 event.update(rf_command=command, rf_channel=channel)
@@ -599,27 +537,7 @@ class ProgramEvents:
                 if actions:
                     event["topspin_prescan"] = channel, actions
             if kind == "rf":
-                registers = record.get("runtime_power_registers", structure["parameters"])
-                channel_power = dict(record.get("runtime_rf_power", {}))
-                for pulse in event.get("rf_pulses", (event,)):
-                    channel = pulse.get("rf_channel")
-                    if channel is None:
-                        continue
-                    if selector := pulse.get("rf_power_register"):
-                        channel_power[channel] = watts_power(registers.get(f"plw{selector[2:]}"))
-                    shape = pulse.get("rf_shape")
-                    if shape in power_lists:
-                        unit, levels = power_lists[shape]
-                        position = pulse["rf_shape_index"]
-                        pulse["rf_shape"] = None
-                        power = (levels[position % len(levels)], unit) if levels else None
-                    elif shape and not pulse.get("rf_uses_current_power"):
-                        power = watts_power(registers.get(f"spw{shape[2:]}")) if re.fullmatch(r"sp\d+", shape) else None
-                    else:
-                        initial = watts_power(structure["parameters"].get(f"plw{channel}"))
-                        power = channel_power.get(channel, initial)
-                    if power is not None:
-                        pulse["rf_programmed_power"] = power
+                apply_programmed_power(event, record, structure["parameters"], power_lists)
             if record_index in gcon_blocks:
                 event["gcon_control"] = gcon_blocks[record_index]
             if kind == "gradient":

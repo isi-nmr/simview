@@ -174,3 +174,98 @@ def schedule_rf_trains(trains):
             if "phase_setting_channel" in segment:
                 segment["phase_setting_end"] = offset if segment.get("duration") is not None else None
     return max(origin + length for origin, length in zip(origins, lengths)) - start or None
+
+
+def _pulse(event, token, duration, shape, channel, phase, positions):
+    return {**event, "duration_token": token, "duration": duration,
+            "rf_shape": shape, "rf_channel": channel, "rf_phase": phase,
+            "rf_shape_index": positions.get(shape, 0)}
+
+
+def _scheduled_tracks(event, record, trains, positions, resolve):
+    """Preserve the relative timing of pulses, delays and parallel gradients."""
+    pulses, tracks = [], []
+    for channel, alignment, segments in trains:
+        track = []
+        for is_pulse, token, shape, phase, power, current in segments:
+            duration = resolve(token)
+            if not is_pulse:
+                delay = {"duration": duration}
+                if phase:
+                    delay["phase_setting_channel"] = channel
+                track.append(delay)
+                continue
+            pulse = _pulse(event, token, duration, shape, channel, phase, positions)
+            if power:
+                pulse["rf_power_register"] = power
+            if current:
+                pulse["rf_uses_current_power"] = True
+            track.append(pulse)
+            pulses.append(pulse)
+        tracks.append((alignment, track))
+
+    event.update(pulses[0])
+    if parallel := record.get("parallel_gradient_track"):
+        alignment, token, instruction = parallel
+        gradient = {
+            "duration_token": token, "duration": resolve(token), "gradient_instruction": instruction,
+            "source": event["source"], "line": event["line"], "text": str(record.get("text", "")).strip(),
+            "gradient_list_indices": record.get("gradient_list_indices"),
+            "runtime_gradient_registers": record.get("runtime_gradient_registers"),
+        }
+        tracks.append((alignment, [gradient]))
+        event["parallel_gradient"] = gradient
+
+    if len(tracks) == 1 and len(tracks[0][1]) == 1:
+        return event["duration_token"]
+    event.update(rf_pulses=pulses, rf_trains=tracks, rf_alignment=tracks[0][0], duration=schedule_rf_trains(tracks))
+    return None
+
+
+def attach_rf_pulses(event, record, code, trains, positions, resolve, duration_token):
+    """Attach the RF schedule and return any remaining single duration token."""
+    if trains:
+        return _scheduled_tracks(event, record, trains, positions, resolve)
+    # Bare channel groups can use a method-defined pulse token.
+    pulses = []
+    for body, channel in re.findall(r"\(([^()]*)\)\s*:f(\d+)\b", code, re.I):
+        fields = re.match(rf"\s*(\w+)\s*(?::\s*(\w+)\s*|(sp\w*)\s+)?({TOPSPIN_PULSE_PHASE}|\w+)?", body, re.I)
+        if not fields:
+            continue
+        token, shape, shape_list, phase = fields.groups()
+        shape = shape or shape_list
+        pulses.append(_pulse(event, token, resolve(token), shape.casefold() if shape else None, int(channel),
+                             phase.casefold().strip().removesuffix("^").rstrip() if phase else None, positions))
+    if not pulses:
+        return duration_token
+    event.update(pulses[0])
+    if len(pulses) == 1:
+        return event["duration_token"]
+    alignment = GLOBAL_ALIGNMENT.search(code)
+    event.update(rf_pulses=pulses, rf_alignment=alignment[1].casefold() if alignment else "lalign")
+    event["duration"] = max(pulse["duration"] or 0. for pulse in pulses) or None
+    return None
+
+
+def apply_programmed_power(event, record, parameters, power_lists):
+    registers = record.get("runtime_power_registers", parameters)
+    channel_power = dict(record.get("runtime_rf_power", {}))
+    for pulse in event.get("rf_pulses", (event,)):
+        channel = pulse.get("rf_channel")
+        if channel is None:
+            continue
+        if selector := pulse.get("rf_power_register"):
+            channel_power[channel] = watts_power(registers.get(f"plw{selector[2:]}"))
+        shape = pulse.get("rf_shape")
+        if shape in power_lists:
+            unit, levels = power_lists[shape]
+            position = pulse["rf_shape_index"]
+            pulse["rf_shape"] = None
+            power = (levels[position % len(levels)], unit) if levels else None
+        elif shape and not pulse.get("rf_uses_current_power"):
+            power = watts_power(registers.get(f"spw{shape[2:]}")) if re.fullmatch(r"sp\d+", shape) else None
+        else:
+            initial = watts_power(parameters.get(f"plw{channel}"))
+            power = channel_power.get(channel, initial)
+        if power is not None:
+            pulse["rf_programmed_power"] = power
