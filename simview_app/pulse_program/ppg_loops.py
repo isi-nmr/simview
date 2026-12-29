@@ -11,7 +11,7 @@ import re
 
 import numpy as np
 
-from .ppg_timed_lists import FREQUENCY_LIST_USE, NUMBER
+from .ppg_timed_lists import FREQUENCY_LIST_USE, NUMBER, advance_pointer
 
 DURATION_MULTIPLIER = rf"(?:\s*\*\s*(?:{NUMBER}|[A-Za-z_]\w*))?"
 DURATION_REGISTER = rf"[A-Za-z_]\w*(?:\[\d+\])?{DURATION_MULTIPLIER}"
@@ -254,6 +254,44 @@ def resolve_loop_count(token: str, structure: dict, aliases: dict[str, str]) -> 
     return aliases.get(token, token) if value is None else value
 
 
+def _frequency_strides(loops, operations):
+    """Net pointer increments across each loop, excluding lists that reset inside it."""
+    strides = {}
+    for end, loop in loops.items():
+        start = loop.get("start_record_index")
+        count = loop["count"]
+        if start is None or not isinstance(count, int) or count < 2:
+            continue
+        advances = {}
+        resets = set()
+        for index in range(start, end):
+            for name, operation, amount in operations[index]:
+                if operation in {"inc", "dec"}:
+                    advances[name] = advances.get(name, 0) + amount
+                elif operation in {"res", "restore", "set"}:
+                    resets.add(name)
+            for name, stride in strides.get(index, {}).items():
+                advances[name] = advances.get(name, 0) + stride * (loops[index]["count"] - 1)
+        strides[end] = {name: stride for name, stride in advances.items() if name not in resets}
+    return strides
+
+
+def _frequency_selection(values, name, explicit, record, index, cursor, strides, loops):
+    if explicit:
+        return values[[int(explicit) % len(values)]]
+    if (positions := record.get("loop_list_indices")) is not None:
+        return values[[positions.get(name, 0) % len(values)]]
+    # Collapsed loops display the range traversed by their innermost list.
+    enclosing = (end for end, advances in strides.items()
+                 if name in advances and loops[end]["start_record_index"] <= index < end)
+    end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"], default=None)
+    if end is None:
+        return values[[cursor % len(values)]]
+    stride = strides[end][name]
+    count = min(loops[end]["count"], len(values) // math.gcd(stride, len(values)))
+    return values[(cursor + stride * np.arange(count)) % len(values)]
+
+
 def ppg_frequency_offsets(
     records: list[dict], loops: dict[int, dict], lists: dict[str, np.ndarray],
     structure: dict, aliases: dict[str, str],
@@ -290,24 +328,7 @@ def ppg_frequency_offsets(
             changes.append((name, "set", value))
         else:
             changes.append((name, "inc", -value if sign == "-" else value))
-    strides = {}
-    for end, loop in loops.items():
-        start = loop.get("start_record_index")
-        count = loop["count"]
-        if start is None or not isinstance(count, int) or count < 2:
-            continue
-        advances = {}
-        resets = set()
-        for index in range(start, end):
-            for name, operation, amount in operations[index]:
-                if operation in {"inc", "dec"}:
-                    advances[name] = advances.get(name, 0) + amount
-                elif operation in {"res", "restore", "set"}:
-                    resets.add(name)
-            for name, stride in strides.get(index, {}).items():
-                advances[name] = advances.get(name, 0) + stride * (loops[index]["count"] - 1)
-        strides[end] = {name: stride for name, stride in advances.items() if name not in resets}
-
+    strides = _frequency_strides(loops, operations)
     cursors = dict.fromkeys(lists, 0)
     saved = cursors.copy()
     for index, code in enumerate(codes):
@@ -316,23 +337,7 @@ def ppg_frequency_offsets(
             if name not in lists:
                 continue
             values = lists[name]
-            if explicit:
-                selected = values[[int(explicit) % len(values)]]
-            elif (positions := records[index].get("loop_list_indices")) is not None:
-                selected = values[[positions.get(name, 0) % len(values)]]
-            else:
-                enclosing = [
-                    end for end, advances in strides.items()
-                    if name in advances and loops[end]["start_record_index"] <= index < end
-                ]
-                if enclosing:
-                    end = min(enclosing, key=lambda stop: stop - loops[stop]["start_record_index"])
-                    stride = strides[end][name]
-                    count = min(loops[end]["count"], len(values) // math.gcd(stride, len(values)))
-                    indices = (cursors[name] + stride * np.arange(count)) % len(values)
-                    selected = values[indices]
-                else:
-                    selected = values[[cursors[name] % len(values)]]
+            selected = _frequency_selection(values, name, explicit, records[index], index, cursors[name], strides, loops)
             lower, upper = float(np.min(selected)), float(np.max(selected))
             if table := program_lists.get(name):
                 parameters = structure["parameters"]
@@ -340,16 +345,7 @@ def ppg_frequency_offsets(
             if lower is not None and upper is not None:
                 offsets.setdefault(index, []).append(("Rx" if receive else "Tx", f"f{channel}", symbol, lower, upper))
         for name, operation, amount in operations[index]:
-            if operation in {"inc", "dec"}:
-                cursors[name] += amount
-            elif operation == "res":
-                cursors[name] = 0
-            elif operation == "set":
-                cursors[name] = amount
-            elif operation == "store":
-                saved[name] = cursors[name]
-            else:
-                cursors[name] = saved[name]
+            advance_pointer(cursors, saved, name, operation, amount=amount)
         for name, stride in strides.get(index, {}).items():
             cursors[name] += stride * (loops[index]["count"] - 1)
     return offsets

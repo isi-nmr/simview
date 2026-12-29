@@ -7,14 +7,13 @@ from .ppg_acquisition import (
     ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM, TOPSPIN_PULSE_PHASE,
     receiver_reference_symbol, topspin_receiver_channel,
 )
-from .ppg_timed_lists import SCALAR_EXPRESSION, timed_list_tokens
+from .ppg_timed_lists import NUMBER, SCALAR_EXPRESSION, advance_pointer, timed_list_tokens
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
 PHASE_CONTINUATION = re.compile(r"[\s\d.+\-eE{}*^]+")
 PHASE_LIST = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*\{([^}]*)\}", re.I)
 PHASE_LIST_FILE = re.compile(r"define\s+list\s*<\s*phase\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
 PHASE_GROUP = re.compile(rf"\(\s*([^\s():]+)(?::sp\w+)?\s+({TOPSPIN_PULSE_PHASE})(:r)?\s*\)\s*:\s*f([1-8])\b", re.I)
-NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 PHASE_TOKEN = re.compile(rf"{NUMBER}|[{{}}*^]")
 MAX_PHASE_ENTRIES = 1_000_000
 POINTER_OPERATION = re.compile(
@@ -174,19 +173,6 @@ def direct_phase_key(expression):
     return re.sub(r"\s+", "", expression).casefold()
 
 
-def apply_phase_pointer_change(name, operation, reset_offset, cursors, saved):
-    if operation == "inc":
-        cursors[name] += 1
-    elif operation == "dec":
-        cursors[name] -= 1
-    elif operation == "res":
-        cursors[name] = reset_offset
-    elif operation == "store":
-        saved[name] = cursors[name]
-    else:
-        cursors[name] = saved[name]
-
-
 def phase_tables_by_name(tables):
     phases = {}
     for (name, channel), values in tables.items():
@@ -231,7 +217,7 @@ class PhaseProgramState:
         self._snapshot = None
 
     def move(self, name, operation, reset_offset):
-        apply_phase_pointer_change(name, operation, reset_offset, self.cursors, self.saved)
+        advance_pointer(self.cursors, self.saved, name, operation, reset=reset_offset)
         self.overrides.pop(name, None)
         self._snapshot = None
 
@@ -382,7 +368,7 @@ def assign_rf_phases(events, records, tables, *, aliases, parameters, resolve_pu
             if name not in cursors:
                 continue
             previous = cursors[name]
-            apply_phase_pointer_change(name, operation, record.get("phase_reset_offset", 0), cursors, saved_cursors)
+            advance_pointer(cursors, saved_cursors, name, operation, reset=record.get("phase_reset_offset", 0))
             # The live diagram labels the phase where it is applied to an
             # RF pulse or receiver gate. Pointer updates only affect state.
             if resolve_pulses:

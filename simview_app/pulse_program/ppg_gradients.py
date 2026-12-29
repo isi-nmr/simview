@@ -12,7 +12,7 @@ import numpy as np
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
 from .ppg_loops import ASSIGNMENT, CARRIER_DURATION, SHIM_RAMP, gradient_duration_option
 from .ppg_rf import GLOBAL_ALIGNMENT, RF_GROUP
-from .ppg_timed_lists import NUMBER
+from .ppg_timed_lists import NUMBER, advance_pointer
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
 GRADIENT_EXPRESSION = re.compile(r"\bgrad_(?:shape|ramp)\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
@@ -300,16 +300,9 @@ def with_gradient_list_indices(records, parameters, names, *, continuation=None)
             if name not in positions:
                 continue
             command = command.casefold()
-            if command == "store":
-                saved[name] = positions[name]
-                continue
-            positions = positions.copy()
-            if command == "restore":
-                positions[name] = saved[name]
-            elif command == "res":
-                positions[name] = 0
-            else:
-                positions[name] += 1 if command == "inc" else -1
+            if command != "store":
+                positions = positions.copy()  # Previously emitted records retain their positions.
+            advance_pointer(positions, saved, name, command)
     if continuation is not None:
         continuation.update(positions=positions, saved=saved)
     return result

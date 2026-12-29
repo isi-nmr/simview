@@ -46,6 +46,20 @@ def frequency_offset_hz(value, channel, parameters, reference="sfo", unit="hz", 
     return (base - default) * 1e6 + value * (base if unit == "ppm" else 1)
 
 
+def advance_pointer(cursors, saved, name, operation, *, reset=0, amount=None):
+    """Update an unwrapped list pointer. Explicit frequency increments are already signed."""
+    if operation in ("inc", "dec"):
+        cursors[name] += amount if amount is not None else (1 if operation == "inc" else -1)
+    elif operation == "res":
+        cursors[name] = reset
+    elif operation == "set":
+        cursors[name] = amount
+    elif operation == "store":
+        saved[name] = cursors[name]
+    else:
+        cursors[name] = saved[name]
+
+
 def combine_list_initializers(records):
     remaining = iter(records)
     for record in remaining:
