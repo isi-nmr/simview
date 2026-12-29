@@ -3,6 +3,7 @@ import re
 from array import array
 from collections.abc import Callable, Mapping
 from functools import cache
+from itertools import chain
 from math import prod
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -1500,95 +1501,56 @@ def read_all_fcube_event_infos(
     return event_infos
 
 
+def _event_label_parts(event: Mapping[str, object]) -> tuple[str, ...]:
+    parts = [
+        f"{'scan' if key == 'scancmd' else key}={event[key]}"
+        for key in ("seq", "tr", "scancmd", "wl", "wr", "if", "df", "rf")
+        if key in event
+    ]
+    if "rgp" in event:
+        parts.append("rgp=on" if _is_rgp_active(event["rgp"]) else "rgp=off")
+    if _is_sample_acquisition_end_event(event):
+        parts.append("acq=end")
+    if parts and "job" in event:
+        parts.append(f"job={event['job']}")
+    return tuple(parts)
+
+
 def build_pulse_program_event_annotations(
     event_infos: list[dict[str, object]],
     progress_callback: Callable[[float, str], None] | None = None,
 ) -> list[dict]:
-    grouped_events: dict[tuple[float, tuple[str, ...]], dict[str, object]] = {}
-    total_events = 0
-    for info in event_infos:
-        parsed_events = info.get("events", [])
-        if isinstance(parsed_events, list):
-            total_events += len(parsed_events)
+    records = [rows for info in event_infos if isinstance(rows := info.get("events"), list)]
+    total_events = sum(map(len, records))
+    progress_step = max(total_events // 200, 1)
     processed_events = 0
-    progress_step = max(total_events // 200, 1) if total_events > 0 else 1
 
-    for info in event_infos:
-        source = str(info.get("fcube", ""))
-        parsed_events = info.get("events", [])
-        if not isinstance(parsed_events, list):
+    # Collapse matching FCube events while retaining the first exact timestamp.
+    grouped_events: dict[tuple[float, tuple[str, ...]], float] = {}
+    for event in chain.from_iterable(records):
+        if "t" not in event:
             continue
-        for event in parsed_events:
-            if "t" not in event:
-                continue
-
-            parts: list[str] = []
-            if "seq" in event:
-                parts.append(f"seq={event['seq']}")
-            if "tr" in event:
-                parts.append(f"tr={event['tr']}")
-            if "scancmd" in event:
-                parts.append(f"scan={event['scancmd']}")
-            if "wl" in event:
-                parts.append(f"wl={event['wl']}")
-            if "wr" in event:
-                parts.append(f"wr={event['wr']}")
-            if "if" in event:
-                parts.append(f"if={event['if']}")
-            if "df" in event:
-                parts.append(f"df={event['df']}")
-            if "rf" in event:
-                parts.append(f"rf={event['rf']}")
-            if "rgp" in event:
-                rgp_state = "on" if _is_rgp_active(event["rgp"]) else "off"
-                parts.append(f"rgp={rgp_state}")
-            if _is_sample_acquisition_end_event(event):
-                parts.append("acq=end")
-            if parts and "job" in event:
-                parts.append(f"job={event['job']}")
-
-            processed_events += 1
-            if progress_callback is not None and (
-                processed_events % progress_step == 0 or processed_events == total_events
-            ):
-                progress_callback(
-                    processed_events / max(total_events, 1),
-                    "Building event annotations",
-                )
-
-            if not parts:
-                continue
+        parts = _event_label_parts(event)
+        processed_events += 1
+        if progress_callback is not None and (
+            processed_events % progress_step == 0 or processed_events == total_events
+        ):
+            progress_callback(processed_events / total_events, "Building event annotations")
+        if parts:
             event_time = float(event["t"])
-            signature = (round(event_time, 12), tuple(parts))
-            if signature not in grouped_events:
-                grouped_events[signature] = {
-                    "time": event_time,
-                    "parts": tuple(parts),
-                    "sources": set(),
-                    "count": 0,
-                }
-            if source:
-                grouped_events[signature]["sources"].add(source)
-            grouped_events[signature]["count"] += 1
+            grouped_events.setdefault((round(event_time, 12), parts), event_time)
 
     if not grouped_events:
         if progress_callback is not None:
             progress_callback(1.0, "Building event annotations")
         return []
 
-    event_times: list[float] = []
-    event_texts: list[str] = []
-    for event_data in sorted(grouped_events.values(), key=lambda item: float(item["time"])):
-        parts = list(event_data["parts"])
-        label = " | ".join(parts)
-        event_times.append(float(event_data["time"]))
-        event_texts.append(label)
-
+    ordered = sorted(grouped_events, key=grouped_events.__getitem__)
     return [
         {
             "name": "ppg_events",
-            "t": np.asarray(event_times, dtype=float),
-            "texts": event_texts,
+            "t": np.asarray([grouped_events[key] for key in ordered], dtype=float),
+            "texts": [" | ".join(parts) for _, parts in ordered],
             "color": "#8a7600",
         },
     ]
