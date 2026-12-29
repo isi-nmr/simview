@@ -719,8 +719,6 @@ def test_full_ppg_uses_explicit_ramp_time(qapp: QtWidgets.QApplication) -> None:
     (20, "100u", "30u\n0u grad_off<0u>\n50u\n", [30, 45, 70], [20, 20, None]),
 ])
 def test_full_ppg_gradient_shape_uses_its_own_duration(qapp, tmp_path, delay_us, shape, suffix, sample_us, expected):
-    from simview_app.schematic_cursor import waveform_values_at
-
     text = ('"shapeTime = 40u"\ndefine list<grad_shape> shape = {0.25, 0.5, 0.75, 1}\n'
             f'{delay_us}u grad_shape<magnet_coord,{shape}>{{40*shape(),0,0}}\n{suffix}exit\n')
     gui = schematic_test_window()
@@ -776,7 +774,6 @@ def test_full_ppg_topspin_rectangular_gradients_switch_and_hold(qapp, tmp_path):
 
 
 def test_full_ppg_topspin_shaped_gradient_releases_during_delay(qapp, tmp_path):
-    from simview_app.schematic_cursor import waveform_values_at
     from utils.simUtilsBrkr import read_pulse_program_structure
 
     (tmp_path / "acqus").write_text(
@@ -814,7 +811,6 @@ def test_full_ppg_topspin_shaped_gradient_releases_during_delay(qapp, tmp_path):
 def test_full_ppg_topspin_overlays_rf_and_legacy_gradient_tracks(
     qapp, tmp_path, alignment, rf_start, gradient_start, rf_us, gradient_us,
 ):
-    from simview_app.schematic_cursor import waveform_values_at
     from utils.simUtilsBrkr import read_pulse_program_structure
 
     (tmp_path / "acqus").write_text(
@@ -880,8 +876,6 @@ def test_full_ppg_draws_continuous_rf_across_timed_instructions(qapp: QtWidgets.
 
 @pytest.mark.parametrize(("command", "header"), [("cpds2", ""), ("cpd2", 'bilev "l31=1"\n')])
 def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command, header) -> None:
-    from simview_app.schematic_cursor import waveform_values_at
-
     gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
@@ -919,8 +913,6 @@ def test_full_ppg_draws_cpd_pulses_with_channel_phase_and_restart(qapp, command,
 
 @pytest.mark.parametrize("start_command", ["cpds2", "cpdngs2"])
 def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp, start_command) -> None:
-    from simview_app.schematic_cursor import waveform_values_at
-
     program = (f"0u {start_command}:f2", "13u", "100u do:f2", "0u cpd2:f2 cpd2:f3", "17u",
                "0u do:f2 do:f3", "11u", "0u cpds2:f2", "10u", "0u do:f2")
     gui = schematic_test_window()
@@ -955,9 +947,6 @@ def test_full_ppg_resumes_cpd_at_the_interrupted_line(qapp, start_command) -> No
 
 @pytest.mark.parametrize("restart_in_iteration", [True, False])
 def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path, restart_in_iteration) -> None:
-    from simview_app.pulse_program.ppg_source import evaluate_program, program_records
-    from simview_app.schematic_cursor import waveform_values_at
-
     opening = ("repeat, 0u cpds2:f2\n13u\n4u do:f2\n0u cpd2:f2\n15u\n" if restart_in_iteration
                else "0u cpds2:f2\nrepeat, 15u\n")
     text = opening + "lo to repeat times 5\n30u\n0u do:f2\nexit\n"
@@ -990,7 +979,7 @@ def test_full_ppg_draws_only_known_cpd_timing_in_a_collapsed_loop(qapp, tmp_path
 
 
 def test_full_ppg_shaped_pulse_uses_channel_power_only_with_currentpower(qapp, tmp_path) -> None:
-    from simview_app.pulse_program.ppg_source import add_program_waveforms, evaluate_program, program_records
+    from simview_app.pulse_program.ppg_source import add_program_waveforms
 
     text = ("define list<power> power={ Watt 12 }\ndefine list<pulse> lengths={25}\n"
             "1u power:f1\n(lengths:sp0):f1\nlengths:sp0 (currentpower):f1\nexit\n")
@@ -1016,7 +1005,6 @@ def test_full_ppg_shaped_pulse_uses_channel_power_only_with_currentpower(qapp, t
 
 
 def test_full_ppg_draws_saved_cpd_shapes_at_the_programmed_dwell(qapp, tmp_path) -> None:
-    from simview_app.schematic_cursor import waveform_values_at
     from utils.simUtilsBrkr import read_pulse_program_structure
 
     for kind in ("cpd", "wave"):
@@ -2679,8 +2667,6 @@ def test_ppg_rf_shape_offset_is_drawn_once_when_reusing_events(qapp: QtWidgets.Q
 
 
 def test_full_ppg_reports_separate_amplitudes_and_phases_for_parallel_transmit(qapp: QtWidgets.QApplication) -> None:
-    from simview_app.schematic_cursor import waveform_values_at
-
     gui = schematic_test_window()
     gui.channels = []
     gui.rfPulseCalibrations = []
