@@ -101,6 +101,19 @@ def list_tokens(text):
                     if not line.lstrip().startswith(("$$", "#"))).replace(",", " ").split()
 
 
+def timed_list_definition(code, raw, roots):
+    """Resolve file and inline list tokens. Phase declarations use the phase parser."""
+    if match := TIMED_LIST_FILE.fullmatch(code):
+        kind, name, filename = match.groups()
+        kind = kind.casefold()
+        return kind, name, timed_list_tokens(kind, filename, raw, roots)
+    if code.endswith("}") and (match := TIMED_LIST_INITIALIZER.match(code)):
+        kind = match[2].casefold()
+        if kind != "phase":
+            return kind, match[3], list_tokens(code[match.end():-1])
+    return None
+
+
 def delay_values(tokens, default_unit="s"):
     values = []
     for token in tokens:

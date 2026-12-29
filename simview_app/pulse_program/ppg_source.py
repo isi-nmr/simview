@@ -16,8 +16,8 @@ from .ppg_relations import QUOTED_RELATION, relation_records
 from .ppg_rf import combine_rf_groups
 from .ppg_signals import program_message_record, realtime_update_records
 from .ppg_timed_lists import (
-    TIMED_LIST_FILE, TIMED_LIST_INITIALIZER, combine_list_initializers, delay_values,
-    frequency_values, list_tokens, power_values, relation_frequency_lists, timed_list_tokens,
+    combine_list_initializers, delay_values, frequency_values, power_values, relation_frequency_lists,
+    timed_list_definition, timed_list_tokens,
 )
 from .ppg_topspin_mc import expand_topspin_mc
 
@@ -47,8 +47,7 @@ SHIM_PARAMETER_LIST = re.compile(r"define\s+list\s*<\s*shim_vector\s*>\s+(\w+)(?
 SETUP_ZERO_GRADIENTS = re.compile(r"grad_zero_for_gs\s*<\s*(\w+(?:\s*,\s*\w+)*)\s*>", re.I)
 SETUP_MODULE = re.compile(r";\s*exec_(begin|end)\s+SetupGoTo\b", re.I)
 SETUP_RETURN = re.compile(r"goto\s+\w+", re.I)
-DELAY_SCALE = re.compile(r'"(\w+)\s*=\s*\1\s*([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)"', re.I)
-DELAY_COMPENSATION = re.compile(r'"(\w+)\s*=\s*\1\s*-\s*de"', re.I)
+DELAY_UPDATE = re.compile(r'"(\w+)\s*=\s*\1\s*(?:([*/])\s*(\d+(?:\.\d+)?(?:e[+-]?\d+)?)|-\s*de)"', re.I)
 RECEIVER_JOB_TOKEN = re.compile(r"\b(aq_|adc_|dwgen_|eoscnpzbwrif_|switch_|syrec_|f_)\s+(\w+)\b", re.I)
 LIST_DECLARATION = re.compile(r"define\s+list\s*<[^>]+>\s+(\w+)\s*=", re.I)
 SPLIT_LIST_TOKEN = re.compile(r"\b(\w+_)[ \t]+(\w+)\b")
@@ -278,11 +277,7 @@ def read_counter_list(filename, directories):
     return []
 
 
-def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None,
-                     counter_list_directories=(), gradient_directories=(), nus_schedule=(), timed_list_roots=(),
-                     topspin=False):
-    import numpy as np
-
+def _source_records(records, raw):
     # ParaVision uses comment concatenation in its receiver macros.
     # Standard cpp expands those comments into whitespace. Normalize the
     # tokens after subroutine expansion so job arguments have been substituted.
@@ -306,8 +301,27 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 continue
             joined = SPLIT_LIST_TOKEN.sub(join_list_token, RECEIVER_JOB_TOKEN.sub(r"\1\2", code))
             normalized_records.append(statement if joined == code else {**statement, "text": joined + separator + comment})
-    records = list(scan_tag_commands(normalized_records, raw))
+    return list(scan_tag_commands(normalized_records, raw))
 
+
+def _gradient_vectors(gradient, parameters, dimensions):
+    """Recognise undeclared XYZ vectors in datasets, excluding shim tables."""
+    if "shims" in {part.strip().casefold() for part in (gradient[1] or "").split(",")}:
+        return
+    for name in VECTOR_USE.findall(gradient[2]):
+        shape = dimensions.get(name, ())
+        values = parameters.get(name)
+        if (len(shape) in (1, 2) and shape[-1] == 3
+                and isinstance(values, list) and math.prod(shape) == len(values)):
+            yield name
+
+
+def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_delay_us=None,
+                     counter_list_directories=(), gradient_directories=(), nus_schedule=(), timed_list_roots=(),
+                     topspin=False):
+    import numpy as np
+
+    records = _source_records(records, raw)
     parameters = parameter_values(raw)
     parameters.update(receiver_numeric_fields(raw))
     dimensions = {name: tuple(int(extent) for extent in header[1].split(","))
@@ -355,18 +369,75 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
     setup_zero = set()
     uses_polarity_list = False
     delay_updates = set()
+
+    def bind_delays(name, values):
+        if values:
+            delay_lists[name.casefold()] = values
+            delay_relation_lists[name] = values
+
+    def apply_delay(update, location):
+        name = update[1].casefold()
+        if name not in delays or location in delay_updates:
+            return
+        delay_updates.add(location)
+        if update[2]:
+            factor = float(update[3])
+            if update[2] == "*":
+                delays[name] *= factor
+            elif factor:
+                delays[name] /= factor
+        elif "de" in parameters:
+            delays[name] = max(0.0, delays[name] - parameters["de"])
+        else:
+            del delays[name]
+            parameters.pop(update[1], None)
+            return
+        parameters[update[1]] = delays[name]
+
+    def bind_reference(reference):
+        kind, name, unit, parameter, index, field = reference.groups()
+        kind = kind.casefold()
+        if unit and "power" not in kind:
+            return
+        value = parameters.get(f"{parameter}.{field}" if field else parameter)
+        if index is not None:
+            index = int(index)
+            shape = dimensions.get(parameter, ())
+            if kind.startswith("list") and not field and len(shape) > 1:
+                # PARX stores the first index contiguously. An indexed
+                # list fixes that index and advances through the remaining axes.
+                value = (value[index::shape[0]] if isinstance(value, list) and index < shape[0]
+                         and len(value) == math.prod(shape) else None)
+            else:
+                value = value[index] if isinstance(value, list) and index < len(value) else None
+        if kind in ("delay", "pulse") and isinstance(value, (int, float)):
+            seconds = value * (1e-6 if kind == "pulse" else 1)
+            delays[name.casefold()] = seconds
+            initial_timing[name] = seconds
+            parameters[name] = seconds
+        elif "delay" in kind and isinstance(value, list) and value:
+            bind_delays(name, value)
+        elif "pulse" in kind:
+            pulse_lists[name] = ([sample * 1e-6 for sample in value]
+                                 if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else [])
+        elif "power" in kind:
+            values = value if isinstance(value, list) else ()
+            power_lists[name] = power_values((unit or "Watt", *values))
+        elif "frequency" in kind and isinstance(value, list):
+            frequencies[name.casefold()] = np.asarray(value, dtype=float)
+        elif "loopcounter" in kind and isinstance(value, (list, int, float)):
+            bind_counter_list(name, value if isinstance(value, list) else [value])
+        elif "grad_" in kind and isinstance(value, (list, float, int)):
+            parameters[name] = value
+            if "grad_scalar" in kind:
+                gradient_scalars.add(name)
+            if "grad_vector" in kind and isinstance(value, list) and value and len(value) % 3 == 0:
+                gradient_vectors.add(name)
+
     for record in records:
         code = record["text"].partition(";")[0].strip()
         if gradient := GRADIENT_EXPRESSION.search(code):
-            options = {part.strip().casefold() for part in (gradient[1] or "").split(",")}
-            if "shims" not in options:
-                # Dataset-backed XYZ vectors can be used without a list declaration.
-                for name in VECTOR_USE.findall(gradient[2]):
-                    shape = dimensions.get(name, ())
-                    values = parameters.get(name)
-                    if (len(shape) in (1, 2) and shape[-1] == 3
-                            and isinstance(values, list) and math.prod(shape) == len(values)):
-                        gradient_vectors.add(name)
+            gradient_vectors.update(_gradient_vectors(gradient, parameters, dimensions))
         if directive := SETUP_ZERO_GRADIENTS.fullmatch(code):
             setup_zero.update(re.findall(r"\w+", directive[1]))
             continue
@@ -396,109 +467,42 @@ def evaluate_program(records, raw, source, *, gradient_ramp_us=None, pre_scan_de
                 filename = parameter_text(raw.get(filename[1:], ""))
             bind_counter_list(name, read_counter_list(filename, counter_list_directories))
             continue
-        reference = LIST_REFERENCE.fullmatch(code)
-        if not reference:
-            file_list = TIMED_LIST_FILE.fullmatch(code)
-            initializer = TIMED_LIST_INITIALIZER.match(code) if code.endswith("}") else None
-            if initializer and initializer[2].casefold() == "phase":
-                continue
-            if file_list or initializer:
-                if file_list:
-                    kind, name, filename = file_list.groups()
-                    tokens = timed_list_tokens(kind.casefold(), filename, raw, timed_list_roots)
-                else:
-                    _, kind, name = initializer.groups()
-                    tokens = list_tokens(code[initializer.end():-1])
-                if kind.casefold() == "delay":
-                    if values := delay_values(tokens):
-                        delay_lists[name.casefold()] = values
-                        delay_relation_lists[name] = values
-                elif kind.casefold() == "pulse":
-                    pulse_lists[name] = delay_values(tokens, default_unit="u")
-                elif kind.casefold() == "power":
-                    power_lists[name] = power_values(tokens)
-                elif kind.casefold() == "receivergain":
-                    receiver_gain_lists[name] = receiver_gain_values(tokens)
-                elif values := frequency_values(tokens):
-                    frequency_program_lists[name] = values
-                continue
-            scale = DELAY_SCALE.fullmatch(code)
-            if update := scale or DELAY_COMPENSATION.fullmatch(code):
-                name = update[1].casefold()
-                location = record["source_path"], record["line"], code
-                if name in delays and location not in delay_updates:
-                    if scale:
-                        factor = float(update[3])
-                        if update[2] == "*":
-                            delays[name] *= factor
-                        elif factor:
-                            delays[name] /= factor
-                    elif "de" in parameters:
-                        delays[name] = max(0.0, delays[name] - parameters["de"])
-                    else:
-                        del delays[name]
-                    if name in delays:
-                        parameters[update[1]] = delays[name]
-                    else:
-                        parameters.pop(update[1], None)
-                    delay_updates.add(location)
-            if constants := NUMERIC_LIST_CONSTANTS.fullmatch(code):
-                kind, name, values = constants.groups()
-                kind = kind.casefold()
-                try:
-                    entries = numeric_values(values.replace(",", " "), float, 1_000_000)
-                    if kind == "loopcounter":
-                        bind_counter_list(name, entries)
-                    elif kind == "grad_vector":
-                        if entries and len(entries) % 3 == 0:
-                            parameters[name] = entries
-                            gradient_vectors.add(name)
-                    else:
-                        parameters[name] = entries
-                        if kind != "grad_shape":
-                            gradient_scalars.add(name)
-                except ValueError:
-                    pass
+        if reference := LIST_REFERENCE.fullmatch(code):
+            bind_reference(reference)
             continue
-        kind, name, unit, parameter, index, field = reference.groups()
-        kind = kind.casefold()
-        if unit and "power" not in kind:
+        if definition := timed_list_definition(code, raw, timed_list_roots):
+            kind, name, tokens = definition
+            if kind == "delay":
+                bind_delays(name, delay_values(tokens))
+            elif kind == "pulse":
+                pulse_lists[name] = delay_values(tokens, default_unit="u")
+            elif kind == "power":
+                power_lists[name] = power_values(tokens)
+            elif kind == "receivergain":
+                receiver_gain_lists[name] = receiver_gain_values(tokens)
+            elif values := frequency_values(tokens):
+                frequency_program_lists[name] = values
             continue
-        value = parameters.get(f"{parameter}.{field}" if field else parameter)
-        if index is not None:
-            index = int(index)
-            shape = dimensions.get(parameter, ())
-            if kind.startswith("list") and not field and len(shape) > 1:
-                # PARX stores the first index contiguously. An indexed
-                # list fixes that index and advances through the remaining axes.
-                value = (value[index::shape[0]] if isinstance(value, list) and index < shape[0]
-                         and len(value) == math.prod(shape) else None)
+        if update := DELAY_UPDATE.fullmatch(code):
+            apply_delay(update, (record["source_path"], record["line"], code))
+            continue
+        if constants := NUMERIC_LIST_CONSTANTS.fullmatch(code):
+            kind, name, values = constants.groups()
+            try:
+                entries = numeric_values(values.replace(",", " "), float, 1_000_000)
+            except ValueError:
+                continue
+            kind = kind.casefold()
+            if kind == "loopcounter":
+                bind_counter_list(name, entries)
+            elif kind == "grad_vector":
+                if entries and len(entries) % 3 == 0:
+                    parameters[name] = entries
+                    gradient_vectors.add(name)
             else:
-                value = value[index] if isinstance(value, list) and index < len(value) else None
-        if kind in ("delay", "pulse") and isinstance(value, (int, float)):
-            seconds = value * (1e-6 if kind == "pulse" else 1)
-            delays[name.casefold()] = seconds
-            initial_timing[name] = seconds
-            parameters[name] = seconds
-        elif "delay" in kind and isinstance(value, list) and value:
-            delay_lists[name.casefold()] = value
-            delay_relation_lists[name] = value
-        elif "pulse" in kind:
-            pulse_lists[name] = ([sample * 1e-6 for sample in value]
-                                 if isinstance(value, list) and all(0 <= sample < math.inf for sample in value) else [])
-        elif "power" in kind:
-            values = value if isinstance(value, list) else ()
-            power_lists[name] = power_values((unit or "Watt", *values))
-        elif "frequency" in kind and isinstance(value, list):
-            frequencies[name.casefold()] = np.asarray(value, dtype=float)
-        elif "loopcounter" in kind and isinstance(value, (list, int, float)):
-            bind_counter_list(name, value if isinstance(value, list) else [value])
-        elif "grad_" in kind and isinstance(value, (list, float, int)):
-            parameters[name] = value
-            if "grad_scalar" in kind:
-                gradient_scalars.add(name)
-            if "grad_vector" in kind and isinstance(value, list) and value and len(value) % 3 == 0:
-                gradient_vectors.add(name)
+                parameters[name] = entries
+                if kind != "grad_shape":
+                    gradient_scalars.add(name)
     if uses_polarity_list:
         parameters.setdefault("plusminus", [1., -1.])
         gradient_scalars.add("plusminus")
