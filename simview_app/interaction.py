@@ -30,6 +30,7 @@ from .pulse_program.ppg_rf import watts_power
 from .pulse_program.ppg_signals import RotorSynchronization
 from .schematic_rf import cpd_envelope, cpd_waveform_samples, prepare_schematic_rf, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
+from .schematic_gradients import GRADIENTS, GRADIENT_COLORS, LANE_HEIGHT, GradientTraces
 from .schematic_paths import MIN_BATCHED_EVENTS, SchematicTrace, schematic_paths
 from .schematic_preview import SchematicPreviewPlanner, loop_navigation
 from .schematic_theme import dark_diagram_color, legend_swatches, theme_plot, theme_swatches
@@ -66,9 +67,6 @@ _PPG_MESSAGE_COLORS = {"Error": "#b91c1c", "Warning": "#a16207"}
 _SCHEMATIC_LANES = {"RF": _RF_LANE, "RF phase": _RF_PHASE_LANE, "Gx": 3.0, "Gy": 2.0, "Gz": 1.0, "ADC": 0.0}
 _PPG_CHANNELS = ("RF", "RF phase", "Gx", "Gy", "Gz", "B0", "ADC")
 _PPG_B0_COLOR = "#a864b4"
-_PPG_GRADIENTS = ("Gx", "Gy", "Gz")
-_PPG_GRADIENT_COLORS = ("#15803d", "#dc2626", "#2563eb")
-_PPG_GRADIENT_LANE_HEIGHT = 0.42
 _SCHEMATIC_TICKS = [
     *((position, "RF phase 0°" if label == "RF phase" else label) for label, position in _SCHEMATIC_LANES.items()),
     (_RF_PHASE_LANE + _RF_PHASE_HEIGHT / 2, "180°"), (_RF_PHASE_LANE + _RF_PHASE_HEIGHT, "360°"),
@@ -488,7 +486,7 @@ class InteractionMixin(ProgramEvents):
             ("RF", _RF_COLOR, 2, Qt.PenStyle.SolidLine),
             ("RF phase", _RF_PHASE_COLOR, 2, Qt.PenStyle.SolidLine),
             *((axis, color, 2, Qt.PenStyle.SolidLine)
-              for axis, color in zip(_PPG_GRADIENTS, _PPG_GRADIENT_COLORS, strict=True)),
+              for axis, color in zip(GRADIENTS, GRADIENT_COLORS, strict=True)),
             ("B0", _PPG_B0_COLOR, 2, Qt.PenStyle.SolidLine),
             ("ADC", _ADC_COLOR, 3, Qt.PenStyle.SolidLine),
             ("Frequency offset", _PPG_FREQUENCY_COLOR, 2, Qt.PenStyle.SolidLine),
@@ -744,7 +742,7 @@ class InteractionMixin(ProgramEvents):
     def ppg_channel_layout(shown: Collection[str], combine_gradients: bool, receivers=()) -> tuple[dict[str, float], list[tuple[float, str]]]:
         adc = [f"ADC {receiver.title()}" for receiver in receivers] if len(receivers) > 1 else ["ADC"]
         lanes: dict[str, float] = {name: float(index) for index, name in enumerate(adc)} if "ADC" in shown else {}
-        gradients = [axis for axis in _PPG_GRADIENTS if axis in shown]
+        gradients = [axis for axis in GRADIENTS if axis in shown]
         position = float(len(lanes)) if lanes else 0.5
         if combine_gradients and gradients:
             lanes.update(dict.fromkeys(gradients, position))
@@ -1196,12 +1194,9 @@ class InteractionMixin(ProgramEvents):
             left = min(max(center - width / 2, 0.0), total_width - width)
             return left, left + width, (center - left) / width
 
-        gradient_colors = _PPG_GRADIENT_COLORS
-        gradient_states: list[list[float | None]] = [[0.0], [0.0], [0.0]]
-        gradient_ramp_ends = [0.0] * 3
         placeholder_pen = pg.mkPen(_PPG_PLACEHOLDER_COLOR, width=1.6, style=Qt.PenStyle.DashLine)
-        unresolved_height = 0.12
         event_times = set()
+        gradients = GradientTraces(self, plot, lanes, physical_edges, display_time, placeholder_pen, event_times)
         if "B0" in lanes:
             event_times.update(self.render_ppg_b0(plot, b0_updates, display_time, lanes["B0"], physical_edges[-1]))
         applied_phases = {}
@@ -1215,24 +1210,6 @@ class InteractionMixin(ProgramEvents):
             cursor_samples(marker, name, [left, right], value, channel="Timing")
             label = TimingCaption(caption, color, tooltip)
             timing_labels.append((left, max(right, left + total_width * 1e-6), label, False))
-
-        def draw_gradient_hold(left, right):
-            for axis_index, states in enumerate(gradient_states):
-                axis = _PPG_GRADIENTS[axis_index]
-                lane = lanes.get(axis)
-                start = max(left, gradient_ramp_ends[axis_index])
-                if lane is None or start >= right:
-                    continue
-                for state in dict.fromkeys(states):
-                    if state is not None and abs(state) <= 1e-12:
-                        continue
-                    height = unresolved_height if state is None else _PPG_GRADIENT_LANE_HEIGHT * state
-                    pen = placeholder_pen if state is None else pg.mkPen(gradient_colors[axis_index], width=1.1)
-                    hold = plot.plot([start, right], [lane + height] * 2, pen=pen)
-                    hold.setProperty("ppgGradientAxis", axis)
-                    cursor_samples(hold, axis, [start, right], [100 * state] * 2 if state is not None else "Unresolved", "%")
-                    if state is None:
-                        hold.setToolTip("Gradient hold: amplitude unresolved. Dashed trace is a placeholder.")
 
         slice_deadline = perf_counter() + .012
         for index, (event, left, right) in enumerate(positioned):
@@ -1435,7 +1412,7 @@ class InteractionMixin(ProgramEvents):
                                 "#4b5563", right, right, event)
             if kind not in {"gradient", "epi_readout"}:
                 hold_end = min(right, float(display_time(next_gradient_times[index])))
-                draw_gradient_hold(left, hold_end)
+                gradients.hold(left, hold_end)
             if kind == "rf":
                 pulses = event.get("rf_pulses", (event,))
                 alignment = {"center": .5, "ralign": 1.0}.get(event.get("rf_alignment"), 0.0)
@@ -1481,241 +1458,14 @@ class InteractionMixin(ProgramEvents):
                     plot.addItem(item)
                     rf_label_end = label_right
                 if track := event.get("parallel_gradient"):
-                    start = physical_start + track["gradient_start_offset"]
-                    length = track["duration"]
-                    end = start + length if length is not None else physical_end
-                    grad_left, grad_right = map(float, display_time((start, end)))
-                    event_times.update((start, end))
-                    if (samples := track.get("compiled_gradient_samples")) is not None and length and length > 0:
-                        times = np.arange(samples.shape[-1]) * length / samples.shape[-1]
-                        self.render_recorded_ppg_gradient(
-                            plot, track, grad_left, grad_right, (times, samples), gradient_states, gradient_colors, lanes,
-                            origin="programmed", sample_positions=display_time(start + times),
-                        )
-                    else:
-                        for axis in _PPG_GRADIENTS:
-                            if axis in lanes:
-                                height = lanes[axis] + unresolved_height
-                                curve = plot.plot([grad_left, grad_right], [height, height], pen=placeholder_pen)
-                                curve.setToolTip(f"{axis} programmed gradient unavailable\n{track['source']}:{track['line']}")
-                                cursor_samples(curve, axis, [grad_left, grad_right], "Unresolved", "%")
-                    gradient_states = [[0.0], [0.0], [0.0]]
-                    gradient_ramp_ends = [grad_right] * 3
+                    gradients.parallel(track, physical_start, physical_end)
             elif kind == "gradient":
-                waveform = event.get("compiled_gradient_samples")
-                explicit_shape = "gradient_shape_duration" in event
-                shape_duration = event.get("gradient_shape_duration", duration)
-                # TopSpin :gp shapes release the gradient at the end of their delay.
-                release_shape = (event.get("topspin_shaped_gradient")
-                                 and physical_end + 1e-12 < next_gradient_times[index])
-                if waveform is not None and shape_duration is not None and shape_duration > 0:
-                    sample_count = waveform.shape[-1]
-                    if waveform.ndim == 3:
-                        sweeps = [values[:, np.argmax(np.ptp(values, axis=0))] for values in waveform]
-                        selected = self.representative_gradient_indices(sweeps, waveform.shape[1])
-                        waveform = waveform[:, selected]
-                    times = np.arange(sample_count) * shape_duration / sample_count
-                    shape_right = right
-                    waveform_event = event
-                    if explicit_shape:
-                        end = min(physical_start + shape_duration, next_gradient_times[index])
-                        if end <= physical_start:
-                            continue
-                        count = np.searchsorted(times, end - physical_start, side="left")
-                        times, waveform = times[:count], waveform[..., :count]
-                        shape_right = float(display_time(end))
-                        waveform_event = {**event, "duration": shape_duration}
-                        event_times.update((physical_start, end))
-                    gradient_states = self.render_recorded_ppg_gradient(
-                        plot, waveform_event, left, shape_right, (times, waveform), gradient_states, gradient_colors, lanes,
-                        origin="compiled", sample_positions=display_time(physical_start + times),
-                    )
-                    gradient_ramp_ends = [shape_right] * 3
-                    if explicit_shape:
-                        draw_gradient_hold(shape_right, min(right, float(display_time(next_gradient_times[index]))))
-                    if release_shape:
-                        gradient_states = [[0.0], [0.0], [0.0]]
-                    continue
-                profiles = self.pulseProgramStructure.get("recorded_gradient_profiles", {})
-                profile = profiles.get(event.get("internal_line"))
-                if (profile is not None and not event.get("phase_encode_indices")
-                        and all(len(set(states)) == 1 for states in gradient_states)
-                        and duration is not None and duration >= profile[0][-1] - 1e-12):
-                    gradient_states = self.render_recorded_ppg_gradient(
-                        plot, event, left, right, profile, gradient_states, gradient_colors, lanes,
-                    )
-                    continue
-                components = event["gradient_components"]
-                gradient_options = {option.casefold() for option in event["gradient_options"]}
-                if "xyzb0" in gradient_options and len(components) == 4:
-                    components = components[:3]
-                gradient_off = event["gradient_command"] in {"grad_off", "groff"}
-                shaped = event["gradient_command"] == "grad_shape"
-                compiled_target = event.get("compiled_ramped_target")
-                phase_indices = event.get("phase_encode_indices", [0])
-                indexed_lists = event.get("indexed_gradient_lists", ())
-                list_indices = event.get("gradient_list_indices")
-                if gradient_off:
-                    compiled_target = None
-                elif compiled_target is not None and not shaped and (indexed_lists or not structure.get("output")):
-                    # Source expressions can select loop variants absent from the capture.
-                    source_components = components * 3 if len(components) == 1 else components
-                    if len(source_components) == 3 and all(
-                        self.resolve_ppg_gradient_component(
-                            component, axis, phase_index, indexed_lists=indexed_lists, list_indices=list_indices,
-                        ) is not None
-                        for axis, component in enumerate(source_components)
-                        for phase_index in phase_indices
-                    ):
-                        compiled_target = None
-                compiled_values = None
-                if compiled_target is not None:
-                    indices_by_length = {
-                        length: self.representative_gradient_indices(
-                            [values for values in compiled_target if values.size == length], length,
-                        )
-                        for length in {values.size for values in compiled_target}
-                    }
-                    compiled_values = [
-                        np.clip(values[indices_by_length[values.size]], -1.0, 1.0).tolist()
-                        for values in compiled_target
-                    ]
-                if (targets := event.get("programmed_gradient_targets")) is not None:
-                    compiled_values = [[float(np.clip(value / 100., -1., 1.)) if np.isfinite(value) else None
-                                        for value in axis] for axis in targets]
-                shape_unavailable = shaped and compiled_target is None
-                if gradient_off:
-                    active_axes = [
-                        index for index, states in enumerate(gradient_states)
-                        if any(state is None or abs(state) > 1e-12 for state in states)
-                    ]
-                elif compiled_values is not None:
-                    active_axes = [
-                        index for index, targets in enumerate(compiled_values)
-                        if any(target is None or target for target in targets)
-                        or any(state is None or abs(state) > 1e-12 for state in gradient_states[index])
-                    ]
-                elif gradient_options & {"magnet_coord", "rps_coord"} or len(components) != 3:
-                    active_axes = range(3)
-                else:
-                    active_axes = [
-                        index for index, component in enumerate(components)
-                        if component not in {"0", "0.0"}
-                        or any(state is None or abs(state) > 1e-12 for state in gradient_states[index])
-                    ]
-                gradient_hovers: dict[float, list[tuple[float, str]]] = {}
-                for axis_index in active_axes:
-                    lane = lanes.get(_PPG_GRADIENTS[axis_index])
-                    if lane is None:
-                        continue
-                    component = (
-                        components[axis_index] if len(components) == 3 else
-                        components[0] if len(components) == 1 else "G"
-                    )
-                    if compiled_values is not None:
-                        targets = compiled_values[axis_index]
-                    elif gradient_off or component in {"0", "0.0"}:
-                        targets = [0.0]
-                    else:
-                        targets = []
-                        for phase_index in phase_indices:
-                            resolved = self.resolve_ppg_gradient_component(
-                                component, axis_index, phase_index,
-                                indexed_lists=indexed_lists, list_indices=list_indices,
-                            )
-                            targets.append(
-                                float(np.clip(resolved / 100.0, -1.0, 1.0))
-                                if resolved is not None and np.isfinite(resolved) else None
-                            )
-                    ramps = getattr(self, "pulseProgramStructure", {}).get("gradient_ramps", [])
-                    ramp = np.asarray(ramps[axis_index], dtype=float) if axis_index < len(ramps) else np.asarray([])
-                    explicit_ramp = event.get("gradient_ramp_duration")
-                    ramp_placeholder = (
-                        ramp.size < 2 or shape_unavailable
-                        or ("gradient_ramp_token" in event and explicit_ramp is None)
-                    )
-                    if ramp_placeholder:
-                        ramp = np.asarray([0.0, 1.0])
-                    ramp_durations = getattr(self, "pulseProgramStructure", {}).get("gradient_ramp_durations", [])
-                    default_ramp = (
-                        float(ramp_durations[axis_index]) if axis_index < len(ramp_durations)
-                        else physical_end - physical_start
-                    )
-                    ramp_duration = default_ramp if explicit_ramp is None else explicit_ramp
-                    start_time = physical_start
-                    end_time = min(start_time + ramp_duration, next_gradient_times[index])
-                    if end_time > start_time:
-                        event_times.update((start_time, end_time))
-                    if explicit_ramp == 0:
-                        ramp_times = np.array([start_time, start_time])
-                        ramp = np.array([0.0, 1.0])
-                        ramp_placeholder = shape_unavailable
-                    else:
-                        sample_times = np.linspace(start_time, start_time + ramp_duration, ramp.size)
-                        crossed_edges = physical_edges[bisect_left(physical_edges, start_time):bisect_left(physical_edges, end_time)]
-                        ramp_times = np.union1d(sample_times[sample_times < end_time], crossed_edges)
-                        ramp_times = np.append(ramp_times, end_time)
-                        ramp = np.interp(ramp_times, sample_times, ramp)
-                    shape_x = display_time(ramp_times)
-                    ramp_right = float(shape_x[-1])
-                    gradient_ramp_ends[axis_index] = ramp_right
-                    starts = gradient_states[axis_index]
-                    if len(starts) == 1 and len(targets) > 1:
-                        starts = starts * len(targets)
-                    elif len(targets) == 1 and len(starts) > 1:
-                        targets = targets * len(starts)
-                    actual_pen = pg.mkPen(gradient_colors[axis_index], width=1.1)
-                    gradient_tooltip = self.ppg_gradient_tooltip(
-                        event, axis_index, component, targets,
-                        ramp_placeholder=ramp_placeholder,
-                        start_unresolved=any(state is None for state in starts),
-                        compiled_ramped=compiled_target is not None,
-                    )
-                    transitions = dict.fromkeys(zip(starts, targets, strict=False))
-                    for start_state, target in transitions:
-                        start_height = unresolved_height if start_state is None else _PPG_GRADIENT_LANE_HEIGHT * start_state
-                        target_height = unresolved_height if target is None else _PPG_GRADIENT_LANE_HEIGHT * target
-                        shape_y = lane + start_height + ramp * (target_height - start_height)
-                        held_placeholder = target is None or duration is None
-                        shape_placeholder = held_placeholder or start_state is None or ramp_placeholder
-                        curve = plot.plot(shape_x, shape_y, pen=placeholder_pen if shape_placeholder else actual_pen)
-                        curve.setProperty("ppgGradientAxis", _PPG_GRADIENTS[axis_index])
-                        values = (100 * (start_state + ramp * (target - start_state))
-                                  if start_state is not None and target is not None else "Unresolved")
-                        cursor_samples(curve, _PPG_GRADIENTS[axis_index], shape_x, values, "%", step=False)
-                        curve.setToolTip(gradient_tooltip)
-                    if ramp_right < right:
-                        for target in dict.fromkeys(targets):
-                            target_height = unresolved_height if target is None else _PPG_GRADIENT_LANE_HEIGHT * target
-                            held_placeholder = target is None or duration is None or shape_unavailable
-                            hold = plot.plot(
-                                [ramp_right, right], [lane + target_height] * 2,
-                                pen=placeholder_pen if held_placeholder else actual_pen,
-                            )
-                            hold.setProperty("ppgGradientAxis", _PPG_GRADIENTS[axis_index])
-                            cursor_samples(hold, _PPG_GRADIENTS[axis_index], [ramp_right, right],
-                                           [100 * target] * 2 if target is not None else "Unresolved", "%")
-                            hold.setToolTip(gradient_tooltip)
-                    gradient_hovers.setdefault(lane, []).append((max(right, ramp_right), gradient_tooltip))
-                    end_fraction = float(ramp[-1])
-                    end_states = targets if end_fraction == 1.0 else [
-                        start + end_fraction * (target - start) if start is not None and target is not None else None
-                        for start, target in zip(starts, targets, strict=False)
-                    ]
-                    # Variants that converge share one starting level for the next ramp.
-                    gradient_states[axis_index] = end_states[:1] if len(set(end_states)) == 1 else end_states
-                for lane, tooltips in gradient_hovers.items():
-                    self.add_schematic_hover_region(
-                        plot, left, max(end for end, _ in tooltips), lane - .48, lane + .48,
-                        "\n\n".join(tooltip for _, tooltip in tooltips),
-                    )
-                if release_shape:
-                    gradient_states = [[0.0], [0.0], [0.0]]
+                gradients.command(event, left, right, physical_start, physical_end, next_gradient_times[index])
             elif kind == "epi_readout":
                 for window_start, window_end in event["acquisition_windows"]:
                     event_times.update((physical_start + (window_start - event["start"]),
                                         physical_start + (window_end - event["start"])))
-                gradient_states = self.render_ppg_epi_readout(plot, event, left, right, lanes=lanes)
+                gradients.states = self.render_ppg_epi_readout(plot, event, left, right, lanes=lanes)
 
             elif kind == "subroutine":
                 region = pg.LinearRegionItem((left, right), movable=False, brush=pg.mkBrush(100, 116, 139, 25), pen=pg.mkPen(100, 116, 139, 90))
@@ -1806,7 +1556,7 @@ class InteractionMixin(ProgramEvents):
         if autoscale_gradients:
             gradient_peaks = self.autoscale_ppg_gradients(plot, lanes)
             ticks = [
-                (position, f"{name} (±{gradient_peaks[position] * 100 / _PPG_GRADIENT_LANE_HEIGHT:.3g}%)"
+                (position, f"{name} (±{gradient_peaks[position] * 100 / LANE_HEIGHT:.3g}%)"
                  if position in gradient_peaks else name)
                 for position, name in ticks
             ]
@@ -1840,7 +1590,7 @@ class InteractionMixin(ProgramEvents):
                 peaks[lane] = max(peaks.get(lane, 0.0), peak)
                 traces.append((curve, lane, x, relative))
         for curve, lane, x, relative in traces:
-            curve.setData(x, lane + relative * (_PPG_GRADIENT_LANE_HEIGHT / peaks[lane]))
+            curve.setData(x, lane + relative * (LANE_HEIGHT / peaks[lane]))
         return peaks
 
     def render_ppg_b0(self, plot, updates, display_time, lane, end):
@@ -1854,7 +1604,7 @@ class InteractionMixin(ProgramEvents):
         def draw(times, values, event, *, step=True):
             x = display_time(times)
             resolved = values is not None
-            y = lane + (_PPG_GRADIENT_LANE_HEIGHT * np.asarray(values) / scale if resolved else np.full(len(times), .12))
+            y = lane + (LANE_HEIGHT * np.asarray(values) / scale if resolved else np.full(len(times), .12))
             line = plot.plot(x, y, pen=pen if resolved else pg.mkPen(
                 _PPG_PLACEHOLDER_COLOR, width=1.1, style=Qt.PenStyle.DashLine), stepMode="right" if step else None)
             line.setToolTip(f"B0 correction · {'Programmed units' if resolved else 'Unavailable'}\n"
@@ -2110,7 +1860,7 @@ class InteractionMixin(ProgramEvents):
         endpoints = []
         gradient_hovers: dict[float, list[str]] = {}
         programmed_axes = event.get("programmed_gradient_axes", (False, False, False))
-        for index, (axis, samples) in enumerate(zip(_PPG_GRADIENTS, values, strict=True)):
+        for index, (axis, samples) in enumerate(zip(GRADIENTS, values, strict=True)):
             samples = np.atleast_2d(samples)
             if samples.shape[0] > 1:
                 # Deduplicate the few selected variants without sorting long sample rows.
@@ -2135,7 +1885,7 @@ class InteractionMixin(ProgramEvents):
                 f"Source: {event['source']}:{event['line']}\n{event['text']}"
             )
             for profile in heights:
-                y = lane + _PPG_GRADIENT_LANE_HEIGHT * np.append(profile, profile[-1])
+                y = lane + LANE_HEIGHT * np.append(profile, profile[-1])
                 curve = plot.plot(sample_x, y, pen=pg.mkPen(colors[index], width=1.1), stepMode="right")
                 cursor_samples(curve, axis, sample_x, 100 * np.append(profile, profile[-1]), "%")
                 curve.setProperty("ppgGradientAxis", axis)
@@ -2171,7 +1921,7 @@ class InteractionMixin(ProgramEvents):
             return left + (np.asarray(times) - start) * ((right - left) / duration)
 
         lanes = _SCHEMATIC_LANES if lanes is None else lanes
-        colors = dict(zip("xyz", _PPG_GRADIENT_COLORS, strict=True))
+        colors = dict(zip("xyz", GRADIENT_COLORS, strict=True))
         states = {axis: [0.0] for axis in colors}
         shape_lengths = [
             f"{token} · {self.format_ppg_duration(length)}"
@@ -2200,7 +1950,7 @@ class InteractionMixin(ProgramEvents):
             states[axis] = [float(normalized[-1])]
             lane = lanes[channel]
             curve = plot.plot(
-                map_time(sample_time), lane + _PPG_GRADIENT_LANE_HEIGHT * normalized,
+                map_time(sample_time), lane + LANE_HEIGHT * normalized,
                 pen=pg.mkPen(colors[axis], width=1.1), stepMode="right",
             )
             curve.setProperty("ppgGradientAxis", channel)
@@ -2221,7 +1971,7 @@ class InteractionMixin(ProgramEvents):
         caption = pg.TextItem(caption_text, color="#111827", anchor=(0.5, 1.0))
         caption.setPos(center, max(lanes.values(), default=0.0) + .8)
         plot.addItem(caption)
-        visible_gradients = [lanes[axis] for axis in _PPG_GRADIENTS if axis in lanes]
+        visible_gradients = [lanes[axis] for axis in GRADIENTS if axis in lanes]
         if shape_lengths and visible_gradients:
             shape_label = pg.TextItem(
                 "    ".join((train_label, *shape_lengths)), color="#1d4ed8", anchor=(0.5, 0.5),
@@ -2267,7 +2017,7 @@ class InteractionMixin(ProgramEvents):
         self, event: dict, axis_index: int, component: str, targets: list[float | None], *,
         ramp_placeholder: bool, start_unresolved: bool, compiled_ramped: bool,
     ) -> str:
-        axis = ("Gx", "Gy", "Gz")[axis_index]
+        axis = GRADIENTS[axis_index]
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
         registers = event.get("runtime_gradient_registers", {})
@@ -2443,7 +2193,7 @@ class InteractionMixin(ProgramEvents):
                     pg.mkPen(_RF_PHASE_COLOR, width=1.5),
                 )
 
-        colors = dict(zip("xyz", _PPG_GRADIENT_COLORS, strict=True))
+        colors = dict(zip("xyz", GRADIENT_COLORS, strict=True))
         for gradient_axis, time, data in gradient_traces:
             if gradient_axis is None:
                 continue
