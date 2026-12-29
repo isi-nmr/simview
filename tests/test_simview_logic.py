@@ -1599,6 +1599,15 @@ def test_trajectory_echo_detection_reports_a_local_minimum_not_every_low_sample(
     assert [candidate["time"] for candidate in candidates] == pytest.approx([2.0])
 
 
+def test_trajectory_residual_skips_empty_axes_when_interpolating_a_zero(app_logic: GUIapp) -> None:
+    time, residual = app_logic.compute_trajectory_residual([
+        {"t": [0.0, 1.0], "data": [-1.0, 1.0]},
+        {"t": [], "data": []},
+    ])
+    np.testing.assert_array_equal(time, [0.0, 0.5, 1.0])
+    np.testing.assert_array_equal(residual, [1.0, 0.0, 1.0])
+
+
 def test_trajectory_residual_combines_all_gradient_axes(app_logic: GUIapp) -> None:
     time, residual = app_logic.compute_trajectory_residual([
         {"t": np.array([0.0, 1.0]), "data": np.array([3.0, 0.0])},

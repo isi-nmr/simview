@@ -108,19 +108,9 @@ class CalculationMixin:
         if time_array.size <= 1:
             return time_array, data_array
 
-        keep_indices = [0]
-        for index in range(1, time_array.size):
-            current_time = float(time_array[index])
-            last_kept_index = keep_indices[-1]
-            last_time = float(time_array[last_kept_index])
-
-            if current_time > last_time:
-                keep_indices.append(index)
-            else:
-                keep_indices[-1] = index
-
-        keep_array = np.asarray(keep_indices, dtype=int)
-        return time_array[keep_array], data_array[keep_array]
+        # Keep the final sample of each run of equal or descending timestamps.
+        keep = np.flatnonzero(np.append(time_array[1:] > time_array[:-1], True))
+        return time_array[keep], data_array[keep]
 
     def compute_gradient_slew_rate_profile(self, time: np.ndarray, data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         norm_time, norm_data = self.normalize_time_series(time, data)
@@ -156,19 +146,26 @@ class CalculationMixin:
             float(value) for value in getattr(self, "trajectoryRefocusTimes", [])
             if np.isfinite(float(value)) and source_time[0] <= float(value) <= source_time[-1]
         }), dtype=float)
+        increasing = np.all(source_time[1:] > source_time[:-1])
+        if increasing and not flips.size:
+            return source_time.copy(), source_data.copy()
         knots = np.unique(np.concatenate((source_time, flips)))
-        profile_time: list[float] = []
-        effective_values: list[float] = []
-        for knot in knots:
-            value = float(np.interp(knot, source_time, source_data))
-            flips_before = int(np.searchsorted(flips, knot, side="left"))
-            is_flip = flips_before < flips.size and np.isclose(flips[flips_before], knot, atol=1e-15, rtol=0.0)
-            profile_time.append(float(knot))
-            effective_values.append(value * (-1.0 if flips_before % 2 else 1.0))
-            if is_flip:
-                profile_time.append(float(knot))
-                effective_values.append(value * (-1.0 if (flips_before + 1) % 2 else 1.0))
-        return np.asarray(profile_time), np.asarray(effective_values)
+        if increasing:
+            values = np.interp(knots, source_time, source_data)
+        else:
+            # Some imported clocks still retreat after adjacent samples are
+            # coalesced. Vector interpolation assumes an ordered source.
+            values = np.array([np.interp(t, source_time, source_data) for t in knots])
+        if not flips.size:
+            return knots, values
+
+        # A flip has two samples at the same time, one for each limiting sign.
+        before = np.searchsorted(flips, knots)
+        values[before % 2 == 1] *= -1
+        at_flip = before < flips.size
+        at_flip[at_flip] = np.isclose(flips[before[at_flip]], knots[at_flip], atol=1e-15, rtol=0.0)
+        indices = np.flatnonzero(at_flip)
+        return np.insert(knots, indices + 1, knots[indices]), np.insert(values, indices + 1, -values[indices])
 
     def compute_gradient_duty_cycle(self, time: np.ndarray, data: np.ndarray) -> np.ndarray:
         norm_time, norm_data = self.normalize_time_series(time, data)
@@ -252,20 +249,12 @@ class CalculationMixin:
         # Every excitation begins a new repetition block.  Its coherence
         # trajectory has a new origin, so neither residual moment nor refocus
         # parity is allowed to carry through into the next TR.
-        for reset_index, reset_time in enumerate(reset_times):
-            start_index = int(np.searchsorted(integration_times, reset_time))
-            end_time = reset_times[reset_index + 1] if reset_index + 1 < reset_times.size else integration_times[-1]
-            end_index = int(np.searchsorted(integration_times, end_time, side="right") - 1)
-            if start_index > end_index:
-                continue
-            integrated[start_index] = 0.0
-            for index in range(start_index, end_index):
-                midpoint = 0.5 * (integration_times[index] + integration_times[index + 1])
-                flips_in_block = np.searchsorted(refocus_array, midpoint, side="right") - np.searchsorted(
-                    refocus_array, reset_time, side="right",
-                )
-                sign = -1.0 if flips_in_block % 2 else 1.0
-                integrated[index + 1] = integrated[index] + sign * (integration_values[index + 1] - integration_values[index])
+        starts = np.searchsorted(integration_times, reset_times)
+        reset_flips = np.searchsorted(refocus_array, reset_times, side="right")
+        for start, stop, flips in zip(starts, np.append(starts[1:], integration_times.size), reset_flips):
+            integrated[start] = 0.0
+            sign = -1.0 if (flips - anchor_flip_count) % 2 else 1.0
+            integrated[start + 1:stop] = sign * np.cumsum(signed_increments[start:stop - 1])
         return np.interp(time_array, integration_times, integrated)
 
     def is_trajectory_excitation_calibration(self, calibration: dict) -> bool:
@@ -645,31 +634,22 @@ class CalculationMixin:
         if not self.channels:
             return
 
+        transforms = {
+            "Effective Gradient": self.compute_effective_gradient_profile,
+            "Effective Trajectory": self.get_trajectory_display_profile,
+        }
         for channel, plot in zip(self.channels, self.plots, strict=False):
-            if not channel or channel[0].get("chanLabel") != "Effective Gradient":
+            if not channel or (transform := transforms.get(channel[0].get("chanLabel"))) is None:
                 continue
-            for line_index, line in enumerate(channel):
+            for index, line in enumerate(channel):
                 source_time = np.asarray(line.get("raw_t", line.get("t", [])), dtype=float)
                 source_data = np.asarray(line.get("raw_data", line.get("data", [])), dtype=float)
-                time, effective = self.compute_effective_gradient_profile(source_time, source_data)
-                line["t"], line["data"] = time, effective
-                if line_index < len(plot.managed_curves):
-                    plot.update_managed_curve(line_index, time, effective)
-
-        for channel, plot in zip(self.channels, self.plots, strict=False):
-            if not channel or channel[0].get("chanLabel") != "Effective Trajectory":
-                continue
-
-            for line_index, line in enumerate(channel):
-                raw_trajectory = np.asarray(line.get("raw_data", line.get("data", [])), dtype=float)
-                source_time = np.asarray(line.get("raw_t", line.get("t", [])), dtype=float)
-                time, display_trajectory = self.get_trajectory_display_profile(source_time, raw_trajectory)
-                line["raw_t"] = source_time
-                line["t"] = time
-                line["data"] = display_trajectory
-
-                if line_index < len(plot.managed_curves):
-                    plot.update_managed_curve(line_index, time, display_trajectory)
+                if channel[0]["chanLabel"] == "Effective Trajectory":
+                    line["raw_t"] = source_time
+                time, data = transform(source_time, source_data)
+                line["t"], line["data"] = time, data
+                if index < len(plot.managed_curves):
+                    plot.update_managed_curve(index, time, data)
 
         self.update_coherence_order_in_place()
         self.update_trajectory_residual_in_place()
@@ -716,55 +696,40 @@ class CalculationMixin:
         knot_parts.append(np.asarray(getattr(self, "trajectoryRefocusTimes", []), dtype=float))
         if self.trajectoryZeroReferenceTime is not None:
             knot_parts.append(np.asarray([self.trajectoryZeroReferenceTime], dtype=float))
-        time = np.unique(np.concatenate([part for part in knot_parts if part.size])) if any(
-            part.size for part in knot_parts
-        ) else np.asarray([], dtype=float)
-        components: list[np.ndarray] = []
+        time = np.unique(np.concatenate(knot_parts))
+        sources = []
         for line in trajectory_channel:
-            line_time = np.asarray(line.get("t", []), dtype=float)
-            line_data = np.asarray(line.get("data", line.get("raw_data", [])), dtype=float)
-            if line_time.size and line_data.size:
-                components.append(np.interp(time, line_time, line_data))
-        if not components:
+            times = np.asarray(line.get("t", []), dtype=float)
+            samples = np.asarray(line.get("data", line.get("raw_data", [])), dtype=float)
+            if times.size and samples.size:
+                sources.append((times, samples))
+        if not sources:
             return time, np.zeros_like(time)
+
+        def components_at(knots):
+            return np.column_stack([np.interp(knots, times, data) for times, data in sources])
 
         # |K| is not linear between two linearly interpolated vector samples.
         # Insert each interval's analytic closest approach to the origin so the
         # displayed magnitude reaches the same minima as the Kx/Ky/Kz curves.
-        vectors = np.vstack(components).T
-        interval_duration = np.diff(time)
+        vectors = components_at(time)
+        duration = np.diff(time)
         deltas = np.diff(vectors, axis=0)
-        denominators = np.sum(deltas * deltas, axis=1)
-        fractions = np.divide(
-            -np.sum(vectors[:-1] * deltas, axis=1),
-            denominators,
-            out=np.zeros_like(denominators),
-            where=denominators > 1e-30,
-        )
-        interior = (fractions > 1e-12) & (fractions < 1.0 - 1e-12) & (interval_duration > 0)
-        knot_times = [time]
-        if np.any(interior):
-            knot_times.append(time[:-1][interior] + fractions[interior] * interval_duration[interior])
-        for component_index in range(vectors.shape[1]):
-            component_delta = deltas[:, component_index]
-            component_fraction = np.divide(
-                -vectors[:-1, component_index],
-                component_delta,
-                out=np.zeros_like(component_delta),
-                where=np.abs(component_delta) > 1e-30,
-            )
-            component_interior = (
-                (component_fraction > 1e-12)
-                & (component_fraction < 1.0 - 1e-12)
-                & (interval_duration > 0)
-            )
-            if np.any(component_interior):
-                knot_times.append(
-                    time[:-1][component_interior] + component_fraction[component_interior] * interval_duration[component_interior],
-                )
-        if len(knot_times) > 1:
-            time = np.unique(np.concatenate(knot_times))
-            vectors = np.vstack([np.interp(time, np.asarray(line.get("t", []), dtype=float), np.asarray(line.get("data", line.get("raw_data", [])), dtype=float)) for line in trajectory_channel]).T
+        knots = [time]
+
+        def add_minima(numerator, denominator):
+            fractions = np.divide(numerator, denominator, out=np.zeros_like(denominator),
+                                  where=np.abs(denominator) > 1e-30)
+            inside = (fractions > 1e-12) & (fractions < 1.0 - 1e-12) & (duration > 0)
+            if np.any(inside):
+                knots.append(time[:-1][inside] + fractions[inside] * duration[inside])
+
+        add_minima(-np.sum(vectors[:-1] * deltas, axis=1), np.sum(deltas * deltas, axis=1))
+        for component, change in zip(vectors[:-1].T, deltas.T, strict=True):
+            add_minima(-component, change)
+        if len(knots) > 1:
+            time = np.unique(np.concatenate(knots))
+            vectors = components_at(time)
         return time, np.linalg.norm(vectors, axis=1)
 
     def update_trajectory_residual_in_place(self) -> None:
