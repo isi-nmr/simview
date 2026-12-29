@@ -3,12 +3,12 @@ import re
 import numpy as np
 
 
-def _derived_signal(group, label, index, units, time, data, pen, *, key=None,
-                    kind="grads_derived", style="line", **source):
+def _derived_signal(group, label, index, units, time, data, *, key=None,
+                    kind="grads_derived", style="line", plot_type="mag", **source):
     """Build one hidden signal with independent annotations and optional source data."""
     return {"chanLabel": group, "label": label, "type": kind, "ind": index, "key": key or label,
-            "plotType": "mag", "units": units, "t": time, "data": data, "annotations": [],
-            "pen": pen, "drawStyle": style, "show": False, **source}
+            "plotType": plot_type, "units": units, "t": time, "data": data, "annotations": [],
+            "drawStyle": style, "show": False, **source}
 
 
 class CalculationMixin:
@@ -514,14 +514,8 @@ class CalculationMixin:
 
             am_line = sources["am"]
             pw_line = sources["pw"]
-            am_time, am_data = self.normalize_time_series(
-                np.asarray(am_line["t"], dtype=float),
-                np.asarray(am_line["data"], dtype=float),
-            )
-            pw_time, pw_data = self.normalize_time_series(
-                np.asarray(pw_line["t"], dtype=float),
-                np.asarray(pw_line["data"], dtype=float),
-            )
+            am_time, am_data = self.normalize_time_series(am_line["t"], am_line["data"])
+            pw_time, pw_data = self.normalize_time_series(pw_line["t"], pw_line["data"])
             merged_time = np.unique(np.concatenate((am_time, pw_time)))
             if merged_time.size == 0:
                 continue
@@ -529,73 +523,22 @@ class CalculationMixin:
             sampled_am = self.sample_step_series(am_time, am_data, merged_time)
             sampled_pw = self.sample_step_series(pw_time, pw_data, merged_time)
             output_power = sampled_pw * np.square(sampled_am / 100.0)
-            energy = np.zeros_like(output_power, dtype=float)
-            if merged_time.size > 1:
-                energy[1:] = np.cumsum(output_power[:-1] * np.diff(merged_time))
+            energy = np.zeros_like(output_power)
+            energy[1:] = np.cumsum(output_power[:-1] * np.diff(merged_time))
+            # Startup padding contributes time but zero energy.
+            origin = merged_time[0] - max(float(self.derivedSignalStartupPadding), 0.0)
+            elapsed = merged_time - origin
+            average = np.divide(energy, elapsed, out=np.zeros_like(energy), where=elapsed > 0)
 
-            average_power = np.zeros_like(output_power, dtype=float)
-            average_padding = max(float(self.derivedSignalStartupPadding), 0.0)
-            average_time = np.concatenate(([merged_time[0] - average_padding], merged_time))
-            average_power_profile = np.concatenate(([0.0], output_power))
-            average_energy = np.zeros_like(average_time, dtype=float)
-            if average_time.size > 1:
-                average_energy[1:] = np.cumsum(average_power_profile[:-1] * np.diff(average_time))
-            elapsed = merged_time - average_time[0]
-            valid = elapsed > 0
-            average_power[valid] = average_energy[1:][valid] / elapsed[valid]
-
-            derived_channels.extend(
-                [
-                    [
-                        {
-                            "chanLabel": f"NCO_{nco_id} Output Power",
-                            "label": f"NCO_{nco_id}_pout",
-                            "type": "nco_derived",
-                            "ind": nco_id,
-                            "key": "pout",
-                            "plotType": "power",
-                            "units": "W",
-                            "t": merged_time,
-                            "data": output_power,
-                            "annotations": [],
-                            "drawStyle": "step",
-                            "show": False,
-                        },
-                    ],
-                    [
-                        {
-                            "chanLabel": f"NCO_{nco_id} Energy",
-                            "label": f"NCO_{nco_id}_energy",
-                            "type": "nco_derived",
-                            "ind": nco_id,
-                            "key": "energy",
-                            "plotType": "mag",
-                            "units": "J",
-                            "t": merged_time,
-                            "data": energy,
-                            "annotations": [],
-                            "drawStyle": "line",
-                            "show": False,
-                        },
-                    ],
-                    [
-                        {
-                            "chanLabel": f"NCO_{nco_id} Average Power",
-                            "label": f"NCO_{nco_id}_pavg",
-                            "type": "nco_derived",
-                            "ind": nco_id,
-                            "key": "pavg",
-                            "plotType": "power",
-                            "units": "W",
-                            "t": merged_time,
-                            "data": average_power,
-                            "annotations": [],
-                            "drawStyle": "line",
-                            "show": False,
-                        },
-                    ],
-                ],
-            )
+            for title, key, values, units, plot_type, style in (
+                ("Output Power", "pout", output_power, "W", "power", "step"),
+                ("Energy", "energy", energy, "J", "mag", "line"),
+                ("Average Power", "pavg", average, "W", "power", "line"),
+            ):
+                derived_channels.append([_derived_signal(
+                    f"NCO_{nco_id} {title}", f"NCO_{nco_id}_{key}", nco_id, units, merged_time, values,
+                    key=key, kind="nco_derived", style=style, plot_type=plot_type,
+                )])
 
         return derived_channels
 
@@ -716,7 +659,7 @@ class CalculationMixin:
 
     def _coherence_channels(self, time):
         def line(group, label, index, knots, data, pen, *, key=None, units="", kind="coherence_pathway"):
-            return _derived_signal(group, label, index, units, knots, data, pen, key=key or index,
+            return _derived_signal(group, label, index, units, knots, data, pen=pen, key=key or index,
                                    kind=kind, style="step", source_time=time.copy())
 
         knots, order = self.compute_coherence_order_profile(time)
@@ -772,20 +715,20 @@ class CalculationMixin:
             eff_time, eff_data = self.compute_effective_gradient_profile(times, gradient)
             ref_time, ref_data = self.get_trajectory_display_profile(times, raw)
             slew.append(_derived_signal("Gradient Slew Rate", f"S{axis}", index, slew_units,
-                                        slew_time, rate, pen, style="step"))
+                                        slew_time, rate, pen=pen, style="step"))
             trajectory.append(_derived_signal("Gradient Trajectory", f"T{axis}", index, traj_units,
-                                              times, raw.copy(), pen, raw_t=times.copy(), raw_data=raw.copy()))
+                                              times, raw.copy(), pen=pen, raw_t=times.copy(), raw_data=raw.copy()))
             effective.append(_derived_signal("Effective Gradient", f"G{axis},eff", index, units,
-                                             eff_time, eff_data, pen, key=f"G{axis}eff",
+                                             eff_time, eff_data, pen=pen, key=f"G{axis}eff",
                                              raw_t=times.copy(), raw_data=gradient.copy()))
             refocused.append(_derived_signal("Effective Trajectory", f"F{axis}", index, traj_units,
-                                             ref_time, ref_data, pen, raw_t=times.copy(), raw_data=raw.copy()))
+                                             ref_time, ref_data, pen=pen, raw_t=times.copy(), raw_data=raw.copy()))
             duty.append(_derived_signal("Gradient Duty Cycle", f"D{axis}", index, "%", duty_time,
-                                        self.compute_gradient_duty_cycle(duty_time, display), pen, style="step"))
+                                        self.compute_gradient_duty_cycle(duty_time, display), pen=pen, style="step"))
 
         time, residual = self.compute_trajectory_residual(refocused)
         magnitude = _derived_signal("Gradient Trajectory Residual", "|K|", "residual", trajectory[0]["units"],
-                                    time, residual, "c", key="Kmag")
+                                    time, residual, pen="c", key="Kmag")
         channels = [slew, trajectory, effective, refocused, [magnitude]]
         if coherence_time is not None:
             channels.extend(self._coherence_channels(coherence_time))
