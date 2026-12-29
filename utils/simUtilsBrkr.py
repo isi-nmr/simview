@@ -1,5 +1,6 @@
 import os
 import re
+from array import array
 from collections.abc import Callable, Mapping
 from functools import cache
 from math import prod
@@ -1357,193 +1358,97 @@ def readGrads(
     return _gradient_samples(_gradient_xml(gcube), total, progress_callback, progress_label)
 
 
-def initNco(nEvents: int) -> dict:
-    return {
-        "t": np.zeros(nEvents),
-        "p0": np.zeros(nEvents),
-        "p1": np.zeros(nEvents),
-        "p2": np.zeros(nEvents),
-        "am": np.zeros(nEvents),
-        "pw": np.zeros(nEvents),
-        "sf": np.zeros(nEvents),
-        "rgp": np.zeros(nEvents),
-    }
+def _fcube_entries(entries):
+    # xmltodict represents a single element as a mapping, repeated elements as a list.
+    return (entries,) if isinstance(entries, Mapping) else entries or ()
 
 
-def turnOffNco(ncos: dict, ncoNumber: int, t: np.ndarray, ind: int) -> None:
-    ncos[ncoNumber]["t"][ind] = t
-    ncos[ncoNumber]["p0"][ind] = float(ncos[ncoNumber]["p0"][ind - 1]) if ind > 0 else 0
-    ncos[ncoNumber]["p1"][ind] = float(ncos[ncoNumber]["p1"][ind - 1]) if ind > 0 else 0
-    ncos[ncoNumber]["p2"][ind] = float(ncos[ncoNumber]["p2"][ind - 1]) if ind > 0 else 0
-    ncos[ncoNumber]["am"][ind] = 0
-    ncos[ncoNumber]["pw"][ind] = 0
-    ncos[ncoNumber]["sf"][ind] = float(ncos[ncoNumber]["sf"][ind - 1]) if ind > 0 else 0
-    ncos[ncoNumber]["rgp"][ind] = 0
+def _line_number(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _fcube_lines(program):
+    mapping = {}
+    for entry in _fcube_entries((program.get("linemapping") or {}).get("map")):
+        number = _line_number(entry.get("@ln"))
+        if number is None:
+            continue
+        source = entry.get("@file") or entry.get("@cpd") or entry.get("@intern") or entry.get("@macro")
+        line = _line_number(entry.get("@line", entry.get("@ml")))
+        mapping[number] = {"source": str(source or "unknown"), "line": line}
+    return mapping
+
+
+_NCO_FIELDS = ("p0", "p1", "p2", "am", "pw", "sf")
+
+
+def _add_nco_sample(channels, current, event):
+    """Hold unspecified fields. NCO 0 mutes the last channel without resetting its phase."""
+    channel = event.get("nco", "1")
+    muted = channel == "0"
+    if muted and current is None:
+        return None
+    if not muted:
+        current = channel
+    if current not in channels:
+        channels[current] = {key: array("d") for key in ("t", *_NCO_FIELDS, "rgp")}
+    samples = channels[current]
+    samples["t"].append(event["t"])
+    for key in _NCO_FIELDS:
+        values = samples[key]
+        previous = values[-1] if values else 0.
+        if muted:
+            values.append(0. if key in ("am", "pw") else previous)
+        else:
+            values.append(float(event[key]) if key in event else previous)
+    gate = samples["rgp"]
+    if muted:
+        gate.append(0.)
+    elif "rgp" in event:
+        gate.append(_is_rgp_active(event["rgp"]))
+    elif event.get("ln") == "8000001":
+        gate.append(0.)
+    else:
+        gate.append(gate[-1] if gate else 0.)
+    return current
 
 
 def getRFEvents(
-    dict: dict,
+    program: dict,
     progress_callback: Callable[[float, str], None] | None = None,
     progress_label: str = "Parsing RF events",
+    *, include_channels: bool = True,
 ) -> tuple[dict, dict]:
-    ncos = {}
-
-    pulse_program = dict["pulseprogram"]
-    info = {
-        "pulProg": pulse_program["@path"].split("/")[-1],
-        "pulProgPath": pulse_program["@path"],
-    }
-    ind = 0
-    tUnit = float(pulse_program["@timeunit"])
-
-    indMaxes = {}
-    line_mapping: dict[int, dict[str, object]] = {}
-    line_event_times: list[float] = []
-    line_event_numbers: list[int] = []
-    parsed_events: list[dict[str, object]] = []
-
-    line_mapping_entries = pulse_program.get("linemapping", {}).get("map", [])
-    if isinstance(line_mapping_entries, Mapping):
-        line_mapping_entries = [line_mapping_entries]
-    for entry in line_mapping_entries:
-        if "@ln" not in entry:
+    pulse_program = program["pulseprogram"]
+    path = pulse_program["@path"]
+    scale = float(pulse_program["@timeunit"])
+    events = _fcube_entries(pulse_program["ev"])
+    step = max(len(events) // 200, 1)
+    channels = {}
+    current = None
+    records, times, lines = [], [], []
+    for index, event in enumerate(events):
+        if progress_callback is not None and (index % step == 0 or index == len(events) - 1):
+            progress_callback((index + 1) / len(events), progress_label)
+        record = {key[1:]: value for key, value in event.items() if key.startswith("@")}
+        records.append(record)
+        if "t" not in record:
             continue
-        try:
-            ln_value = int(entry["@ln"])
-        except (TypeError, ValueError):
-            continue
+        record["t"] = float(record["t"]) * scale
+        if "ln" in record and (number := _line_number(record["ln"])) is not None:
+            times.append(record["t"])
+            lines.append(number)
+        if include_channels:
+            current = _add_nco_sample(channels, current, record)
 
-        source_name = (
-            entry.get("@file")
-            or entry.get("@cpd")
-            or entry.get("@intern")
-            or entry.get("@macro")
-            or "unknown"
-        )
-        source_line_value = entry.get("@line", entry.get("@ml"))
-        try:
-            source_line_number = int(source_line_value) if source_line_value is not None else None
-        except (TypeError, ValueError):
-            source_line_number = None
-
-        line_mapping[ln_value] = {
-            "source": str(source_name),
-            "line": source_line_number,
-        }
-
-    ncoNumber = None
-
-    events = pulse_program["ev"]
-    if isinstance(events, Mapping):
-        events = [events]
-    total_events = len(events)
-    progress_step = max(total_events // 200, 1) if total_events > 0 else 1
-
-    for event_index, event in enumerate(events):
-        if progress_callback is not None and (
-            event_index % progress_step == 0 or event_index == total_events - 1
-        ):
-            progress_callback((event_index + 1) / max(total_events, 1), progress_label)
-
-        event_time: float | None = None
-        event_record: dict[str, object] = {}
-        if "@t" in event:
-            event_time = float(event["@t"]) * tUnit
-            event_record["t"] = event_time
-        for raw_key, raw_value in event.items():
-            if not raw_key.startswith("@"):
-                continue
-            key = raw_key[1:]
-            if key == "t":
-                continue
-            event_record[key] = raw_value
-        parsed_events.append(event_record)
-
-        if event_time is None:
-            continue
-
-        if "@ln" in event:
-            try:
-                line_event_times.append(event_time)
-                line_event_numbers.append(int(event["@ln"]))
-            except (TypeError, ValueError):
-                pass
-
-        if "@nco" in event:
-            if event["@nco"] == "0":
-                turnOffNco(
-                    ncos,
-                    ncoNumber,
-                    event_time,
-                    indMaxes[str(ncoNumber)],
-                )
-                indMaxes[ncoNumber] += 1
-                continue
-            ncoNumber = event["@nco"]
-        else:
-            ncoNumber = str(1)
-
-        if str(ncoNumber) not in ncos:
-            ncos[str(ncoNumber)] = initNco(len(dict["pulseprogram"]["ev"]))
-            indMaxes[str(ncoNumber)] = 0
-
-        ind = indMaxes[str(ncoNumber)]
-
-        ncos[ncoNumber]["t"][ind] = event_time
-
-        if "@p0" in event:
-            ncos[ncoNumber]["p0"][ind] = float(event["@p0"])
-        else:
-            ncos[ncoNumber]["p0"][ind] = ncos[ncoNumber]["p0"][ind - 1] if ind > 0 else 0
-
-        if "@p1" in event:
-            ncos[ncoNumber]["p1"][ind] = float(event["@p1"])
-        else:
-            ncos[ncoNumber]["p1"][ind] = ncos[ncoNumber]["p1"][ind - 1] if ind > 0 else 0
-
-        if "@p2" in event:
-            ncos[ncoNumber]["p2"][ind] = float(event["@p2"])
-        else:
-            ncos[ncoNumber]["p2"][ind] = ncos[ncoNumber]["p2"][ind - 1] if ind > 0 else 0
-
-        if "@pw" in event:
-            ncos[ncoNumber]["pw"][ind] = float(event["@pw"])
-        else:
-            ncos[ncoNumber]["pw"][ind] = ncos[ncoNumber]["pw"][ind - 1] if ind > 0 else 0
-
-        if "@am" in event:
-            ncos[ncoNumber]["am"][ind] = float(event["@am"])
-        else:
-            ncos[ncoNumber]["am"][ind] = ncos[ncoNumber]["am"][ind - 1] if ind > 0 else 0
-
-        if "@sf" in event:
-            ncos[ncoNumber]["sf"][ind] = float(event["@sf"])
-        else:
-            ncos[ncoNumber]["sf"][ind] = ncos[ncoNumber]["sf"][ind - 1] if ind > 0 else 0
-
-        if "@rgp" in event:
-            ncos[ncoNumber]["rgp"][ind] = 1 if _is_rgp_active(event["@rgp"]) else 0
-
-        elif "@ln" in event:
-            if event["@ln"] == "8000001":
-                ncos[ncoNumber]["rgp"][ind] = 0
-            else:
-                ncos[ncoNumber]["rgp"][ind] = ncos[ncoNumber]["rgp"][ind - 1] if ind > 0 else 0
-        else:
-            ncos[ncoNumber]["rgp"][ind] = ncos[ncoNumber]["rgp"][ind - 1] if ind > 0 else 0
-
-        indMaxes[str(ncoNumber)] += 1
-
-    for ncoKey, subDict in ncos.items():
-        for key, value in subDict.items():
-            if isinstance(value, np.ndarray):
-                subDict[key] = value[: indMaxes[ncoKey]]
-
-    info["lineMapping"] = line_mapping
-    info["lineEventTimes"] = np.asarray(line_event_times, dtype=float)
-    info["lineEventNumbers"] = np.asarray(line_event_numbers, dtype=int)
-    info["events"] = parsed_events
-
+    info = {"pulProg": path.split("/")[-1], "pulProgPath": path, "events": records,
+            "lineMapping": _fcube_lines(pulse_program), "lineEventTimes": np.asarray(times, dtype=float),
+            "lineEventNumbers": np.asarray(lines, dtype=int)}
+    ncos = {name: {key: np.asarray(values) for key, values in channel.items()}
+            for name, channel in channels.items()}
     return ncos, info
 
 
@@ -1567,10 +1472,8 @@ def read_all_fcube_event_infos(
     skip_fcube_stems: set[str] | None = None,
 ) -> list[dict[str, object]]:
     event_infos: list[dict[str, object]] = []
-    skipped_stems = skip_fcube_stems if skip_fcube_stems is not None else set()
-    fcube_paths = sorted(Path(path).glob("_FCube*.xml"))
-    filtered_paths = [fcube_path for fcube_path in fcube_paths if fcube_path.stem not in skipped_stems]
-    fcube_paths = filtered_paths
+    skipped_stems = skip_fcube_stems or set()
+    fcube_paths = sorted(p for p in Path(path).glob("_FCube*.xml") if p.stem not in skipped_stems)
     total_files = len(fcube_paths)
     if total_files == 0:
         return event_infos
@@ -1584,10 +1487,10 @@ def read_all_fcube_event_infos(
 
         with fcube_path.open() as handle:
             parsed = xmltodict.parse(handle.read())
-        _ncos, info = getRFEvents(
+        _, info = getRFEvents(
             parsed,
             progress_callback=_per_file_progress,
-            progress_label=f"Parsing {fcube_path.name}",
+            progress_label=f"Parsing {fcube_path.name}", include_channels=False,
         )
         info["fcube"] = fcube_path.stem
         annotate_fcube_event_jobs(info, *_read_fcube_job_markers(path, fcube_path.stem))

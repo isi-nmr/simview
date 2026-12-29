@@ -546,6 +546,25 @@ def test_bruker_pw_attenuation_db_to_watts_converts_from_db() -> None:
     )
 
 
+def test_rf_events_carry_each_nco_independently_and_keep_source_indices_aligned() -> None:
+    events = [
+        {"@t": "0", "@nco": "0"},
+        {"@t": "1", "@nco": "2", "@ln": "prelude", "@p0": "5", "@am": "7", "@pw": "2", "@sf": "9"},
+        {"@t": "2", "@ln": "1", "@p0": "20", "@rgp": "1"},
+        {"@t": "3", "@nco": "2", "@ln": "3", "@rgp": "1"},
+        {"@t": "4", "@nco": "0"},
+        {"@t": "5", "@ln": "8000001"},
+    ]
+    ncos, info = getRFEvents({"pulseprogram": {"@path": "test", "@timeunit": ".5", "ev": events}})
+    np.testing.assert_array_equal(info["lineEventNumbers"], [1, 3, 8000001])
+    np.testing.assert_array_equal(info["lineEventTimes"], [1., 1.5, 2.5])
+    np.testing.assert_array_equal(ncos["1"]["p0"], [20., 20.])
+    np.testing.assert_array_equal(ncos["1"]["rgp"], [1., 0.])
+    for field, values in {"t": [.5, 1.5, 2.], "am": [7., 7., 0.], "pw": [2., 2., 0.],
+                          "sf": [9., 9., 9.], "p0": [5., 5., 5.], "rgp": [0., 1., 0.]}.items():
+        np.testing.assert_array_equal(ncos["2"][field], values)
+
+
 def test_get_rf_events_treats_zero_rgp_as_inactive() -> None:
     pulse_program = {
         "pulseprogram": {
