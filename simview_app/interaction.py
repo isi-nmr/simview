@@ -3429,29 +3429,30 @@ class InteractionMixin(ProgramEvents):
                 if np.isfinite(float(time_value))
             },
         )
-        acquisition_details = self.get_acquisition_window_details()
-        acquisition_windows = [(float(item["start"]), float(item["end"])) for item in acquisition_details]
-        echo_candidates = self.find_trajectory_echo_candidates()
-        spin_echoes = self.find_spin_echo_candidates()
+        windows = [(float(item["start"]), float(item["end"]), str(item.get("job_type", "ADC")))
+                   for item in self.get_acquisition_window_details()]
+
+        def locate(candidates):
+            for candidate in candidates:
+                time = float(candidate["time"])
+                job = next((name for start, end, name in windows if start <= time <= end), None)
+                yield time, job, candidate
+
+        echoes = list(locate(self.find_trajectory_echo_candidates()))
+        spin_echoes = list(locate(self.find_spin_echo_candidates()))
         zero_time = getattr(self, "trajectoryZeroReferenceTime", None)
         for channel, plot in zip(getattr(self, "channels", []), getattr(self, "plots", []), strict=False):
-            plot.clear_annotation_markers(group="trajectory_flip")
-            plot.clear_annotation_markers(group="trajectory_echo")
-            plot.clear_annotation_markers(group="spin_echo")
-            plot.clear_annotation_markers(group="trajectory_zero")
-            plot.clear_annotation_markers(group="trajectory_excitation_reset")
+            for group in ("trajectory_flip", "trajectory_echo", "spin_echo", "trajectory_zero",
+                          "trajectory_excitation_reset"):
+                plot.clear_annotation_markers(group=group)
             plot.clear_overlay_regions(group="acquisition_window")
             if not channel or channel[0].get("chanLabel") not in {
                 "Gradient Trajectory", "Effective Gradient", "Effective Trajectory", "Gradient Trajectory Residual", "Coherence Order",
             }:
                 continue
-            for item in acquisition_details:
-                start_time, end_time = float(item["start"]), float(item["end"])
-                plot.add_overlay_region(
-                    start_time, end_time,
-                    color=self.get_acquisition_job_color(str(item.get("job_type", "ADC"))),
-                    group="acquisition_window",
-                )
+            for start, end, job in windows:
+                plot.add_overlay_region(start, end, color=self.get_acquisition_job_color(job),
+                                        group="acquisition_window")
             for flip_time in flip_times:
                 plot.add_annotation_marker(
                     flip_time,
@@ -3476,64 +3477,38 @@ class InteractionMixin(ProgramEvents):
                     color="#7a3e00",
                     group="trajectory_excitation_reset",
                 )
-            for candidate in echo_candidates:
-                echo_time = float(candidate["time"])
-                in_acquisition = any(start <= echo_time <= end for start, end in acquisition_windows)
-                plot.add_annotation_marker(
-                    echo_time,
-                    "Echo in ADC" if in_acquisition else "Echo",
-                    color="#006b3c" if in_acquisition else "#8a6500",
-                    group="trajectory_echo",
-                )
-            for candidate in spin_echoes:
-                echo_time = float(candidate["time"])
-                in_acquisition = any(start <= echo_time <= end for start, end in acquisition_windows)
-                plot.add_annotation_marker(
-                    echo_time,
-                    "SE in ADC" if in_acquisition else "SE (90°–180°)",
-                    color="#7b2cbf" if in_acquisition else "#9c36b5",
-                    group="spin_echo",
-                )
+            for time, job, _ in echoes:
+                plot.add_annotation_marker(time, "Echo in ADC" if job is not None else "Echo",
+                                           color="#006b3c" if job is not None else "#8a6500",
+                                           group="trajectory_echo")
+            for time, job, _ in spin_echoes:
+                plot.add_annotation_marker(time, "SE in ADC" if job is not None else "SE (90°–180°)",
+                                           color="#7b2cbf" if job is not None else "#9c36b5",
+                                           group="spin_echo")
 
         self.refresh_trajectory_flip_table()
-        self.refresh_coherence_results()
+        self._refresh_coherence_results(windows, spin_echoes, echoes)
 
-    def refresh_coherence_results(self) -> None:
-        legend = self.__dict__.get("acquisitionJobLegendLabel")
-        table = self.__dict__.get("echoResultsListWidget")
-        details = self.get_acquisition_window_details()
-        if legend is not None:
-            job_types = sorted({str(item.get("job_type", "ADC")) for item in details})
-            legend.setText("Acquisition colors: " + ", ".join(job_types) if job_types else "No acquisition jobs detected.")
-        if table is None:
+    def _refresh_coherence_results(self, windows, spin_echoes, echoes) -> None:
+        if (legend := self.__dict__.get("acquisitionJobLegendLabel")) is not None:
+            jobs = sorted({name for _, _, name in windows})
+            legend.setText("Acquisition colors: " + ", ".join(jobs) if jobs else "No acquisition jobs detected.")
+        if (table := self.__dict__.get("echoResultsListWidget")) is None:
             return
         table.clear()
-        for candidate in self.find_spin_echo_candidates():
-            time_value = float(candidate["time"])
-            job = next(
-                (str(item.get("job_type", "ADC")) for item in details if float(item["start"]) <= time_value <= float(item["end"])),
-                "outside ADC",
-            )
-            item = QtWidgets.QListWidgetItem(
-                f"SE {self.format_time(time_value)} | {job} | "
-                f"90° {self.format_time(float(candidate['excitation_time']))} → "
-                f"180° {self.format_time(float(candidate['refocus_time']))}",
-            )
-            item.setData(Qt.ItemDataRole.UserRole, time_value)
+
+        def add_result(time, job, prefix, description):
+            label = job if job is not None else "outside ADC"
+            item = QtWidgets.QListWidgetItem(f"{prefix}{self.format_time(time)} | {label} | {description}")
+            item.setData(Qt.ItemDataRole.UserRole, time)
             table.addItem(item)
-        for candidate in self.find_trajectory_echo_candidates():
-            time_value = float(candidate["time"])
-            job = next(
-                (str(item.get("job_type", "ADC")) for item in details if float(item["start"]) <= time_value <= float(item["end"])),
-                "outside ADC",
-            )
-            item = QtWidgets.QListWidgetItem(
-                f"{self.format_time(time_value)} | {job} | "
-                f"K=({candidate['kx']:.3g}, {candidate['ky']:.3g}, {candidate['kz']:.3g}) | "
-                f"|K|={candidate['residual']:.3g}",
-            )
-            item.setData(Qt.ItemDataRole.UserRole, time_value)
-            table.addItem(item)
+
+        for time, job, candidate in spin_echoes:
+            add_result(time, job, "SE ", f"90° {self.format_time(float(candidate['excitation_time']))} → "
+                                       f"180° {self.format_time(float(candidate['refocus_time']))}")
+        for time, job, candidate in echoes:
+            add_result(time, job, "", f"K=({candidate['kx']:.3g}, {candidate['ky']:.3g}, {candidate['kz']:.3g}) | "
+                                    f"|K|={candidate['residual']:.3g}")
 
     def find_spin_echo_candidates(self) -> list[dict[str, float]]:
         """Predict Hahn spin echoes produced by detected 90°–180° pairs."""

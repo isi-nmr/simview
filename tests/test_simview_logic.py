@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 from xml.etree import ElementTree as ET
 
 import numpy as np
@@ -1540,6 +1542,26 @@ def test_trajectory_flip_markers_are_refreshed_only_on_trajectory_plots(app_logi
         (1.0, "180° flip", "#006b6b"),
         (2.0, "180° flip", "#006b6b"),
     ]
+
+
+def test_echo_annotations_and_results_share_one_detection_pass(app_logic: GUIapp) -> None:
+    rows = []
+    app_logic.echoResultsListWidget = SimpleNamespace(clear=rows.clear, addItem=rows.append)
+    app_logic.channels = [[{"chanLabel": "Gradient Trajectory"}]]
+    app_logic.plots = [DummyCursorPlot()]
+    app_logic.get_acquisition_window_details = Mock(return_value=[{"start": 2, "end": 3, "job_type": "Nav"}])
+    app_logic.find_spin_echo_candidates = Mock(return_value=[{"time": 3, "excitation_time": 1, "refocus_time": 2}])
+    app_logic.find_trajectory_echo_candidates = Mock(return_value=[
+        {"time": 4, "kx": 0, "ky": 0, "kz": 0, "residual": 0},
+    ])
+
+    app_logic.refresh_trajectory_flip_markers()
+
+    app_logic.get_acquisition_window_details.assert_called_once_with()
+    app_logic.find_spin_echo_candidates.assert_called_once_with()
+    app_logic.find_trajectory_echo_candidates.assert_called_once_with()
+    assert [row.text().split(" | ")[1] for row in rows] == ["Nav", "outside ADC"]
+    assert [marker[1] for marker in app_logic.plots[0].markers] == ["Echo", "SE in ADC"]
 
 
 def test_trajectory_echo_and_acquisition_window_are_marked(app_logic: GUIapp) -> None:
