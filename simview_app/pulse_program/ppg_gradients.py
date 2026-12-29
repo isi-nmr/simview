@@ -9,6 +9,7 @@ import re
 
 import numpy as np
 
+from .ppg_expressions import OPERATIONS
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
 from .ppg_loops import ASSIGNMENT, CARRIER_DURATION, SHIM_RAMP, gradient_duration_option
 from .ppg_rf import GLOBAL_ALIGNMENT, RF_GROUP
@@ -22,7 +23,6 @@ GRADIENT_COMMAND = re.compile(
     r"\b(grad_(?:ramp|shape|off)|groff)\b(?:\s*<([^>]+)>)?(?:\s*\{([^}]*)\})?", re.I,
 )
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
-BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
 VECTOR_USE = re.compile(r"\b([A-Za-z_]\w*)\s*\[\s*\]")
 GRADIENT_LIST_FILE = re.compile(r"define\s+list\s*<\s*(gradient|grad_scalar|grad_shape)\s*>\s+(\w+)\s*=\s*<\s*([^<>]+?)\s*>", re.I)
@@ -262,7 +262,7 @@ def indexed_parameter(node, parameters, dimensions, evaluate):
 
 
 def gradient_binary(node, evaluate):
-    apply = BINARY_OPERATORS.get(type(node.op))
+    apply = OPERATIONS.get(type(node.op))
     if apply is None:
         raise ValueError("Unsupported gradient arithmetic")
     if apply is not operator.mul:

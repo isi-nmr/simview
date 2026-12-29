@@ -2,7 +2,8 @@
 
 import re
 
-from .ppg_loops import ASSIGNMENT, COUNTER_INDEX_ASSIGNMENT, RELATION_TEMPORARY
+from .ppg_expressions import RELATION_TEMPORARY
+from .ppg_loops import ASSIGNMENT, COUNTER_INDEX_ASSIGNMENT
 
 
 QUOTED_RELATION = re.compile(r'"([^"]*)"\s*(?:;.*)?')

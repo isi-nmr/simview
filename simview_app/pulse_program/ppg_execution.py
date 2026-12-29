@@ -12,12 +12,12 @@ from .ppg_acquisition import (
     topspin_receiver_channel,
 )
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
+from .ppg_expressions import NUMERIC_FUNCTIONS, TIMING_LITERAL, integer_value, numeric_value, relation_round
 from .ppg_gradients import GRADIENT_VALUE_REGISTER
 from .ppg_loops import (
-    ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, COUNTER_INDEX_ASSIGNMENT, NUMERIC_FUNCTIONS, PROGRAM_EXIT,
-    QUOTED_CONDITION, TIMING_LITERAL, UNCONDITIONAL_JUMP, collect_ppg_loops, counter_instructions,
-    counter_references, has_pulse_list_index_assignments, integer_value, numeric_value, relation_round,
-    timing_instructions, timing_targets,
+    ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, COUNTER_INDEX_ASSIGNMENT, PROGRAM_EXIT,
+    QUOTED_CONDITION, UNCONDITIONAL_JUMP, collect_ppg_loops, counter_instructions,
+    counter_references, has_pulse_list_index_assignments, timing_instructions, timing_targets,
 )
 from .ppg_phases import (
     DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_CONTINUATION, PHASE_GROUP, PHASE_PROGRAM, PhaseProgramState,

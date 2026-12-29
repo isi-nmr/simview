@@ -16,7 +16,8 @@ GRADIENT_LIST_INITIALIZER = re.compile(r"define\s+list\s*<\s*(?:gradient|grad_sc
 FREQUENCY_LIST_USE = re.compile(
     r"\b(\w+)(?:\s*\[\s*([+-]?\d+)\s*\])?\s*\^?\s*(\(\s*receive\s*\))?\s*:\s*f(\d+)\b", re.I,
 )
-NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+UNSIGNED_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+NUMBER = rf"[+-]?{UNSIGNED_NUMBER}"
 SCALAR_EXPRESSION = r"[+-]?\s*[\w.]+(?:\s*[+*/-]\s*[+-]?\s*[\w.]+)*"
 DIRECT_FREQUENCY = re.compile(
     rf"\bfq\s*=\s*({SCALAR_EXPRESSION})\s*(?:\(\s*([^()]*)\))?\s*:\s*f([1-8])\b", re.I,

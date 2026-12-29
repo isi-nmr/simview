@@ -21,20 +21,21 @@ from .ppg_acquisition import (
 )
 from .ppg_decoupling import rf_control_actions, rf_control_delay
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
+from .ppg_expressions import OPERATIONS, TIMING_UNITS, expand_time_units, numeric_value
 from .ppg_gradients import GRADIENT_POINT, GradientInstructions, gradient_binary, indexed_parameter
 from .ppg_signals import TRIGGER_JUMP, rotor_trigger_input, signal_actions
 from ..ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, LEADING_DURATION, collect_ppg_loops, duration_base,
-    numeric_value, ppg_frequency_offsets, resolve_loop_count,
+    ppg_frequency_offsets, resolve_loop_count,
 )
 from .ppg_phases import assign_rf_phases
 from .ppg_rf import FIXED_PULSE, apply_programmed_power, attach_rf_pulses, rf_trains
+from .ppg_timed_lists import NUMBER, UNSIGNED_NUMBER
 
-_PPG_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _PPG_DELAY_NAME = re.compile(r"[A-Za-z_]\w*")
 _PPG_PREDICATE_PARAMETER = r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*\[\s*(?:\d+|[A-Za-z_]\w*)\s*\])*"
-_PPG_PREDICATE_NUMBER = re.compile(rf"[-+]?{_PPG_NUMBER}")
+_PPG_PREDICATE_NUMBER = re.compile(NUMBER)
 _PPG_PREDICATE_OPERAND = rf"{_PPG_PREDICATE_PARAMETER}|{_PPG_PREDICATE_NUMBER.pattern}"
 _PPG_PREDICATE = re.compile(
     rf"({_PPG_PREDICATE_OPERAND})(?:\s*(==|!=|[<>](?:\s*=)?)\s*({_PPG_PREDICATE_OPERAND}))?"
@@ -43,8 +44,7 @@ _PPG_SWITCH_VALUES = {
     "off": 0, "no": 0, "false": 0, "on": 1, "yes": 1, "true": 1,
     "no_experiment": 0, "scan_experiment": 1, "setup_experiment": 2,
 }
-TIME_LITERAL = re.compile(rf"{_PPG_NUMBER}(?:ns?|us?|ms?|s)?", re.IGNORECASE)
-_PPG_TIME_FACTORS = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "s": 1.0}
+TIME_LITERAL = re.compile(rf"{UNSIGNED_NUMBER}(?:ns?|us?|ms?|s)?", re.IGNORECASE)
 _PPG_MAX_GRADIENT_VARIANTS = 9
 
 
@@ -52,12 +52,7 @@ _PPG_MAX_GRADIENT_VARIANTS = 9
 def ppg_delay_expression(expression: str) -> ast.Expression:
     if _PPG_DELAY_NAME.fullmatch(expression):
         return ast.Expression(ast.Name(id=expression))
-    converted = re.sub(
-        rf"(?<![\w.])({_PPG_NUMBER})\s*(ns?|us?|ms?|s)\b",
-        lambda match: f"({match[1]}*{_PPG_TIME_FACTORS[match[2][0].casefold()]})",
-        expression.strip(), flags=re.IGNORECASE,
-    )
-    return ast.parse(converted, mode="eval")
+    return ast.parse(expand_time_units(expression.strip()), mode="eval")
 
 
 @lru_cache(maxsize=1024)
@@ -883,7 +878,7 @@ class ProgramEvents:
         """Resolve a PPG delay token to seconds using the output D array."""
         token = token.strip()
         if fixed := FIXED_PULSE.fullmatch(token):
-            seconds = float(fixed[1]) * _PPG_TIME_FACTORS[fixed[2].casefold()]
+            seconds = float(fixed[1]) * float(TIMING_UNITS[fixed[2].casefold()])
             return max(0.0, seconds) if np.isfinite(seconds) else None
         structure = getattr(self, "pulseProgramStructure", {})
         parameters = structure.get("parameters", {})
@@ -945,12 +940,8 @@ class ProgramEvents:
             if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
                 value = evaluate(node.operand)
                 return value if isinstance(node.op, ast.UAdd) else -value
-            if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-                left, right = evaluate(node.left), evaluate(node.right)
-                if isinstance(node.op, ast.Add): return left + right
-                if isinstance(node.op, ast.Sub): return left - right
-                if isinstance(node.op, ast.Mult): return left * right
-                return left / right
+            if isinstance(node, ast.BinOp) and (apply := OPERATIONS.get(type(node.op))):
+                return apply(evaluate(node.left), evaluate(node.right))
             raise ValueError
         try:
             duration = evaluate(ppg_delay_expression(token))

@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, parameter_text
-from .ppg_loops import integer_value, scheduled_loop_cuts
+from .ppg_expressions import integer_value
+from .ppg_loops import scheduled_loop_cuts
 from .ppg_timed_lists import DELAY, DELAY_UNITS, NUMBER
 
 

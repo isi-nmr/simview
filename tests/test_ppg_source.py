@@ -8,7 +8,7 @@ from simview_app.pulse_program.ppg_events import ProgramEvents
 from simview_app.schematic_execution import ProgramExecutionView, ProgramPreview
 from simview_app.pulse_program.ppg_execution import execute_records, independent_channel_blocks
 from simview_app.ppg_loop_navigation import bind_executed_pointer_positions
-from simview_app.pulse_program.ppg_loops import numeric_value
+from simview_app.pulse_program.ppg_expressions import numeric_value
 from simview_app.pulse_program.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure

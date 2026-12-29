@@ -1,16 +1,12 @@
 """Resolve loop spans in a precompiled Bruker pulse program."""
 
-import ast
 from bisect import bisect_left
-from collections import ChainMap
-from fractions import Fraction
-from functools import lru_cache
 import math
-import operator
 import re
 
 import numpy as np
 
+from .ppg_expressions import integer_value
 from .ppg_timed_lists import FREQUENCY_LIST_USE, NUMBER, advance_pointer
 
 DURATION_MULTIPLIER = rf"(?:\s*\*\s*(?:{NUMBER}|[A-Za-z_]\w*))?"
@@ -35,52 +31,12 @@ TIMING_INSTRUCTION = re.compile(r"(?:^|\s)([idr])(d|pu)([0-9]|[1-5][0-9]|6[0-3])
 TIMING_ACTIONS = re.compile(rf"(?!(?:define|goto|if|lo|subr)\b){CARRIER_DURATION}\s+(.+)", re.I)
 TIMING_DECLARATION = re.compile(r"define\s+(?:delay|pulse)\s+(\w+)\b", re.I)
 TIMING_REGISTER = re.compile(r"[dp]\d+", re.I)
-TIMING_LITERAL = re.compile(r"(?<![\w.])((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(ns?|us?|ms?|s)\b", re.I)
-TIMING_UNITS = {"n": "1e-9", "u": "1e-6", "m": "1e-3", "s": "1"}
-RELATION_TEMPORARY = re.compile(r"\$([db][0-9])\b")
-RELATION_TEMPORARY_PREFIX = "_ppg_temporary_"
 IDENTIFIER = re.compile(r"\$[db][0-9]\b|(?<![.$])\b[A-Za-z_]\w*\b")
-OPERATIONS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
-COMPARISONS = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
-               ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 INDEX_ASSIGNMENT = re.compile(
     r'"\s*(\w+)\.idx\s*=\s*(?:(\w+)\.idx\s*([+-])\s*)?([+-]?\d+|\w+(?:\[\d+\])?)\s*"',
     re.I,
 )
 COUNTER_INDEX_ASSIGNMENT = re.compile(r'"\s*(\w+)\.idx\s*=\s*(.+)"', re.I)
-
-
-def relation_trunc(value, base=None):
-    if base is None:
-        return int(value)
-    return math.trunc(float(value / base)) * base
-
-
-def relation_round(value, base):
-    multiples = float(value / base)
-    whole = math.trunc(multiples)
-    if abs(multiples - whole) >= 0.5:
-        whole += 1 if multiples > 0 else -1
-    return whole * base
-
-
-def kronecker_delta(left, right):
-    if left.denominator != 1 or right.denominator != 1:
-        raise ValueError("kronecker_delta requires integer arguments")
-    return int(left == right)
-
-
-NUMERIC_CONSTANTS = {
-    "DEG": 180 / math.pi, "E": math.e, "LN10": math.log(10), "PI": math.pi, "RAD": math.pi / 180,
-}
-NUMERIC_FUNCTIONS = {
-    "abs": (abs, (1,)), "trunc": (relation_trunc, (1, 2)),
-    "max": (max, (2,)), "larger": (max, (2,)), "min": (min, (2,)), "round": (relation_round, (2,)),
-    "tdmax": (lambda base, budget, increment: min(base, budget / increment), (3,)),
-    "kronecker_delta": (kronecker_delta, (2,)), "pow": (math.pow, (2,)),
-    **{name: (getattr(math, name), (1,))
-       for name in ("acos", "asin", "atan", "cos", "exp", "log", "log10", "sin", "sqrt", "tan")},
-}
 
 
 def counter_instructions(code):
@@ -141,84 +97,6 @@ def counter_references(expressions, aliases):
             if name in aliases:
                 pending.append(aliases[name])
     return names
-
-
-@lru_cache(maxsize=1024)
-def numeric_expression(expression):
-    if "~" in expression:
-        raise ValueError("Unsupported bitwise operator")
-    expression = TIMING_LITERAL.sub(lambda match: f"({match[1]}*{TIMING_UNITS[match[2][0].casefold()]})", expression)
-    # Python's unary ~ has the precedence of the PPG logical ! operator.
-    expression = re.sub(r"!(?!=)", "~", expression)
-    expression = re.sub(r"([<>])\s+=", r"\1=", expression)
-    expression = RELATION_TEMPORARY.sub(lambda match: RELATION_TEMPORARY_PREFIX + match[1], expression)
-    expression = expression.translate(str.maketrans("{}", "()")).replace("&&", " and ").replace("||", " or ")
-    return ast.parse(expression.strip(), mode="eval").body
-
-
-def numeric_value(expression, parameters, aliases, runtime):
-    def indexed_value(entries, index):
-        if not isinstance(entries, (list, tuple)) or index.denominator != 1 or not 0 <= index < len(entries):
-            raise ValueError
-        return entries[int(index)]
-
-    def evaluate(node, active=()):
-        if isinstance(node, ast.Name):
-            name = node.id
-            if name.startswith(RELATION_TEMPORARY_PREFIX):
-                name = "$" + name[len(RELATION_TEMPORARY_PREFIX):]
-            if name not in runtime and name in aliases and name not in active:
-                return evaluate(numeric_expression(aliases[name]), (*active, name))
-            value = values[name]
-        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
-            name = node.value.id
-            entries = values.get(f"{name}.entries", values.get(name))
-            value = indexed_value(entries, evaluate(node.slice, active))
-        elif (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Subscript)
-              and isinstance(node.value.value, ast.Name)):
-            entries = values.get(f"{node.value.value.id}.{node.attr}")
-            value = indexed_value(entries, evaluate(node.value.slice, active))
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.attr in {"idx", "len", "max"}:
-            value = values[f"{node.value.id}.{node.attr}"]
-        elif isinstance(node, ast.Constant):
-            value = node.value
-        elif isinstance(node, ast.BinOp) and (apply := OPERATIONS.get(type(node.op))) is not None:
-            return apply(evaluate(node.left, active), evaluate(node.right, active))
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
-            left, right = evaluate(node.left, active), evaluate(node.right, active)
-            return left - int(left / right) * right
-        elif isinstance(node, ast.BoolOp):
-            combine = all if isinstance(node.op, ast.And) else any
-            return Fraction(combine(evaluate(operand, active) for operand in node.values))
-        elif isinstance(node, ast.Compare) and len(node.ops) == 1:
-            compare = COMPARISONS[type(node.ops[0])]
-            return Fraction(compare(evaluate(node.left, active), evaluate(node.comparators[0], active)))
-        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Invert):
-            return Fraction(not evaluate(node.operand, active))
-        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            operand = evaluate(node.operand, active)
-            return -operand if isinstance(node.op, ast.USub) else operand
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-            function, arities = NUMERIC_FUNCTIONS[node.func.id]
-            if len(node.args) not in arities:
-                raise ValueError
-            return Fraction(function(*(evaluate(argument, active) for argument in node.args)))
-        else:
-            raise ValueError
-        if type(value) not in (int, float, Fraction):
-            raise ValueError
-        return Fraction(value)
-
-    values = ChainMap(runtime, parameters, NUMERIC_CONSTANTS)
-    try:
-        return evaluate(numeric_expression(expression))
-    except (KeyError, SyntaxError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
-        return None
-
-
-def integer_value(expression, parameters, aliases, runtime):
-    value = numeric_value(expression, parameters, aliases, runtime)
-    return int(value) if value is not None and value.denominator == 1 else None
 
 
 def scheduled_loop_cuts(scheduled):
