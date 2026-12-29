@@ -2,6 +2,7 @@
 
 import ast
 from collections import ChainMap
+from functools import lru_cache
 import operator
 from pathlib import Path
 import re
@@ -9,12 +10,17 @@ import re
 import numpy as np
 
 from .ppg_jcamp import INDEXED_ARRAY_HEADER, numeric_values
-from .ppg_loops import ASSIGNMENT, CARRIER_DURATION
+from .ppg_loops import ASSIGNMENT, CARRIER_DURATION, SHIM_RAMP, gradient_duration_option
 from .ppg_rf import GLOBAL_ALIGNMENT, RF_GROUP
 from .ppg_timed_lists import NUMBER
 
 SHAPED_GRADIENT = re.compile(r"\bgrad_shape\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
 GRADIENT_EXPRESSION = re.compile(r"\bgrad_(?:shape|ramp)\s*(?:<\s*([^<>]*)\s*>)?\s*\{([^}]*)\}", re.I)
+GRADIENT_POINT = re.compile(r"\bgrad_(?:ramp|shape|off)\b", re.IGNORECASE)
+POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)
+GRADIENT_COMMAND = re.compile(
+    r"\b(grad_(?:ramp|shape|off)|groff)\b(?:\s*<([^>]+)>)?(?:\s*\{([^}]*)\})?", re.I,
+)
 BARE_TRANSITION = re.compile(r"^(?:\w+\s*,\s*)?(?:grad_ramp|grad_off|groff)\b", re.I)
 BINARY_OPERATORS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 LIST_OPERATION = re.compile(r"\b(\w+)\s*\.\s*(inc|dec|res|store|restore)\b", re.I)
@@ -424,6 +430,149 @@ def gradient_matrix(parameters, list_indices, options):
         if np.allclose(gram, calibration, atol=1e-5, rtol=0.):
             return matrix
     return None
+
+
+def _select_fixed_polarity(event: dict) -> None:
+    """Keep the initial plusminus entry on axes with a compiled polarity pair."""
+    components = event["gradient_components"]
+    if len(components) not in {3, 4}:
+        return
+    axes = [axis for axis, component in enumerate(components[:3]) if POLARITY_LIST.search(component)]
+    targets = event.get("compiled_ramped_target")
+    if targets is not None:
+        event["compiled_ramped_target"] = tuple(
+            values[:1] if axis in axes and values.size == 2 and values[0] == -values[1] else values
+            for axis, values in enumerate(targets)
+        )
+    waveform = event.get("compiled_gradient_samples")
+    if waveform is not None and waveform.ndim == 3 and waveform.shape[1] == 2:
+        # The compiler emits both entries even when no active PPG instruction
+        # advances the list. Other axes may independently sweep a list.
+        fixed_axes = [axis for axis in axes if np.array_equal(waveform[axis, 0], -waveform[axis, 1])]
+        if fixed_axes:
+            selected = waveform.copy()
+            selected[fixed_axes, 1] = selected[fixed_axes, 0]
+            event["compiled_gradient_samples"] = (
+                selected[:, 0] if np.array_equal(selected[:, 0], selected[:, 1]) else selected
+            )
+
+def _control_blocks(codes):
+    gcon_blocks = {}
+    for control, code in enumerate(codes):
+        if not re.search(r"\bgc_control$", code, re.IGNORECASE):
+            continue
+        opening = next((i for i in range(control + 1, len(codes)) if codes[i]), None)
+        if opening is None or codes[opening] != "{":
+            continue
+        depth = 1
+        for index in range(opening + 1, len(codes)):
+            depth += (codes[index] == "{") - (codes[index] == "}")
+            if depth == 0:
+                break
+            gcon_blocks[index] = control
+    return gcon_blocks
+
+
+def _arguments(text):
+    return tuple(part.strip() for part in text.split(",")) if text else ()
+
+
+class GradientInstructions:
+    """Bind the compiled gradient table to one complete or streamed execution window."""
+
+    def __init__(self, records, codes, structure, omitted):
+        self.targets = structure.get("ramped_gradient_targets", ())
+        self.waveforms = structure.get("sampled_gradient_points", {})
+        self.b0_points = structure.get("compiled_b0_points", {})
+        self.control_blocks = _control_blocks(codes)
+        self.polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.I) for code in codes)
+        self.order = 0
+
+        # A legacy grad_ramp can drive the shim controller instead of a gradient.
+        parse_shim = lru_cache(maxsize=1024)(SHIM_RAMP.search)
+        parse_gradient = lru_cache(maxsize=1024)(GRADIENT_COMMAND.search)
+        self.shims = [parse_shim(code) for code in codes]
+        self.commands = [None if shim and shim[1].casefold() == "grad_ramp" else parse_gradient(code)
+                         for code, shim in zip(codes, self.shims)]
+
+        # EPI commands must consume their table entries before collapsing the
+        # readout. Repeated instructions share a point and groff has no entry.
+        self.points = {}
+        order = {}
+        for index, command in enumerate(self.commands):
+            if not command or index in omitted or not GRADIENT_POINT.search(codes[index]):
+                continue
+            if re.match(r"define\b", codes[index], re.I):
+                continue
+            original = records[index].get("original_record_index", index)
+            self.points[index] = order.setdefault(original, len(order))
+        if len(order) != len(self.targets):
+            self.points.clear()
+
+        self.saved = structure.get("saved_gradient_source", {})
+        self.shim_context = self.saved or structure
+        self.saved_delays = self.saved.get("compiled_delays", {})
+        self.pointers = records
+        if self.saved:
+            names = set(self.saved["gradient_scalar_lists"]) | self.saved["shim_vector_widths"].keys()
+            self.pointers = with_gradient_list_indices(records, self.saved["parameters"], names)
+
+    def attach_shim(self, event, shim, resolve):
+        ramp = gradient_duration_option(_arguments(shim[2]))
+        duration = resolve(ramp) if ramp else None
+        if ramp and duration is None:
+            duration = self.saved_delays.get(ramp.casefold())
+        expression = shim[3].strip()
+        event.update(shim_ramp_token=ramp, shim_ramp_duration=duration, shim_source=expression, shim_vector=None)
+        reference = re.fullmatch(r"(\w+)\s*\[\s*\]", expression)
+        if not reference:
+            return
+        name = reference[1]
+        width = self.shim_context.get("shim_vector_widths", {}).get(name)
+        if not width:
+            return
+        values = self.shim_context["parameters"][name]
+        pointers = event.get("loop_list_indices")
+        if pointers is None:
+            pointers = self.pointers[event["record_index"]].get("gradient_list_indices", {})
+        index = pointers.get(name.casefold(), pointers.get(name, 0))
+        row = index % (len(values) // width)
+        event.update(shim_source=f"{name}[{row}]", shim_vector=values[row * width:(row + 1) * width])
+
+    def attach_gradient(self, event, record, code, resolve):
+        index = event["record_index"]
+        command, options, body = self.commands[index].groups()
+        command = command.casefold()
+        options = _arguments(options)
+        event.update(gradient_command=command, gradient_options=options,
+                     gradient_components=_arguments(body), gradient_order=self.order)
+        self.order += 1
+        for key in ("gradient_list_indices", "runtime_gradient_registers"):
+            if key in record:
+                event[key] = record[key]
+        if override := gradient_duration_option(options):
+            key = "gradient_shape" if command == "grad_shape" else "gradient_ramp"
+            event[f"{key}_token"] = override
+            event[f"{key}_duration"] = resolve(override)
+        if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", event["text"], re.I):
+            event["duration"] = 0.0
+        if original := record.get("topspin_rectangular_gradient"):
+            event["text"] = original
+        if record.get("topspin_shaped_gradient"):
+            event["topspin_shaped_gradient"] = True
+        if self.saved:
+            event["saved_gradient_indices"] = self.pointers[index].get("gradient_list_indices")
+        point = self.points.get(index)
+        if point in self.b0_points and "xyzb0" in {option.casefold() for option in options}:
+            event["b0_samples"] = self.b0_points[point]
+        if point is None:
+            return
+        if self.targets[point] is not None:
+            event["compiled_ramped_target"] = self.targets[point]
+        if point in self.waveforms and "grad_shape" in record["text"].lower():
+            event["compiled_gradient_samples"] = self.waveforms[point]
+        if not self.polarity_varies and POLARITY_LIST.search(code):
+            _select_fixed_polarity(event)
 
 
 class ProgramGradientView:

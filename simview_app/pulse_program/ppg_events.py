@@ -21,12 +21,12 @@ from .ppg_acquisition import (
 )
 from .ppg_decoupling import rf_control_actions, rf_control_delay
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
-from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
+from .ppg_gradients import GRADIENT_POINT, GradientInstructions, gradient_binary, indexed_parameter
 from .ppg_signals import TRIGGER_JUMP, rotor_trigger_input, signal_actions
 from ..ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
-    ALIAS, ASSIGNMENT, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base,
-    gradient_duration_option, numeric_value, ppg_frequency_offsets, resolve_loop_count,
+    ALIAS, ASSIGNMENT, LEADING_DURATION, collect_ppg_loops, duration_base,
+    numeric_value, ppg_frequency_offsets, resolve_loop_count,
 )
 from .ppg_phases import assign_rf_phases
 from .ppg_rf import FIXED_PULSE, apply_programmed_power, attach_rf_pulses, rf_trains
@@ -44,8 +44,6 @@ _PPG_SWITCH_VALUES = {
     "no_experiment": 0, "scan_experiment": 1, "setup_experiment": 2,
 }
 TIME_LITERAL = re.compile(rf"{_PPG_NUMBER}(?:ns?|us?|ms?|s)?", re.IGNORECASE)
-_PPG_GRADIENT_POINT = re.compile(r"\bgrad_(?:ramp|shape|off)\b", re.IGNORECASE)
-_PPG_POLARITY_LIST = re.compile(r"\bplusminus\b", re.IGNORECASE)
 _PPG_TIME_FACTORS = {"n": 1e-9, "u": 1e-6, "m": 1e-3, "s": 1.0}
 _PPG_MAX_GRADIENT_VARIANTS = 9
 
@@ -169,7 +167,6 @@ class ProgramEvents:
         parse_duration_token = lru_cache(maxsize=1024)(self.get_ppg_duration_token)
         parse_signals = lru_cache(maxsize=1024)(signal_actions)
         parse_switch = lru_cache(maxsize=1024)(ADC_SWITCH.search)
-        parse_shim_command = lru_cache(maxsize=1024)(SHIM_RAMP.search)
 
         @lru_cache(maxsize=1024)
         def source_is_epi(source):
@@ -199,7 +196,6 @@ class ProgramEvents:
 
         events: list[dict] = []
         module_stack: list[str] = [] if continuation is None else continuation.setdefault("modules", [])
-        gradient_order = 0
         epi_readouts: dict[int, tuple[int, dict | None]] = {}
         codes = [instruction_code(record["text"]) for record in active_records]
         for index, record in enumerate(active_records):
@@ -222,44 +218,9 @@ class ProgramEvents:
             if use_resolved_epi_branch and readout is None
             for index in range(start, stop + 1)
         }
-        # Match the compiler's instruction order before replacing the EPI
-        # commands with one readout event. Hardware groff uses no table point.
-        point_targets = structure.get("ramped_gradient_targets", ())
+        gradients = GradientInstructions(active_records, codes, structure, omitted_records)
         channel_tracks, channel_joins = independent_channel_blocks(codes)
         rotor_input = rotor_trigger_input(codes)
-        shim_commands = [parse_shim_command(code) for code in codes]
-        polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.IGNORECASE) for code in codes)
-        point_records = [
-            index for index, code in enumerate(codes) if index not in omitted_records
-            and not re.match(r"define\b", code, re.IGNORECASE) and _PPG_GRADIENT_POINT.search(code)
-            and not (shim_commands[index] and shim_commands[index][1].casefold() == "grad_ramp")
-        ]
-        original_points = {index: active_records[index].get("original_record_index", index) for index in point_records}
-        point_order = {index: point for point, index in enumerate(dict.fromkeys(original_points.values()))}
-        point_indices = ({index: point_order[original] for index, original in original_points.items()}
-                         if len(point_order) == len(point_targets) else {})
-        waveforms = structure.get("sampled_gradient_points", {})
-        b0_points = structure.get("compiled_b0_points", {})
-        saved_gradients = structure.get("saved_gradient_source", {})
-        saved_pointers = with_gradient_list_indices(
-            active_records, saved_gradients["parameters"],
-            set(saved_gradients["gradient_scalar_lists"]) | saved_gradients["shim_vector_widths"].keys(),
-        ) if saved_gradients else active_records
-        shim_context = saved_gradients or structure
-        saved_delays = saved_gradients.get("compiled_delays", {})
-        gcon_blocks = {}
-        for control, code in enumerate(codes):
-            if not re.search(r"\bgc_control$", code, re.IGNORECASE):
-                continue
-            opening = next((i for i in range(control + 1, len(codes)) if codes[i]), None)
-            if opening is None or codes[opening] != "{":
-                continue
-            depth = 1
-            for index in range(opening + 1, len(codes)):
-                depth += (codes[index] == "{") - (codes[index] == "}")
-                if depth == 0:
-                    break
-                gcon_blocks[index] = control
         epi_readout_end = -1
         receiver_gain_lists = structure.get("receiver_gain_lists", {})
         rf_positions = rf_shape_list_positions(active_records, structure, loop_aliases)
@@ -296,8 +257,7 @@ class ProgramEvents:
             text = str(record.get("text", "")).strip()
             lowered = text.lower()
             code = codes[record_index]
-            shim_ramp = shim_commands[record_index]
-            legacy_shim = shim_ramp and shim_ramp[1].casefold() == "grad_ramp"
+            shim_ramp = gradients.shims[record_index]
             if marker := MODULE_MARKER.match(text):
                 if marker[1].casefold() == "begin":
                     module_stack.append(marker[2])
@@ -329,7 +289,7 @@ class ProgramEvents:
                 duration_token = max(phase_delays, key=lambda token: (
                     phase_delays[token] is None, phase_delays[token] or 0.0))
                 kind = "rf" if trains else "delay"
-            elif not legacy_shim and (_PPG_GRADIENT_POINT.search(code) or re.search(r"\bgroff\b", code, re.IGNORECASE)):
+            elif gradients.commands[record_index]:
                 kind = "gradient"
             elif trains or re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
                 kind = "rf"
@@ -370,23 +330,7 @@ class ProgramEvents:
             if record.get("pv_dummy_scan"):
                 event["pv_dummy_scan"] = True
             if shim_ramp:
-                options = tuple(option.strip() for option in (shim_ramp[2] or "").split(","))
-                ramp = gradient_duration_option(options)
-                event["shim_ramp_token"] = ramp
-                event["shim_ramp_duration"] = resolve(ramp) if ramp else None
-                if ramp and event["shim_ramp_duration"] is None:
-                    event["shim_ramp_duration"] = saved_delays.get(ramp.casefold())
-                expression = shim_ramp[3].strip()
-                event.update(shim_source=expression, shim_vector=None)
-                if reference := re.fullmatch(r"(\w+)\s*\[\s*\]", expression):
-                    name = reference[1]
-                    if width := shim_context.get("shim_vector_widths", {}).get(name):
-                        values = shim_context["parameters"][name]
-                        pointers = (list_indices if list_indices is not None else
-                                    saved_pointers[record_index].get("gradient_list_indices", {}))
-                        index = pointers.get(name.casefold(), pointers.get(name, 0))
-                        row = index % (len(values) // width)
-                        event.update(shim_source=f"{name}[{row}]", shim_vector=values[row * width:(row + 1) * width])
+                gradients.attach_shim(event, shim_ramp, resolve)
             event.update((key, record[key]) for key in ("rf_active", "cpd_clock", "rf_started") if key in record)
             if phase_setup:
                 event["phase_setup"] = tuple((channel, symbol, degrees, phase_delays.get(delay))
@@ -428,7 +372,7 @@ class ProgramEvents:
                 event["duration_token"] = duration_token
                 resolved_duration = resolve(duration_token)
                 if shim_ramp and resolved_duration is None:
-                    resolved_duration = saved_delays.get(duration_token.casefold())
+                    resolved_duration = gradients.saved_delays.get(duration_token.casefold())
                 if resolved_duration is not None:
                     event["duration"] = resolved_duration
                 if re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
@@ -436,47 +380,10 @@ class ProgramEvents:
             attach_receiver_timing(event, record, structure.get("parameters", {}), resolve)
             if kind == "rf":
                 apply_programmed_power(event, record, structure["parameters"], power_lists)
-            if record_index in gcon_blocks:
-                event["gcon_control"] = gcon_blocks[record_index]
+            if record_index in gradients.control_blocks:
+                event["gcon_control"] = gradients.control_blocks[record_index]
             if kind == "gradient":
-                instruction = re.search(
-                    r"\b(grad_(?:ramp|shape|off)|groff)\b(?:\s*<([^>]+)>)?(?:\s*\{([^}]*)\})?",
-                    codes[record_index], re.IGNORECASE,
-                )
-                command, options, body = instruction.groups()
-                event.update(
-                    gradient_command=command.casefold(),
-                    gradient_options=tuple(option.strip() for option in options.split(",")) if options else (),
-                    gradient_components=tuple(component.strip() for component in body.split(",")) if body else (),
-                )
-                if "gradient_list_indices" in record:
-                    event["gradient_list_indices"] = record["gradient_list_indices"]
-                if "runtime_gradient_registers" in record:
-                    event["runtime_gradient_registers"] = record["runtime_gradient_registers"]
-                if override := gradient_duration_option(event["gradient_options"]):
-                    key = "gradient_shape" if event["gradient_command"] == "grad_shape" else "gradient_ramp"
-                    event[f"{key}_token"] = override
-                    event[f"{key}_duration"] = resolve(override)
-                if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", text, re.IGNORECASE):
-                    event["duration"] = 0.0
-                if original := record.get("topspin_rectangular_gradient"):
-                    event["text"] = original
-                if record.get("topspin_shaped_gradient"):
-                    event["topspin_shaped_gradient"] = True
-                event["gradient_order"] = gradient_order
-                gradient_order += 1
-                point = point_indices.get(record_index)
-                if saved_gradients:
-                    event["saved_gradient_indices"] = saved_pointers[record_index].get("gradient_list_indices")
-                if point in b0_points and "xyzb0" in {option.casefold() for option in event["gradient_options"]}:
-                    event["b0_samples"] = b0_points[point]
-                if point is not None:
-                    if point_targets[point] is not None:
-                        event["compiled_ramped_target"] = point_targets[point]
-                    if point in waveforms and "grad_shape" in lowered:
-                        event["compiled_gradient_samples"] = waveforms[point]
-                    if not polarity_varies and _PPG_POLARITY_LIST.search(codes[record_index]):
-                        self.select_fixed_ppg_gradient_polarity(event)
+                gradients.attach_gradient(event, record, code, resolve)
             if record_index in frequency_offsets:
                 event["frequency_offsets"] = frequency_offsets[record_index]
             events.append(event)
@@ -498,31 +405,6 @@ class ProgramEvents:
         return self.annotate_ppg_gradient_variants(
             events, active_records, structure.get("parameters", {}), structure.get("gradient_vector_lists", ()),
         )
-
-    @staticmethod
-    def select_fixed_ppg_gradient_polarity(event: dict) -> None:
-        """Keep the initial plusminus entry on axes with a compiled polarity pair."""
-        components = event["gradient_components"]
-        if len(components) not in {3, 4}:
-            return
-        axes = [axis for axis, component in enumerate(components[:3]) if _PPG_POLARITY_LIST.search(component)]
-        targets = event.get("compiled_ramped_target")
-        if targets is not None:
-            event["compiled_ramped_target"] = tuple(
-                values[:1] if axis in axes and values.size == 2 and values[0] == -values[1] else values
-                for axis, values in enumerate(targets)
-            )
-        waveform = event.get("compiled_gradient_samples")
-        if waveform is not None and waveform.ndim == 3 and waveform.shape[1] == 2:
-            # The compiler emits both entries even when no active PPG instruction
-            # advances the list. Other axes may independently sweep a list.
-            fixed_axes = [axis for axis in axes if np.array_equal(waveform[axis, 0], -waveform[axis, 1])]
-            if fixed_axes:
-                selected = waveform.copy()
-                selected[fixed_axes, 1] = selected[fixed_axes, 0]
-                event["compiled_gradient_samples"] = (
-                    selected[:, 0] if np.array_equal(selected[:, 0], selected[:, 1]) else selected
-                )
 
     def build_ppg_epi_readout(
         self, records: list[dict], start_index: int, job: str,
@@ -901,7 +783,7 @@ class ProgramEvents:
                 selected.append(record)
                 if static_parameters is None and not structure.get("topspin_source"):
                     if (starts_delay(self.get_ppg_duration_token(text)) or ADC_SETUP.search(text)
-                            or ADC_GATE.search(text) or _PPG_GRADIENT_POINT.search(text)
+                            or ADC_GATE.search(text) or GRADIENT_POINT.search(text)
                             or rf_trains(text, pulse_names, starts_delay, pulse_lists)):
                         static_parameters = runtime_parameters.copy()
                     elif declaration := ALIAS.fullmatch(text):
