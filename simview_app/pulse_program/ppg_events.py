@@ -61,6 +61,45 @@ def ppg_gradient_expression(expression: str) -> ast.Expression:
     return ast.parse(expression.replace("[]", "").strip(), mode="eval")
 
 
+def _delay_token(token, names):
+    if not token:
+        return False
+    name = duration_base(token).casefold()
+    return name in names or bool(TIME_LITERAL.fullmatch(name) or re.fullmatch(r"d\d+", name))
+
+
+def _timing_names(structure):
+    """Classify durations using declarations in the whole source, even for streamed prefixes."""
+    loop_aliases = {}
+    aliases = {}
+    pulses = set(structure.get("compiled_pulse_lists", {}))
+    delays = {"de", *(name.casefold() for name in structure.get("delay_names", ()))}
+    for record in structure.get("records", ()):
+        code = str(record.get("text", "")).partition(";")[0].strip()
+        if alias := ALIAS.fullmatch(code):
+            loop_aliases[alias[1]] = alias[2].strip()
+        if pulse := re.match(r"define\s+pulse\s+(\w+)\b", code, re.I):
+            pulses.add(pulse[1].casefold())
+        if declaration := re.fullmatch(r"define\s+delay\s+(\w+)(?:\s*=\s*(.+))?", code, re.I):
+            name, expression = declaration.groups()
+            delays.add(name.casefold())
+            if expression and "$" not in expression:
+                aliases[name.casefold()] = expression.strip("{} ")
+        if assignment := re.fullmatch(r'"?\s*([A-Za-z_]\w*)\s*=\s*([^";]+)"?', code):
+            name, expression = assignment.groups()
+            if not re.fullmatch(r"ph\d+", name, re.I):
+                aliases[name.casefold()] = expression.strip()
+    delays.update(aliases)
+    return loop_aliases, aliases, pulses, delays
+
+
+def _control_is_instant(token, controls, receiver_switch, is_delay):
+    """A control may be carried by a leading delay or take effect immediately."""
+    if controls and not is_delay(token):
+        return True
+    return bool(receiver_switch and (token is None or ADC_SWITCH.fullmatch(token)))
+
+
 def _apply_preamble(record, text, parameters, aliases, temporaries):
     """Update assignment values used by conditions before the first timed instruction."""
     if declaration := ALIAS.fullmatch(text):
@@ -107,59 +146,62 @@ class ProgramEvents:
         )
         return self.build_ppg_events_from_records(active_records)
 
+    def _visible_records(self, records, aliases):
+        structure = self.pulseProgramStructure
+        loops = collect_ppg_loops(records, structure, aliases)
+        if not structure.get("execute_counted_loops") or getattr(self, "expand_ppg_loops", True):
+            return records, loops
+        expanded = getattr(self, "ppg_expanded_loops", {})
+        iterations = getattr(self, "ppg_loop_iterations", {})
+        try:
+            records, loops, rejected, truncated = select_loop_records(
+                records, loops, structure, aliases, iterations, expanded,
+                follow_jumps=getattr(self, "unresolved_condition", None) is None,
+            )
+        except ValueError as error:
+            self.execution_status = f"Schematic preview. {error}."
+            records, loops, _, _ = select_loop_records(
+                records, loops, structure, aliases, iterations, {}, follow_jumps=False,
+            )
+            return records, loops
+        for key in rejected:
+            expanded.pop(key, None)
+        if truncated:
+            self.execution_status = "Showing the start of the sequence. Conditional preview reached its execution limit."
+        elif rejected:
+            self.execution_status = (
+                f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
+            )
+        return records, loops
+
+    def _epi_blocks(self, records, codes, delay_aliases, loop_aliases):
+        @lru_cache(maxsize=1024)
+        def source_is_epi(source):
+            return Path(source).name.lower() == "epi.mod"
+
+        readouts = {}
+        for index, record in enumerate(records):
+            if not source_is_epi(str(record.get("source", ""))):
+                continue
+            if not (adc_job := re.search(r"\badc_job(\d+)\b", codes[index], re.I)):
+                continue
+            block = self.build_ppg_epi_readout(records, index, adc_job[1], delay_aliases, loop_aliases)
+            if block is not None:
+                readouts[index] = block
+        # Both ramp branches can survive without an original method. A compiled
+        # waveform or a complete XML readout identifies the branch to keep.
+        if ("PVM_EpiRampMode" in self.pulseProgramStructure.get("parameters", {})
+                or not any(event is not None for _, event in readouts.values())):
+            return {i: block for i, block in readouts.items() if block[1] is not None}, set()
+        omitted = {i for start, (stop, event) in readouts.items() if event is None for i in range(start, stop + 1)}
+        return readouts, omitted
+
     def build_ppg_events_from_records(self, active_records, *, timing_only=False) -> list[dict]:
         """Render a resolved execution trace or the prefix before a runtime branch."""
         structure = self.pulseProgramStructure
-        records = structure.get("records", ())
         checkpoint = getattr(self, "ppg_execution_checkpoint", None)
-        loop_aliases = {}
-        delay_aliases = {}
-        pulse_lists = structure.get("compiled_pulse_lists", {})
-        pulse_names = set(pulse_lists)
-        delay_names = {"de", *(name.casefold() for name in structure.get("delay_names", []))}
-        for record in records:
-            code = str(record.get("text", "")).partition(";")[0].strip()
-            if alias := ALIAS.fullmatch(code):
-                loop_aliases[alias[1]] = alias[2].strip()
-            if pulse := re.match(r"define\s+pulse\s+(\w+)\b", code, re.IGNORECASE):
-                pulse_names.add(pulse[1].casefold())
-            declaration = re.fullmatch(r"define\s+delay\s+(\w+)(?:\s*=\s*(.+))?", code, re.IGNORECASE)
-            if declaration:
-                name, expression = declaration.groups()
-                delay_names.add(name.casefold())
-                if expression and "$" not in expression:
-                    delay_aliases[name.casefold()] = expression.strip("{} ")
-            delay_alias = re.match(
-                r'"?\s*([A-Za-z_]\w*)\s*=\s*([^";]+)"?$',
-                code,
-            )
-            if delay_alias:
-                name, expression = delay_alias.groups()
-                if not re.fullmatch(r"ph\d+", name, re.IGNORECASE):
-                    delay_aliases[name.casefold()] = expression.strip()
-        loops = collect_ppg_loops(active_records, structure, loop_aliases)
-        if structure.get("execute_counted_loops") and not getattr(self, "expand_ppg_loops", True):
-            expanded = getattr(self, "ppg_expanded_loops", {})
-            try:
-                active_records, loops, rejected, truncated = select_loop_records(
-                    active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
-                    expanded, follow_jumps=getattr(self, "unresolved_condition", None) is None,
-                )
-            except ValueError as error:
-                self.execution_status = f"Schematic preview. {error}."
-                active_records, loops, _, _ = select_loop_records(
-                    active_records, loops, structure, loop_aliases, getattr(self, "ppg_loop_iterations", {}),
-                    {}, follow_jumps=False,
-                )
-            else:
-                for key in rejected:
-                    expanded.pop(key, None)
-                if truncated:
-                    self.execution_status = "Showing the start of the sequence. Conditional preview reached its execution limit."
-                elif rejected:
-                    self.execution_status = (
-                        f"Selected loop stays collapsed. Expansion would exceed the {MAX_INSTRUCTIONS:,}-instruction preview limit."
-                    )
+        loop_aliases, delay_aliases, pulse_names, delay_names = _timing_names(structure)
+        active_records, loops = self._visible_records(active_records, loop_aliases)
         continuation = getattr(self, "ppg_render_continuation", None)
         active_records = bind_executed_pointer_positions(
             active_records, structure, loop_aliases,
@@ -171,13 +213,8 @@ class ProgramEvents:
             active_records, loops, structure.get("frequency_lists_hz", {}), structure, loop_aliases,
         )
 
-        def is_delay(token: str | None) -> bool:
-            if token is None:
-                return False
-            name = duration_base(token).casefold()
-            return bool(TIME_LITERAL.fullmatch(name) or re.fullmatch(r"d\d+", name)
-                        or name in delay_names or name in delay_aliases)
-
+        is_delay = lru_cache(maxsize=1024)(partial(_delay_token, names=delay_names))
+        pulse_lists = structure.get("compiled_pulse_lists", {})
         power_lists = structure.get("power_program_lists", {})
 
         @lru_cache(maxsize=1024)
@@ -188,10 +225,6 @@ class ProgramEvents:
         parse_duration_token = lru_cache(maxsize=1024)(self.get_ppg_duration_token)
         parse_signals = lru_cache(maxsize=1024)(signal_actions)
         parse_switch = lru_cache(maxsize=1024)(ADC_SWITCH.search)
-
-        @lru_cache(maxsize=1024)
-        def source_is_epi(source):
-            return Path(source).name.lower() == "epi.mod"
 
         @lru_cache(maxsize=1024)
         def instruction_code(text):
@@ -217,31 +250,43 @@ class ProgramEvents:
 
         events: list[dict] = []
         module_stack: list[str] = [] if continuation is None else continuation.setdefault("modules", [])
-        epi_readouts: dict[int, tuple[int, dict | None]] = {}
         codes = [instruction_code(record["text"]) for record in active_records]
-        for index, record in enumerate(active_records):
-            if not source_is_epi(str(record.get("source", ""))):
-                continue
-            adc_job = re.search(r"\badc_job(\d+)\b", codes[index], re.IGNORECASE)
-            if adc_job:
-                readout = self.build_ppg_epi_readout(active_records, index, adc_job.group(1), delay_aliases, loop_aliases)
-                if readout is not None:
-                    epi_readouts[index] = readout
-        # Without the original method, both ramp branches may be selected.
-        # A compiled waveform or a complete XML readout identifies the selected branch.
-        use_resolved_epi_branch = (
-            "PVM_EpiRampMode" not in structure.get("parameters", {})
-            and any(event is not None for _, event in epi_readouts.values())
-        )
-        omitted_records = {
-            index
-            for start, (stop, readout) in epi_readouts.items()
-            if use_resolved_epi_branch and readout is None
-            for index in range(start, stop + 1)
-        }
+        epi_readouts, omitted_records = self._epi_blocks(active_records, codes, delay_aliases, loop_aliases)
         gradients = GradientInstructions(active_records, codes, structure, omitted_records)
         channel_tracks, channel_joins = independent_channel_blocks(codes)
         rotor_input = rotor_trigger_input(codes)
+
+        def classify(index, token, trains, rf_commands, controls):
+            """Select the primary action, preserving the precedence of combined instructions."""
+            record = active_records[index]
+            text, code = record["text"], codes[index]
+            if record.get("runtime_phase_setup"):
+                return ("rf" if trains else "delay"), token
+            if gradients.commands[index]:
+                return "gradient", token
+            if trains or re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.I):
+                return "rf", token
+            if any(command.search(code) for command in (ACQUIRE, ADC_GATE, ADC_END, ADC_SETUP)):
+                return "acquisition", token
+            if record.get("topspin_dwell_actions"):
+                return ("delay", token) if is_delay(token) else ("acquisition", None)
+            if rf_commands:
+                return "rf_control", token
+            if controls or record.get("topspin_adc_delay_group"):
+                return "delay", token
+            if re.search(r"\bsubr\s+\w+", text, re.I):
+                # The precompiler expands the called body immediately after this line.
+                return None, None
+            if is_delay(token):
+                return "delay", token
+            if record.get("topspin_file_writes"):
+                return "file_write", None
+            if index in frequency_offsets:
+                return "frequency", token
+            if re.search(r"\bgoto\b", text.lower()):
+                return "flow", token
+            return None, None
+
         epi_readout_end = -1
         receiver_gain_lists = structure.get("receiver_gain_lists", {})
         rf_positions = rf_shape_list_positions(active_records, structure, loop_aliases)
@@ -251,27 +296,23 @@ class ProgramEvents:
             list_indices = record.get("loop_list_indices")
             if record_index <= epi_readout_end:
                 continue
-            if record.get("setup_boundary"):
-                events.append({**record, "kind": "flow", "duration": 0.0, "record_index": record_index})
-                continue
-            if record_index in channel_joins:
-                events.append({**record, "kind": "flow", "duration": 0.0, "record_index": record_index,
-                               "channel_join": True})
+            if record.get("setup_boundary") or record_index in channel_joins:
+                flow = {**record, "kind": "flow", "duration": 0.0, "record_index": record_index}
+                if not record.get("setup_boundary"):
+                    flow["channel_join"] = True
+                events.append(flow)
                 continue
             if record_index in epi_readouts:
-                end_index, readout = epi_readouts[record_index]
-                if readout is not None or use_resolved_epi_branch:
-                    epi_readout_end = end_index
-                    if readout is not None:
-                        readout.update(record_index=record_index, end_record_index=end_index)
-                        if record.get("pv_dummy_scan"):
-                            readout["pv_dummy_scan"] = True
-                        events.append(readout)
-                        events.extend(
-                            loop_event(index, expanded=True)
-                            for index in range(record_index + 1, end_index + 1) if index in loops
-                        )
+                epi_readout_end, readout = epi_readouts[record_index]
+                if readout is None:
                     continue
+                readout.update(record_index=record_index, end_record_index=epi_readout_end)
+                if record.get("pv_dummy_scan"):
+                    readout["pv_dummy_scan"] = True
+                events.append(readout)
+                events.extend(loop_event(i, expanded=True) for i in range(record_index + 1, epi_readout_end + 1)
+                              if i in loops)
+                continue
             if record_index in loops:
                 events.append(loop_event(record_index))
                 continue
@@ -296,49 +337,21 @@ class ProgramEvents:
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
             duration_token = parse_duration_token(text)
-            subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
             message = record.get("program_message")
             gain_changes = (tuple(receiver_gain_changes(code, receiver_gain_lists, list_indices or {}))
                             if receiver_gain_lists else ())
             controls = signals or gain_changes or message or shim_ramp or record.get("runtime_receiver_phase_setups")
             rf_commands = parse_rf_control(code)
             trains = parse_rf_train(record.get("rf_track_code", code))
+            kind, duration_token = classify(record_index, duration_token, trains, rf_commands, controls or receiver_switch)
+            if kind is None:
+                continue
             resolve = partial(self.resolve_ppg_duration, aliases=delay_aliases, list_indices=list_indices,
                               runtime_timing=record.get("runtime_timing"))
             if phase_setup := record.get("runtime_phase_setup"):
                 phase_delays = {token: resolve(token) for token in phase_setup[0]}
                 duration_token = max(phase_delays, key=lambda token: (
                     phase_delays[token] is None, phase_delays[token] or 0.0))
-                kind = "rf" if trains else "delay"
-            elif gradients.commands[record_index]:
-                kind = "gradient"
-            elif trains or re.search(r"\((?:\s*p\d+\b[^)]*|[^)]*:[^)]*)\)\s*:f\d", text, re.IGNORECASE):
-                kind = "rf"
-            elif any(command.search(codes[record_index]) for command in (ACQUIRE, ADC_GATE, ADC_END, ADC_SETUP)):
-                kind = "acquisition"
-            elif record.get("topspin_dwell_actions"):
-                kind = "delay" if is_delay(duration_token) else "acquisition"
-                if kind == "acquisition":
-                    duration_token = None
-            elif rf_commands:
-                kind = "rf_control"
-            elif controls or receiver_switch or record.get("topspin_adc_delay_group"):
-                kind = "delay"
-            elif subroutine_match:
-                # pulseprogram.precomp expands the called body immediately
-                # after this line. The call itself has no duration or physical
-                # waveform and would make disabled modules look active.
-                continue
-            elif is_delay(duration_token):
-                kind = "delay"
-            elif record.get("topspin_file_writes"):
-                kind = "file_write"
-            elif record_index in frequency_offsets:
-                kind = "frequency"
-            elif re.search(r"\bgoto\b", lowered):
-                kind = "flow"
-            else:
-                continue
             event = {
                 "kind": kind, "line": int(record["line"]), "text": text, "label": label,
                 "source": str(record.get("source", "")),
@@ -363,32 +376,26 @@ class ProgramEvents:
             event.update(signals)
             if message:
                 event.update(program_message=message, text=record["source_text"])
-            # An instruction can combine any of these controls with a leading delay.
-            # Without one its effects occur on the current clock tick.
-            if (kind == "file_write" or (kind == "delay" and (
-                    (controls and not is_delay(duration_token))
-                    or (receiver_switch and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)))))):
-                duration_token = None
+            if kind == "file_write" or (
+                    kind == "delay" and _control_is_instant(duration_token, controls, receiver_switch, is_delay)):
                 event["duration"] = 0.0
+                duration_token = None
             if kind == "rf":
                 duration_token = attach_rf_pulses(event, record, code, trains, shape_positions, resolve, duration_token)
             elif kind == "rf_control":
                 command, channel = rf_commands[0]
                 event.update(rf_command=command, rf_channel=channel)
-                duration_token = duration_token or rf_control_delay(codes[record_index])
+                duration_token = duration_token or rf_control_delay(code)
                 if not is_delay(duration_token):
                     duration_token = None
                     event["duration"] = 0.0
             elif kind == "acquisition" and not duration_token:
                 if record.get("topspin_dwell_actions") and duration_token is None:
                     event["duration"] = 0.0
-                explicit_delays = re.search(r"\)\s*\(([^)]*)\)", text)
-                if explicit_delays:
-                    values = re.findall(r"\d+(?:\.\d+)?[mun]", explicit_delays.group(1))
+                if explicit := re.search(r"\)\s*\(([^)]*)\)", text):
+                    values = re.findall(r"\d+(?:\.\d+)?[mun]", explicit[1])
                     if values:
-                        event["duration"] = sum(
-                            self.resolve_ppg_duration(value) or 0.0 for value in values
-                        )
+                        event["duration"] = sum(self.resolve_ppg_duration(value) or 0.0 for value in values)
             if duration_token:
                 event["duration_token"] = duration_token
                 resolved_duration = resolve(duration_token)
@@ -674,10 +681,7 @@ class ProgramEvents:
         pulse_names.update(match[1].casefold() for code in codes
                            if (match := re.match(r"define\s+pulse\s+(\w+)", code, re.IGNORECASE)))
         delay_names = timing_names | {"de", *(name.casefold() for name in structure.get("delay_names", ()))}
-        def starts_delay(token):
-            name = duration_base(token).casefold() if token else ""
-            return bool(name in delay_names or TIME_LITERAL.fullmatch(name) or re.fullmatch(r"d\d+", name))
-
+        starts_delay = partial(_delay_token, names=delay_names)
         runtime_parameters = dict(parameters)
         static_parameters = None
         initial_aliases = {}
