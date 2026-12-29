@@ -85,6 +85,24 @@ def is_rf_duration(duration, pulse_names):
     return bool(base in pulse_names or re.fullmatch(r"p\d+", base) or FIXED_PULSE.fullmatch(base))
 
 
+def _rf_phase(body, pulse, pulse_names, is_delay):
+    """Distinguish a phase from the next duration. Delays only accept a final :r phase."""
+    phase = PHASE.match(body)
+    if not phase:
+        return None, body
+    name = phase[0].strip()
+    rest = body[phase.end():]
+    if pulse:
+        if re.fullmatch(r"p\d+", name, re.I) or name.casefold() in pulse_names or is_delay(name):
+            return None, body
+    elif rest.casefold() != ":r":
+        return None, body
+    symbol = name.casefold().removesuffix("^").rstrip()
+    if rest[:2].casefold() == ":r":
+        return symbol + ":r", rest[2:].lstrip()
+    return symbol, rest.lstrip()
+
+
 def rf_trains(code, pulse_names, is_delay, pulse_lists=(), power_lists=()):
     """Read RF instructions, preserving serial delays and per-pulse modifiers."""
     code = PARALLEL_ADC.sub(" ", code)
@@ -114,42 +132,29 @@ def rf_trains(code, pulse_names, is_delay, pulse_lists=(), power_lists=()):
             if not item:
                 return []
             duration = item[1]
-            base = duration_base(duration).casefold()
             body = body[item.end():]
             shape = SHAPE.match(body)
             if (shape is None and (power_list := re.match(r"\s+(\w+)\b", body))
                     and power_list[1].casefold() in power_lists):
                 shape = power_list
             pulse = bool(is_rf_duration(duration, pulse_names) or shape)
-            if not pulse and not is_delay(base):
+            if not pulse and not is_delay(duration_base(duration).casefold()):
                 return []
-            symbol = power = None
             current_power = False
-            if pulse:
-                if shape:
-                    body = body[shape.end():]
-                    if modifier := CURRENT_POWER_MODIFIER.match(body):
-                        current_power = True
-                        body = body[modifier.end():]
-                candidate = body.lstrip()
-                if register := POWER_REGISTER.match(candidate):
-                    power = register[1].casefold()
-                    body = candidate = candidate[register.end():].lstrip()
-                if phase := PHASE.match(candidate):
-                    name = phase[0].strip()
-                    if not re.fullmatch(r"p\d+", name, re.I) and name.casefold() not in pulse_names and not is_delay(name):
-                        symbol = name.casefold().removesuffix("^").rstrip()
-                        body = candidate[phase.end():]
-                        if body[:2].casefold() == ":r":
-                            symbol += ":r"
-                            body = body[2:]
-                candidate = body.lstrip()
-                if power is None and (register := POWER_REGISTER.match(candidate)):
-                    power = register[1].casefold()
-                    body = candidate[register.end():]
-            elif (phase := PHASE.match(candidate := body.lstrip())) and candidate[phase.end():].casefold() == ":r":
-                symbol = phase[0].casefold().strip().removesuffix("^").rstrip() + ":r"
-                body = ""
+            if shape:
+                body = body[shape.end():]
+                if modifier := CURRENT_POWER_MODIFIER.match(body):
+                    current_power = True
+                    body = body[modifier.end():]
+            # A power register may precede or follow the phase.
+            body = body.lstrip()
+            register = POWER_REGISTER.match(body) if pulse else None
+            if register:
+                body = body[register.end():].lstrip()
+            symbol, body = _rf_phase(body, pulse, pulse_names, is_delay)
+            if pulse and not register and (register := POWER_REGISTER.match(body)):
+                body = body[register.end():]
+            power = register[1].casefold() if register else None
             segments.append((pulse, duration, (shape[1] or shape[2]).casefold() if shape else None,
                              symbol, power, current_power))
             body = body.strip()
