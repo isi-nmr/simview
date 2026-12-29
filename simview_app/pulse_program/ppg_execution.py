@@ -8,11 +8,11 @@ import operator
 import re
 
 from .ppg_acquisition import (
-    SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS, TopSpinBuffers, TopSpinOutputFiles, topspin_receiver_channel,
+    SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS, TopSpinBuffers, TopSpinOutputFiles,
 )
 from .ppg_blocks import QUOTED_BLOCK, ProgramBlocks
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
-from .ppg_expressions import NUMERIC_FUNCTIONS, TIMING_LITERAL, integer_value, numeric_value, relation_round
+from .ppg_expressions import NUMERIC_FUNCTIONS, integer_value, numeric_value, relation_round
 from .ppg_gradients import GRADIENT_VALUE_REGISTER
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, COUNTER_INDEX_ASSIGNMENT, PROGRAM_EXIT,
@@ -20,9 +20,8 @@ from .ppg_loops import (
     counter_references, has_pulse_list_index_assignments, timing_instructions, timing_targets,
 )
 from .ppg_phases import (
-    DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_CONTINUATION, PHASE_GROUP, PHASE_PROGRAM, PhaseProgramState,
-    current_phase_entry, direct_phase_key,
-    phase_correction, phase_offset, phase_pointer_changes, phase_program_increments, phase_tables_by_name,
+    DIRECT_PHASE, PHASE_ARITHMETIC, PHASE_CONTINUATION, PHASE_PROGRAM, PhasePrograms,
+    apply_phase_commands, direct_phase_key, phase_groups, phase_pointer_changes, phase_program_increments,
 )
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands, watts_power
 from .ppg_signals import ROTOR_OPERATION, TRIGGER_JUMP, describe_trigger_branch, nominal_rotor_period, rotor_trigger_input
@@ -498,7 +497,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     declared_counters = {match[1] for code in codes
                          if (match := re.match(r"define\s+loopcounter\s+(\w+)\b", code, re.I))}
     topspin = structure.get("topspin_source") or any(record.get("topspin_acquisition") for record in records)
-    phase_channels = independent_phase_channels(codes) if topspin else {}
     parameters = {**structure["parameters"], **structure.get("loop_values", {})}
     frequency_names = set(structure.get("frequency_program_lists", ())) | set(structure.get("frequency_lists_hz", ()))
     frequency_commands = {}
@@ -529,8 +527,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         changes = [match for match in DIRECT_FREQUENCY.findall(code) if match[0].strip().casefold() not in frequency_names]
         if changes:
             frequency_commands[index] = changes
-        if phases := DIRECT_PHASE.findall(code):
-            absolute_phases[index] = phases
+        if direct := DIRECT_PHASE.findall(code):
+            absolute_phases[index] = direct
         if (topspin and not records[index].get("topspin_mc_phase_change")
                 and (commands := PHASE_ARITHMETIC.findall(code))):
             phase_commands[index] = commands
@@ -546,21 +544,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     and (match := ROTOR_OPERATION.search(code)) and match[2]}
     rotor_period = nominal_rotor_period(parameters) if rotor_stores and rotor_trigger_input(codes) else None
     timed = timing_targets([*codes, *receiver_delays, *rotor_stores.values()])
-    phase_groups = {}
-    phase_setup_delays = defaultdict(list)
-    delay_names = {"de", *structure.get("delay_names", ())} | {name.casefold() for name in timed}
-    if topspin:
-        for index, code in enumerate(codes):
-            for token, symbol, corrected, channel in PHASE_GROUP.findall(code):
-                is_delay = (token.casefold() in delay_names or TIMING_LITERAL.fullmatch(token)
-                            or re.fullmatch(r"d\d+", token, re.I))
-                if is_delay:
-                    phase_setup_delays[index].append(token)
-                phase_groups.setdefault(index, []).append((symbol, corrected, int(channel), token if is_delay else None))
-    if not phase_setup_delays:
-        phase_groups.clear()
-    has_receiver_reference = any(corrected and delay for groups in phase_groups.values()
-                                 for _, corrected, _, delay in groups)
     flow = _compile_control_flow(records, codes, loops, parameters, timed,
                                  compact_epi=use_compiled_epi_train(structure),
                                  allow_triggers=trigger_decision is not None and observe is None)
@@ -647,26 +630,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     channel_power = {}
     rf_scan_activation = 0
     cpd_programs = structure.get("cpd_program_names", {})
-    relation_phases = legacy_phase_tables.keys() & tracked
-    has_recph = any(record.get("topspin_receiver_phase_commands") for record in records)
-    phase_tables = phase_tables_by_name(structure.get("rf_phase_lists", {})) if phase_groups or has_recph or phase_channels else {}
-    phase_names = relation_phases | phase_tables.keys()
-    phase_registers = tuple(name for name in phase_names if re.fullmatch(r"ph\d+", name))
-    phase_pointer_instructions = {}
-    if phase_names:
-        for index, code in enumerate(codes):
-            changes = tuple((name, operation) for name, operation in phase_pointer_changes(code, phase_registers)
-                            if name in phase_names)
-            if changes:
-                phase_pointer_instructions[index] = changes
-    phase_programs = {channel: PhaseProgramState(phase_names) for channel in (range(9) if phase_channels else (0,))}
-    common_phase_program = phase_programs[0]
-    default_phase_programs = tuple(phase_programs.values())
-    scoped_phase_programs = {index: tuple(phase_programs[channel] for channel in channels)
-                             for index, channels in phase_channels.items()}
-    channel_phases = {}
-    receiver_cycle_phases = {}
-    explicit_receivers = set()
+    phase_channels = independent_phase_channels(codes) if topspin else {}
+    groups = {}
+    if topspin:
+        groups = phase_groups(codes, {"de", *structure.get("delay_names", ()), *(name.casefold() for name in timed)})
+    relations = {name: table for name, table in legacy_phase_tables.items() if name in tracked}
+    phases = PhasePrograms(records, codes, structure.get("rf_phase_lists", {}), relations, phase_channels, groups)
     buffers = TopSpinBuffers(parameters, runtime, track_scans=topspin and ("nsdone" in tracked or bool(cpd_bilevel)))
     output_files = (TopSpinOutputFiles(parameters, buffers.sizes)
                     if any("topspin_file_actions" in record for record in records) else None)
@@ -719,10 +688,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     def other_loops(end):
         return {key: (left, totals[key]) for key, left in remaining.items() if key != end}
 
-    phase_state_changes = phase_names and (not phase_channels or phase_pointer_instructions or phase_groups
-                                         or any(name in phase_names for name, _ in assignments.values()))
     can_skip = (observe is not None and skip_limit is not None and repeat_pointers is not None
-                and not (pointer_changes or pointer_assignments or phase_state_changes))
+                and not (pointer_changes or pointer_assignments or phases.can_change(assignments)))
 
     def timed_record(record):
         return {**record, "runtime_timing": timing} if timing else record
@@ -788,20 +755,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 break
             instruction_limit = next_limit
         record = records[index]
-        active_phase_programs = scoped_phase_programs.get(index, default_phase_programs)
-        if has_receiver_reference:
-            if record.get("topspin_explicit_adc"):
-                explicit_receivers.add(topspin_receiver_channel(record["topspin_receiver"]))
-            if receiver := record.get("topspin_receiver_end"):
-                explicit_receivers.discard(receiver)
-            if preparation := record.get("topspin_scan_prepare"):
-                explicit_receivers.discard(preparation[0])
-        if relation_phases:
-            relation_program = active_phase_programs[0] if len(active_phase_programs) == 1 else common_phase_program
-            cursors, offsets, overrides = relation_program.snapshot()
-            for phase in relation_phases:
-                table = legacy_phase_tables[phase]
-                runtime[phase] = overrides.get(phase, (table[cursors[phase] % len(table)] + offsets.get(phase, 0)) % 360)
+        active_phase_programs = phases.begin(index, record, runtime)
         if record.get("unsupported_relation"):
             raise ValueError(f"Unsupported relation statement at {record['source']}:{record['line']}")
         if reason := record.get("unsupported_topspin_mc"):
@@ -877,7 +831,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     runtime[name] = relation_round(number, 1)
                 else:
                     runtime[name] = value(expression, record, values)
-            elif name in phase_names:
+            elif name in phases.names:
                 number = required_number(expression, record, values, "phase entry")
                 for phase_program in active_phase_programs:
                     phase_program.override(name, float(number % 360))
@@ -1031,27 +985,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             state.update(rf_control_state(active, instruction_number))
             if record.get("topspin_acquisition") or record.get("topspin_prescan_receiver"):
                 buffers.annotate(record, state)
-            if phase_channels:
-                state["runtime_channel_phase_programs"] = {channel: program.snapshot() for channel, program in phase_programs.items()}
-            else:
-                _, offsets, overrides = common_phase_program.snapshot()
-                if offsets:
-                    state["runtime_phase_offsets"] = offsets
-                if overrides:
-                    state["runtime_phase_overrides"] = overrides
-            if commands := record.get("topspin_receiver_phase_commands"):
-                settings = []
-                for channel, symbol in commands:
-                    program = phase_programs.get(channel, common_phase_program)
-                    entry = current_phase_entry(symbol, channel, phase_tables, *program.snapshot())
-                    phase = entry[0] if entry is not None else None
-                    receiver_cycle_phases[channel] = (symbol, phase)
-                    settings.append((channel, symbol, phase))
-                state["runtime_receiver_phase_setups"] = tuple(settings)
-            if receiver_cycle_phases and record.get("topspin_explicit_adc") and not record.get("topspin_receiver_phase"):
-                channel = topspin_receiver_channel(record["topspin_receiver"])
-                if (setting := receiver_cycle_phases.get(channel)) and setting[1] is not None:
-                    state["runtime_receiver_cycle_phase"] = setting
             if gradient_indices:
                 state["runtime_gradient_indices"] = gradient_indices
             if gradient_registers:
@@ -1068,36 +1001,11 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     if offset is not None:
                         changes.append(("Rx" if "receive" in flags else "Tx", f"f{channel}", expression, offset, offset))
                 state["runtime_frequency_offsets"] = changes
-            if phases := absolute_phases.get(index):
+            if direct := absolute_phases.get(index):
                 state["runtime_direct_phases"] = {
-                    direct_phase_key(expression): float(phase % 360) for expression in phases
+                    direct_phase_key(expression): float(phase % 360) for expression in direct
                     if (phase := numeric_value(expression, parameters, aliases, values)) is not None}
-            if groups := phase_groups.get(index):
-                applied = []
-                reference_updates = []
-                for symbol, corrected, channel, delay in groups:
-                    program = phase_programs.get(channel, common_phase_program)
-                    entry = current_phase_entry(symbol, channel, phase_tables, *program.snapshot(),
-                                                direct_values=state.get("runtime_direct_phases"))
-                    if entry is not None:
-                        name = symbol.casefold().strip().removesuffix("^").rstrip()
-                        if corrected:
-                            name += ":r"
-                            if delay and channel in explicit_receivers:
-                                correction = phase_correction(name, parameters,
-                                                              default=phase_offset(parameters, "PH_ref"))
-                                reference_updates.append((channel, name, (entry[0] + correction) % 360, delay))
-                                continue
-                            entry = (float((entry[0] + phase_correction(name, parameters)) % 360), *entry[1:])
-                        channel_phases[channel] = (name, entry)
-                        if delay:
-                            applied.append((channel, symbol, entry[0], delay))
-                if index in phase_setup_delays:
-                    state["runtime_phase_setup"] = phase_setup_delays[index], applied
-                if reference_updates:
-                    state["runtime_receiver_reference"] = reference_updates
-            if channel_phases:
-                state["runtime_channel_phases"] = channel_phases.copy()
+            phases.annotate(index, record, state, parameters)
             if actions := record.get("topspin_file_actions"):
                 try:
                     writes = output_files.apply(actions, lambda token: value(token, record))
@@ -1122,24 +1030,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 phase_program.shift(phase, step or 0, replace=step is None)
             iteration = None
         if commands := phase_commands.get(index):
-            for operation, register, multiplier, delta_sign, expression in commands:
-                phase = f"ph{register}"
-                operation = operation.casefold()
-                if operation == "r" or delta_sign:
-                    degrees = numeric_value(expression, parameters, aliases, values) if delta_sign else 0
-                    step = None if degrees is None else float(degrees if delta_sign != "-" else -degrees)
-                    for phase_program in active_phase_programs:
-                        phase_program.shift(phase, step, replace=True, clear_calculated=step is not None)
-                else:
-                    step = phase_increments.get(phase, 90) * int(multiplier or 1)
-                    for phase_program in active_phase_programs:
-                        phase_program.shift(phase, step if operation == "i" else -step)
+            apply_phase_commands(active_phase_programs, commands, phase_increments, parameters, aliases, values)
             iteration = None
         if rotor_delay := rotor_stores.get(index):
             runtime[rotor_delay] = rotor_period
             publish_timing((rotor_delay,))
             iteration = None
-        for phase, operation in phase_pointer_instructions.get(index, ()):
+        for phase, operation in phases.pointers.get(index, ()):
             for phase_program in active_phase_programs:
                 phase_program.move(phase, operation, record.get("phase_reset_offset", 0))
         for name, operation in register_updates.get(index, ()):

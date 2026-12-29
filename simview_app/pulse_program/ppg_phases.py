@@ -7,6 +7,7 @@ from .ppg_acquisition import (
     ADC_SETUP_PHASE, TOPSPIN_DIRECT_PHASE, TOPSPIN_PHASE_EXPRESSION, TOPSPIN_PHASE_TERM, TOPSPIN_PULSE_PHASE,
     receiver_reference_symbol, topspin_receiver_channel,
 )
+from .ppg_expressions import TIMING_LITERAL, numeric_value
 from .ppg_timed_lists import NUMBER, SCALAR_EXPRESSION, advance_pointer, timed_list_tokens
 
 PHASE_PROGRAM = re.compile(r"(ph\d+)\s*=\s*(.*)", re.I)
@@ -220,6 +221,134 @@ class PhaseProgramState:
         advance_pointer(self.cursors, self.saved, name, operation, reset=reset_offset)
         self.overrides.pop(name, None)
         self._snapshot = None
+
+
+def apply_phase_commands(programs, commands, increments, parameters, aliases, values):
+    for operation, register, multiplier, sign, expression in commands:
+        name = f"ph{register}"
+        operation = operation.casefold()
+        replace = operation == "r" or bool(sign)
+        if replace:
+            amount = numeric_value(expression, parameters, aliases, values) if sign else 0
+            step = None if amount is None else float(-amount if sign == "-" else amount)
+        else:
+            amount = increments.get(name, 90) * int(multiplier or 1)
+            step = amount if operation == "i" else -amount
+        for program in programs:
+            program.shift(name, step, replace=replace, clear_calculated=replace and step is not None)
+
+
+def phase_groups(codes, delay_names):
+    """Treat pulse groups as phase setups only if the program uses delays for that purpose."""
+    groups = {}
+    have_delay = False
+    for index, code in enumerate(codes):
+        for token, symbol, corrected, channel in PHASE_GROUP.findall(code):
+            delay = token if (token.casefold() in delay_names or TIMING_LITERAL.fullmatch(token)
+                              or re.fullmatch(r"d\d+", token, re.I)) else None
+            have_delay = have_delay or delay is not None
+            groups.setdefault(index, []).append((symbol, corrected, int(channel), delay))
+    return groups if have_delay else {}
+
+
+class PhasePrograms:
+    """Hold phase state across instructions and latch the receiver before pointer changes."""
+
+    def __init__(self, records, codes, tables, relations, channels, groups):
+        self.groups = groups
+        self.track_reference = any(corrected and delay for group in groups.values() for _, corrected, _, delay in group)
+        self.receiving = set()
+        self.cycle = {}
+        self.transmit = {}
+        self.relations = relations
+        use_tables = groups or channels or any(record.get("topspin_receiver_phase_commands") for record in records)
+        self.tables = phase_tables_by_name(tables) if use_tables else {}
+        self.names = relations.keys() | self.tables.keys()
+        registers = tuple(name for name in self.names if re.fullmatch(r"ph\d+", name))
+        self.pointers = {}
+        if self.names:
+            for index, code in enumerate(codes):
+                changes = [(name, op) for name, op in phase_pointer_changes(code, registers) if name in self.names]
+                if changes:
+                    self.pointers[index] = changes
+        self.programs = {i: PhaseProgramState(self.names) for i in range(9 if channels else 1)}
+        self.shared = tuple(self.programs.values())
+        self.scoped = {index: tuple(self.programs[channel] for channel in selected)
+                       for index, selected in channels.items()}
+
+    def can_change(self, assignments):
+        return bool(self.names and (not self.scoped or self.pointers or self.groups
+                                    or any(name in self.names for name, _ in assignments.values())))
+
+    def begin(self, index, record, runtime):
+        if self.track_reference:
+            if record.get("topspin_explicit_adc"):
+                self.receiving.add(topspin_receiver_channel(record["topspin_receiver"]))
+            if receiver := record.get("topspin_receiver_end"):
+                self.receiving.discard(receiver)
+            if preparation := record.get("topspin_scan_prepare"):
+                self.receiving.discard(preparation[0])
+        active = self.scoped.get(index, self.shared)
+        if self.relations:
+            program = active[0] if len(active) == 1 else self.programs[0]
+            cursors, offsets, overrides = program.snapshot()
+            for name, table in self.relations.items():
+                runtime[name] = overrides.get(name, (table[cursors[name] % len(table)] + offsets.get(name, 0)) % 360)
+        return active
+
+    def _entry(self, symbol, channel, direct=None):
+        program = self.programs.get(channel, self.programs[0])
+        return current_phase_entry(symbol, channel, self.tables, *program.snapshot(), direct_values=direct)
+
+    def annotate(self, index, record, state, parameters):
+        if self.scoped:
+            state["runtime_channel_phase_programs"] = {i: program.snapshot() for i, program in self.programs.items()}
+        else:
+            _, offsets, overrides = self.programs[0].snapshot()
+            if offsets:
+                state["runtime_phase_offsets"] = offsets
+            if overrides:
+                state["runtime_phase_overrides"] = overrides
+        if commands := record.get("topspin_receiver_phase_commands"):
+            settings = []
+            for channel, symbol in commands:
+                entry = self._entry(symbol, channel)
+                phase = entry[0] if entry is not None else None
+                self.cycle[channel] = (symbol, phase)
+                settings.append((channel, symbol, phase))
+            state["runtime_receiver_phase_setups"] = tuple(settings)
+        if self.cycle and record.get("topspin_explicit_adc") and not record.get("topspin_receiver_phase"):
+            channel = topspin_receiver_channel(record["topspin_receiver"])
+            if (setting := self.cycle.get(channel)) and setting[1] is not None:
+                state["runtime_receiver_cycle_phase"] = setting
+        if group := self.groups.get(index):
+            self._apply_group(group, state, parameters)
+        if self.transmit:
+            state["runtime_channel_phases"] = self.transmit.copy()
+
+    def _apply_group(self, group, state, parameters):
+        delays, applied, references = [], [], []
+        for symbol, corrected, channel, delay in group:
+            if delay:
+                delays.append(delay)
+            entry = self._entry(symbol, channel, state.get("runtime_direct_phases"))
+            if entry is None:
+                continue
+            name = symbol.casefold().strip().removesuffix("^").rstrip()
+            if corrected:
+                name += ":r"
+                if delay and channel in self.receiving:
+                    correction = phase_correction(name, parameters, default=phase_offset(parameters, "PH_ref"))
+                    references.append((channel, name, (entry[0] + correction) % 360, delay))
+                    continue
+                entry = (float((entry[0] + phase_correction(name, parameters)) % 360), *entry[1:])
+            self.transmit[channel] = (name, entry)
+            if delay:
+                applied.append((channel, symbol, entry[0], delay))
+        if delays:
+            state["runtime_phase_setup"] = delays, applied
+        if references:
+            state["runtime_receiver_reference"] = references
 
 
 def current_phase_entry(symbol, channel, phases, cursors, offsets, overrides, *, aliases=None, direct_values=None):
