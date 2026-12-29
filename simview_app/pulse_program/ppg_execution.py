@@ -104,16 +104,23 @@ class Jump:
     trigger: str | None = None
 
 
+@dataclass(frozen=True)
+class LoopContext:
+    """State that must be unchanged before replaying a counted iteration."""
+
+    other_loops: dict
+    pending: dict
+    memory_buffers: tuple[int, ...]
+    rf_controls: dict
+
+
 @dataclass
 class LoopRepeat:
     """Record one iteration whose integer counter updates may be replayed."""
 
     start: int
     end: int
-    other_loops: dict
-    pending: dict
-    memory_buffers: tuple[int, ...]
-    rf_controls: dict
+    context: LoopContext
     records: list = field(default_factory=list)
     counters: dict = field(default_factory=dict)
     guards: list = field(default_factory=list)
@@ -619,8 +626,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                                    for target, update in assignments.values()))
     expanded = []
     emit = expanded.append if record_sink is None else record_sink
-    remaining = {}
-    totals = {}
+    loop_counts = {}  # closer -> (zero-based iteration, total)
     pending_totals = {}
     runtime = {}
     temporaries = {}
@@ -672,9 +678,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     def counted_state(end):
         if end in dummy_iterations:
             return dummy_iterations[end], dummy_navigation[end]
-        if end in totals:
-            count = totals[end]
-            return count - 1 - remaining[end], count
+        if end in loop_counts:
+            return loop_counts[end]
         if end not in pending_totals:
             expression = loops[end]["count_token"]
             resolved = integer_value(expression, parameters, aliases, runtime)
@@ -684,9 +689,6 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if resolved is not None:
                 pending_totals[end] = resolved
         return 0, pending_totals.get(end)
-
-    def other_loops(end):
-        return {key: (left, totals[key]) for key, left in remaining.items() if key != end}
 
     can_skip = (observe is not None and skip_limit is not None and repeat_pointers is not None
                 and not (pointer_changes or pointer_assignments or phases.can_change(assignments)))
@@ -699,6 +701,23 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
         updates = {name.casefold(): _register_value(runtime[name]) for name in names}
         if updates:
             timing = {**timing, **updates}
+
+    def replay_loop(trial, start, end, remaining):
+        limit = min(remaining, skip_limit(end, *counted_state(end)))
+        if limit <= 0 or (trial is None and limit == 1):
+            return None, 0
+        other = loop_counts.copy()
+        del other[end]
+        context = LoopContext(other, pending_totals.copy(), tuple(buffers.positions.values()), rf_controls)
+        skipped = trial.safe_repeats(limit) if trial and trial.context == context else 0
+        if skipped:
+            repeat_pointers(trial.records, skipped)
+            for name, change in trial.counters.items():
+                runtime[name] += skipped * change
+            publish_timing(timed.intersection(trial.counters))
+        if limit > 1 and remaining > skipped:
+            return LoopRepeat(start, end, context), skipped
+        return None, skipped
 
     def publish_pointer(index, name, position):
         state = {"runtime_pointer_reset": {name: position}}
@@ -767,7 +786,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             iteration = None
         skipped_end = None
         for end in reversed(flow.counted_starts.get(index, ())):
-            if end in remaining or end in pending_totals:
+            if end in loop_counts or end in pending_totals:
                 continue
             expression = flow.branches[end][1]
             count = integer_value(expression, parameters, aliases, runtime)
@@ -788,8 +807,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if count < 0:
                 raise ValueError(f"Negative loop count {expression} at {record['source']}:{record['line']}")
             if count:
-                totals[end] = count
-                remaining[end] = count - 1
+                loop_counts[end] = 0, count
             index = start if count else end + 1
             continue
         if index in assignments:
@@ -885,12 +903,12 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     if observe and not observe(end, counted_state, None, timing):
                         return expanded, True
                 destination = jump.destination
-                for end in tuple(remaining):
+                for end in tuple(loop_counts):
                     start = flow.branches[end][0]
                     # A branch in an overlapping inner loop can run before
                     # this loop's label while the loop is still counting.
                     if start <= index <= end and not start <= destination <= end:
-                        del remaining[end], totals[end]
+                        del loop_counts[end]
                 for end in tuple(pending_totals):
                     start = loops[end]["start_record_index"]
                     if start <= index <= end and not start <= destination <= end:
@@ -899,7 +917,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 continue
         elif index in flow.branches:
             start, expression, delay = flow.branches[index]
-            if index not in remaining:
+            if index not in loop_counts:
                 count = pending_totals.pop(index, None)
                 if count is None:
                     count = value(expression, record) if expression is not None else 0
@@ -907,8 +925,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                         iteration.count_dependencies.update(counter_references((expression,), aliases))
                 if count <= 0:
                     raise ValueError(f"Unresolved loop entry at {record['source']}:{record['line']}")
-                totals[index] = count
-                remaining[index] = count - 1
+                loop_counts[index] = 0, count
             if observe:
                 state = rf_control_state(rf_controls)
                 if not observe(index, counted_state, delay, timing, state):
@@ -917,30 +934,15 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     iteration.records.append(index)
             elif delay:
                 emit(timed_record({**record, "text": delay, **rf_control_state(rf_controls)}))
+            current, count = loop_counts[index]
             if can_skip and (iteration is None or iteration.end == index):
-                limit = min(remaining[index], skip_limit(index, *counted_state(index)))
-                if iteration:
-                    # The repeated path must leave enclosing and nested loop
-                    # state unchanged. Its own remaining count advances here.
-                    if (limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals
-                            and iteration.memory_buffers == tuple(buffers.positions.values())
-                            and iteration.rf_controls == rf_controls):
-                        skipped = iteration.safe_repeats(limit)
-                        if skipped:
-                            repeat_pointers(iteration.records, skipped)
-                            for name, change in iteration.counters.items():
-                                runtime[name] += skipped * change
-                            publish_timing(timed.intersection(iteration.counters))
-                            remaining[index] -= skipped
-                    iteration = None
-                if iteration is None and limit > 1 and remaining[index]:
-                    iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(),
-                                           tuple(buffers.positions.values()), rf_controls)
-            if remaining[index]:
-                remaining[index] -= 1
+                iteration, skipped = replay_loop(iteration, start, index, count - current - 1)
+                current += skipped
+            if current + 1 < count:
+                loop_counts[index] = current + 1, count
                 index = start
                 continue
-            del remaining[index], totals[index]
+            del loop_counts[index]
         elif index in pointer_assignments:
             name, expression = pointer_assignments[index]
             name = name.casefold()
