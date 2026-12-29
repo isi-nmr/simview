@@ -13,6 +13,7 @@ from simView import GUIapp
 from simview_app.interaction import SchematicPlotWidget, SchematicViewBox
 from simview_app.pulse_program.ppg_source import evaluate_program, program_records
 from simview_app.schematic_cursor import cursor_samples, waveform_values_at
+from widgets.mulitPlotCursor import CursorPlot
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -22,6 +23,28 @@ def schematic_test_window() -> GUIapp:
     window = GUIapp.__new__(GUIapp)
     QtWidgets.QMainWindow.__init__(window)
     return window
+
+
+def test_cursor_plot_switching_modes_and_finishing_zoom_clears_overlays(qapp):
+    plot = CursorPlot()
+    plot.set_interaction_mode("measure")
+    plot.ensure_measurement_overlay(1.)
+    plot.set_interaction_mode("zoom")
+    assert plot.temp_region is plot.temp_text is plot.start_x is None
+    button = QtCore.Qt.MouseButton.LeftButton
+    for mode in ("measure", "release"):
+        plot.set_interaction_mode("zoom")
+        plot.mousePressEvent(QtGui.QMouseEvent(QtCore.QEvent.Type.MouseButtonPress, QtCore.QPointF(5, 5),
+                                               button, button, QtCore.Qt.KeyboardModifier.NoModifier))
+        plot.zoom_region_temp.setRegion((4., 1.))
+        if mode == "release":
+            plot.mouseReleaseEvent(QtGui.QMouseEvent(QtCore.QEvent.Type.MouseButtonRelease, QtCore.QPointF(),
+                                                     button, button, QtCore.Qt.KeyboardModifier.NoModifier))
+            np.testing.assert_allclose(plot.viewRange()[0], [1., 4.])
+        else:
+            plot.set_interaction_mode(mode)
+        assert plot.zoom_start_x is plot.zoom_region_temp is None
+    plot.close()
 
 
 def test_schematic_rebuild_batches_curve_bookkeeping(qapp, monkeypatch):

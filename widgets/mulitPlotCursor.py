@@ -142,16 +142,12 @@ class CursorPlot(pg.PlotWidget):
     def set_interaction_mode(self, mode: str) -> None:
         self.measure_mode = mode == "measure"
         self.zoom_mode = mode == "zoom"
-        self.start_x = None
-        self.zoom_start_x = None
+        self.clear_measurement_overlay()
+        self.clear_zoom_overlay()
 
-        if self.temp_region:
-            self.removeItem(self.temp_region)
-            self.temp_region = None
-        if self.temp_text:
-            self.removeItem(self.temp_text)
-            self.temp_text = None
-        if self.zoom_region_temp:
+    def clear_zoom_overlay(self) -> None:
+        self.zoom_start_x = None
+        if self.zoom_region_temp is not None:
             self.removeItem(self.zoom_region_temp)
             self.zoom_region_temp = None
 
@@ -584,9 +580,7 @@ class CursorPlot(pg.PlotWidget):
 
         # Never use RMB for zoom selection; also clear any stale temporary zoom box.
         if event.button() != Qt.MouseButton.LeftButton and self.zoom_region_temp is not None:
-            self.removeItem(self.zoom_region_temp)
-            self.zoom_region_temp = None
-            self.zoom_start_x = None
+            self.clear_zoom_overlay()
 
         if self.measure_mode:
             shared_start_x = getattr(main_window, "measurement_start_x", None) if main_window is not None else self.start_x
@@ -690,24 +684,6 @@ class CursorPlot(pg.PlotWidget):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
-
-    def enable_measure_mode(self,*, enabled:None|bool=None)->None:
-        if enabled is None:
-            enabled = True
-
-        """Activate measurement mode and clear previous measurement."""
-        self.measure_mode = enabled
-        self.clear_measurement_overlay()
-
-    def enable_zoom_mode(self,*, enabled:None|bool=None)->None:
-        if enabled is None:
-            enabled = True
-
-        self.zoom_mode = enabled
-        self.zoom_start_x = None
-        if self.zoom_region_temp:
-            self.removeItem(self.zoom_region_temp)
-            self.zoom_region_temp = None
 
     def on_mouse_moved(self, event: tuple[QPointF]) -> None:
         pos = event[0]
@@ -816,29 +792,20 @@ class CursorPlot(pg.PlotWidget):
                 self.update_measurement_overlay(end_x)
             self.notify_measurement(delta_t)
 
-    def mouseReleaseEvent(self, event:QMouseEvent)->None:
-        if (
-            event.button() == Qt.MouseButton.LeftButton
-            and self.zoom_start_x is not None
-            and self.zoom_region_temp is not None
-        ):
-            # finalize zoom
-            start, end = self.zoom_region_temp.getRegion()
-            if start != end:
-                self.setXRange(min(start, end), max(start, end), padding=0)
-
-                main_window = self.get_main_window()
-                if main_window is not None:
-                    main_window.windowWidth = max(start, end) - min(start, end)
-                    main_window.tPos = (max(start, end) + min(start, end)) / 2
-                    main_window.updateView()
-
-            # remove temporary region
-            self.removeItem(self.zoom_region_temp)
-            self.zoom_region_temp = None
-            self.zoom_start_x = None
-        else:
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if (event.button() != Qt.MouseButton.LeftButton
+                or self.zoom_start_x is None or self.zoom_region_temp is None):
             super().mouseReleaseEvent(event)
+            return
+        start, end = sorted(self.zoom_region_temp.getRegion())
+        if start != end:
+            self.setXRange(start, end, padding=0)
+            main_window = self.get_main_window()
+            if main_window is not None:
+                main_window.windowWidth = end - start
+                main_window.tPos = (end + start) / 2
+                main_window.updateView()
+        self.clear_zoom_overlay()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_A:
