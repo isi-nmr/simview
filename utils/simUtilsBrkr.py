@@ -1175,24 +1175,6 @@ def apply_acquisition_windows_to_rgp(ncos: dict, acquisition_windows: dict[str, 
     apply_windows_to_nco_gate(ncos, acquisition_windows, "rgp")
 
 
-def _gradient_attr_sort_key(attr_name: str) -> int:
-    match = re.fullmatch(r"g(\d+)", attr_name)
-    if match is None:
-        return 10**9
-    return int(match.group(1))
-
-
-def _gradient_attr_names_from_mapping(attrs: Mapping[str, object], prefix: str = "") -> list[str]:
-    return sorted(
-        [
-            key[len(prefix):]
-            for key in attrs
-            if isinstance(key, str) and re.fullmatch(rf"{re.escape(prefix)}g\d+", key) is not None
-        ],
-        key=_gradient_attr_sort_key,
-    )
-
-
 def _gradient_display_name(attr_name: str) -> str:
     return {
         "g1": "Gx",
@@ -1200,33 +1182,6 @@ def _gradient_display_name(attr_name: str) -> str:
         "g3": "Gz",
         "g4": "B0",
     }.get(attr_name, attr_name)
-
-
-def getGradEvents(dict: dict) -> tuple[np.ndarray, list[str], np.ndarray]:
-    events = dict["pulseprogram"]["ev"]
-    if isinstance(events, Mapping):
-        events = [events]
-
-    time = np.zeros(len(events))
-
-    tUnit = float(dict["pulseprogram"]["@timeunit"])
-
-    gradient_attr_names: list[str] = []
-    for event in events:
-        gradient_attr_names.extend(_gradient_attr_names_from_mapping(event, prefix="@"))
-    gradient_attr_names = sorted(set(gradient_attr_names), key=_gradient_attr_sort_key)
-
-    grads = np.zeros((len(gradient_attr_names), len(events)))
-    ind = 0
-    for event in events:
-        if "@t" not in event or not gradient_attr_names:
-            continue
-
-        time[ind] = float(event["@t"]) * tUnit
-        grads[:, ind] = [float(event.get(f"@{attr_name}", 0.0)) for attr_name in gradient_attr_names]
-        ind = ind + 1
-
-    return time[:ind], gradient_attr_names, grads[:, :ind]
 
 
 def _count_event_tags(xml_path: str) -> int:
@@ -1325,62 +1280,64 @@ def _read_timeunit_from_xml_bytes(xml_path: str) -> float:
     raise ValueError("Could not detect pulseprogram timeunit in _GCube.xml")
 
 
-def _readGrads_fast_line(
-    gcube_path: str,
-    progress_callback: Callable[[float, str], None] | None = None,
-    progress_label: str = "Parsing gradient events",
-) -> tuple[np.ndarray, list[str], np.ndarray]:
-    line_ev_count = 0
-    token_ev_count = 0
-    gradient_attr_names: set[str] = set()
-    with open(gcube_path, "rb") as handle:
-        for raw_line in handle:
-            stripped = raw_line.lstrip()
-            token_ev_count += stripped.count(b"<ev")
-            if stripped.startswith(b"<ev"):
-                line_ev_count += 1
-                gradient_attr_names.update(_find_gradient_attrs_in_xml_line(stripped))
-
-    if line_ev_count == 0:
-        return np.zeros(0, dtype=float), [], np.zeros((0, 0), dtype=float)
-
-    # Guardrail: if many <ev tokens are not line-oriented, fast parser may miss data.
-    if token_ev_count > line_ev_count * 1.05:
-        raise ValueError("GCube XML is not line-oriented enough for fast parser")
-
-    ordered_gradient_attr_names = sorted(gradient_attr_names, key=_gradient_attr_sort_key)
-    t_unit = _read_timeunit_from_xml_bytes(gcube_path)
-    t = np.zeros(line_ev_count, dtype=float)
-    grads = np.zeros((len(ordered_gradient_attr_names), line_ev_count), dtype=float)
-
-    progress_step = max(line_ev_count // 200, 1)
-    parsed_lines = 0
-    grad_index = 0
-    with open(gcube_path, "rb") as handle:
-        for raw_line in handle:
-            stripped = raw_line.lstrip()
-            if not stripped.startswith(b"<ev"):
+def _gradient_lines(path: str):
+    """Fast path for simulator output with one complete event per line."""
+    scale = _read_timeunit_from_xml_bytes(path)
+    with open(path, "rb") as handle:
+        for line in handle:
+            if b"<ev" not in line:
                 continue
+            # A single omitted event can change a whole gradient interval.
+            if (not line.lstrip().startswith(b"<ev") or line.count(b"<ev") != 1
+                    or b">" not in line or b"'" in line or b" =" in line or b"= " in line):
+                raise ValueError("GCube XML is not line-oriented")
+            raw_time = _find_xml_attr(line, b't="')
+            yield None if raw_time is None else float(raw_time) * scale, _find_gradient_attrs_in_xml_line(line)
 
-            if progress_callback is not None and (
-                parsed_lines % progress_step == 0 or parsed_lines == line_ev_count - 1
-            ):
-                progress_callback((parsed_lines + 1) / line_ev_count, progress_label)
 
-            parsed_lines += 1
+def _gradient_xml(path: str):
+    parser = LET if os.environ.get("SIMVIEW_XML_BACKEND", "").lower() == "lxml" and LET is not None else ET
+    scale = 1.0
+    for event, element in parser.iterparse(path, events=("start", "end")):
+        if event == "start" and _is_tag(element.tag, "pulseprogram"):
+            scale = float(element.attrib.get("timeunit", "1"))
+        if event != "end" or not _is_tag(element.tag, "ev"):
+            continue
+        attrs = element.attrib
+        timestamp = float(attrs["t"]) * scale if "t" in attrs else None
+        values = {key: float(value) for key, value in attrs.items() if re.fullmatch(r"g\d+", key)}
+        element.clear()
+        yield timestamp, values
 
-            gradient_values = _find_gradient_attrs_in_xml_line(stripped)
-            if not gradient_values:
-                continue
-            tv = _find_xml_attr(stripped, b't="')
-            if tv is None:
-                continue
 
-            t[grad_index] = float(tv) * t_unit
-            grads[:, grad_index] = [gradient_values.get(attr_name, 0.0) for attr_name in ordered_gradient_attr_names]
-            grad_index += 1
-
-    return t[:grad_index], ordered_gradient_attr_names, grads[:, :grad_index]
+def _gradient_samples(events, total, progress, label):
+    """Grow the matrix only for late channels or an underestimated event count."""
+    step = max(total // 200, 1)
+    rows = {}
+    time = np.zeros(max(total, 1))
+    gradients = np.zeros((0, time.size))
+    count = 0
+    for index, (timestamp, values) in enumerate(events):
+        if progress is not None and (index % step == 0 or index == total - 1):
+            progress(min(1., (index + 1) / max(total, 1)), label)
+        if timestamp is None or not values:
+            continue
+        if count == time.size:
+            time = np.pad(time, (0, time.size))
+            gradients = np.pad(gradients, ((0, 0), (0, count)))
+        if not values.keys() <= rows.keys():
+            ordered = sorted(rows.keys() | values.keys(), key=lambda name: int(name[1:]))
+            expanded = np.zeros((len(ordered), time.size))
+            for row, name in enumerate(ordered):
+                if name in rows:
+                    expanded[row, :count] = gradients[rows[name], :count]
+            rows = {name: row for row, name in enumerate(ordered)}
+            gradients = expanded
+        time[count] = timestamp
+        for name, value in values.items():
+            gradients[rows[name], count] = value
+        count += 1
+    return time[:count], list(rows), gradients[:, :count]
 
 
 def readGrads(
@@ -1388,82 +1345,16 @@ def readGrads(
     progress_callback: Callable[[float, str], None] | None = None,
     progress_label: str = "Parsing gradient events",
 ) -> tuple[np.ndarray, list[str], np.ndarray]:
-    gcube_path = path + "/" + "_GCube.xml"
-    grad_parser = os.environ.get("SIMVIEW_GRAD_PARSER", "auto").lower()
-    if grad_parser not in {"auto", "fast", "xml"}:
-        grad_parser = "auto"
-
-    if grad_parser in {"auto", "fast"}:
+    gcube = os.path.join(path, "_GCube.xml")
+    total = _count_event_tags(gcube)
+    mode = os.environ.get("SIMVIEW_GRAD_PARSER", "auto").lower()
+    if mode != "xml":
         try:
-            return _readGrads_fast_line(
-                gcube_path,
-                progress_callback=progress_callback,
-                progress_label=progress_label,
-            )
-        except Exception:
-            if grad_parser == "fast":
+            return _gradient_samples(_gradient_lines(gcube), total, progress_callback, progress_label)
+        except ValueError:
+            if mode == "fast":
                 raise
-
-    total_events = _count_event_tags(gcube_path)
-    progress_step = max(total_events // 200, 1) if total_events > 0 else 1
-
-    gradient_attr_names: list[str] = []
-    time = np.zeros(max(total_events, 1), dtype=float)
-    grads = np.zeros((0, max(total_events, 1)), dtype=float)
-
-    t_unit = 1.0
-    event_index = 0
-    grad_index = 0
-
-    xml_backend = os.environ.get("SIMVIEW_XML_BACKEND", "et").lower()
-    parser = LET if xml_backend == "lxml" and LET is not None else ET
-    context = parser.iterparse(gcube_path, events=("start", "end"))
-    for parse_event, element in context:
-        if parse_event == "start" and _is_tag(element.tag, "pulseprogram"):
-            raw_timeunit = element.attrib.get("timeunit")
-            if raw_timeunit is not None:
-                t_unit = float(raw_timeunit)
-            continue
-
-        if parse_event != "end" or not _is_tag(element.tag, "ev"):
-            continue
-
-        if progress_callback is not None and (
-            event_index % progress_step == 0 or event_index == total_events - 1
-        ):
-            progress_callback((event_index + 1) / max(total_events, 1), progress_label)
-
-        attrs = element.attrib
-        event_index += 1
-        event_gradient_attr_names = _gradient_attr_names_from_mapping(attrs)
-        if event_gradient_attr_names and "t" in attrs:
-            merged_gradient_attr_names = sorted(
-                set(gradient_attr_names).union(event_gradient_attr_names),
-                key=_gradient_attr_sort_key,
-            )
-            if merged_gradient_attr_names != gradient_attr_names:
-                new_grads = np.zeros((len(merged_gradient_attr_names), grads.shape[1]), dtype=float)
-                old_index_map = {name: index for index, name in enumerate(gradient_attr_names)}
-                for new_index, attr_name in enumerate(merged_gradient_attr_names):
-                    old_index = old_index_map.get(attr_name)
-                    if old_index is not None:
-                        new_grads[new_index, :] = grads[old_index, :]
-                grads = new_grads
-                gradient_attr_names = merged_gradient_attr_names
-            if grad_index >= time.size:
-                new_size = max(time.size * 2, grad_index + 1)
-                new_time = np.zeros(new_size, dtype=float)
-                new_grads = np.zeros((len(gradient_attr_names), new_size), dtype=float)
-                new_time[:grad_index] = time[:grad_index]
-                new_grads[:, :grad_index] = grads[:, :grad_index]
-                time = new_time
-                grads = new_grads
-            time[grad_index] = float(attrs["t"]) * t_unit
-            grads[:, grad_index] = [float(attrs.get(attr_name, 0.0)) for attr_name in gradient_attr_names]
-            grad_index += 1
-        element.clear()
-
-    return time[:grad_index], gradient_attr_names, grads[:, :grad_index]
+    return _gradient_samples(_gradient_xml(gcube), total, progress_callback, progress_label)
 
 
 def initNco(nEvents: int) -> dict:

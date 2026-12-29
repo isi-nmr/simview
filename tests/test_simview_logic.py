@@ -191,6 +191,22 @@ def test_read_grads_supports_extra_gradient_channels(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("layout", ["compact", "split", "one_per_line"])
+@pytest.mark.parametrize("parser", ["auto", "xml"])
+def test_read_grads_keeps_irregular_events_and_late_channels(tmp_path, monkeypatch, parser, layout):
+    events = ['<ev t="1" g10="10" />', '<ev t="2" />', '<ev t="3" g2="-4" />', '<ev t="4" g10="5" g2="3" />']
+    if layout == "split":
+        events[2] = events[2].replace(' g2=', '\n g2=')
+    separator = "" if layout == "compact" else "\n"
+    xml = separator.join(['<pulseprogram timeunit="0.5">', *events, '</pulseprogram>'])
+    (tmp_path / "_GCube.xml").write_text(xml, encoding="utf-8")
+    monkeypatch.setenv("SIMVIEW_GRAD_PARSER", parser)
+    times, names, data = readGrads(str(tmp_path))
+    assert names == ["g2", "g10"]
+    np.testing.assert_array_equal(times, [.5, 1.5, 2.])
+    np.testing.assert_array_equal(data, [[0., -4., 3.], [10., 0., 5.]])
+
+
 def test_gradient_duty_cycle_uses_startup_padding(app_logic: GUIapp) -> None:
     time = np.array([0.0, 1.0, 2.0])
     data = np.array([1.0, 1.0, 0.0])
