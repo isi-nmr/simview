@@ -4,6 +4,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from .pulse_program.ppg_rf import schedule_rf_trains
+
 
 def schematic_rf_channels(channels: list[list[dict]]) -> dict[str, dict[str, tuple[np.ndarray, np.ndarray]]]:
     signals: dict[str, dict[str, tuple[np.ndarray, np.ndarray]]] = {}
@@ -69,6 +71,43 @@ def compiled_rf_shape(event: dict, structure: dict) -> tuple[int, dict] | None:
             (nco, shape) for nco, shape in candidates if np.isclose(duration, shape["duration"], atol=1e-7, rtol=1e-4)
         ]
     return candidates[0] if len(candidates) == 1 else None
+
+
+def _refresh_train_timing(event):
+    """Align the receiver reference with the end of each compiled phase segment."""
+    trains = event["rf_trains"]
+    event["duration"] = schedule_rf_trains(trains)
+    phase_ends = {segment["phase_setting_channel"]: segment["phase_setting_end"]
+                  for _, track in trains for segment in track if "phase_setting_channel" in segment}
+    if not phase_ends:
+        return
+    for key in ("phase_setup", "adc_reference_updates"):
+        if updates := event.get(key):
+            event[key] = tuple((channel, symbol, degrees, phase_ends.get(channel, delay))
+                               for channel, symbol, degrees, delay in updates)
+
+
+def prepare_schematic_rf(events, structure, timeline=None, channels=()):
+    """Fill compiled pulse durations before laying out trains and matching recorded envelopes."""
+    candidates = []
+    for event in events:
+        if event["kind"] != "rf":
+            continue
+        for pulse in event.get("rf_pulses", (event,)):
+            compiled = pulse["compiled_rf"] = compiled_rf_shape(pulse, structure)
+            if compiled is not None and not pulse.get("duration"):
+                pulse["duration"] = compiled[1]["duration"]
+            if pulse is event and (compiled is None or compiled[1]["phase"] is None):
+                candidates.append(pulse)
+        if "rf_trains" in event:
+            _refresh_train_timing(event)
+        elif "rf_pulses" in event:
+            event["duration"] = max(pulse.get("duration") or 0.0 for pulse in event["rf_pulses"]) or None
+        if receiver_span := event.get("parallel_adc_duration"):
+            event["duration"] = max(event.get("duration") or 0., receiver_span)
+    if not candidates or timeline is None:
+        return {}
+    return recorded_rf_envelopes(candidates, timeline, schematic_rf_channels(channels))
 
 
 def cpd_envelope(selector, channel, structure):

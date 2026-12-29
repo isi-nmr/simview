@@ -26,11 +26,9 @@ from .pulse_program.ppg_decoupling import (
     cpd_preview_windows, cpd_pulse_spans, resolve_cpd_cycle, resumed_cpd_cycle, rf_control_intervals,
 )
 from .pulse_program.ppg_events import ProgramEvents, TIME_LITERAL
-from .pulse_program.ppg_rf import schedule_rf_trains, watts_power
+from .pulse_program.ppg_rf import watts_power
 from .pulse_program.ppg_signals import RotorSynchronization
-from .schematic_rf import (
-    compiled_rf_shape, cpd_envelope, cpd_waveform_samples, recorded_rf_envelopes, recorded_rf_phase, schematic_rf_channels,
-)
+from .schematic_rf import cpd_envelope, cpd_waveform_samples, prepare_schematic_rf, recorded_rf_phase, schematic_rf_channels
 from .schematic_cursor import SchematicCursor, cursor_samples
 from .schematic_paths import MIN_BATCHED_EVENTS, SchematicTrace, schematic_paths
 from .schematic_preview import SchematicPreviewPlanner, loop_navigation
@@ -952,35 +950,8 @@ class InteractionMixin(ProgramEvents):
             plot_item._collecting_traces = True
         delay_lengths = {}
         structure = self.pulseProgramStructure
-        recorded_candidates = []
-        for event in events:
-            if event["kind"] != "rf":
-                continue
-            for pulse in event.get("rf_pulses", (event,)):
-                pulse["compiled_rf"] = compiled_rf_shape(pulse, structure)
-                if pulse["compiled_rf"] is not None:
-                    shape = pulse["compiled_rf"][1]
-                    if not pulse.get("duration"):
-                        pulse["duration"] = shape["duration"]
-                if pulse is event and (pulse["compiled_rf"] is None or pulse["compiled_rf"][1]["phase"] is None):
-                    recorded_candidates.append(pulse)
-            if "rf_trains" in event:
-                event["duration"] = schedule_rf_trains(event["rf_trains"])
-                phase_ends = {segment["phase_setting_channel"]: segment["phase_setting_end"]
-                              for _, track in event["rf_trains"] for segment in track
-                              if "phase_setting_channel" in segment}
-                if phase_ends:
-                    for key in ("phase_setup", "adc_reference_updates"):
-                        if updates := event.get(key):
-                            event[key] = tuple((channel, symbol, degrees, phase_ends.get(channel, delay))
-                                               for channel, symbol, degrees, delay in updates)
-            elif "rf_pulses" in event:
-                event["duration"] = max(pulse.get("duration") or 0.0 for pulse in event["rf_pulses"]) or None
-            if receiver_span := event.get("parallel_adc_duration"):
-                event["duration"] = max(event.get("duration") or 0., receiver_span)
-        recorded_rf = recorded_rf_envelopes(
-            recorded_candidates, self.__dict__.get("pulseProgramTimeline"),
-            schematic_rf_channels(getattr(self, "channels", [])) if recorded_candidates else {},
+        recorded_rf = prepare_schematic_rf(
+            events, structure, self.__dict__.get("pulseProgramTimeline"), getattr(self, "channels", ()),
         )
         receivers = sorted({"rx1" if event["topspin_receiver"] == "job0" else event["topspin_receiver"]
                             for event in events if event.get("topspin_acquisition")})

@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from simview_app.schematic_rf import compiled_rf_shape
+from simview_app.schematic_rf import compiled_rf_shape, prepare_schematic_rf
 from utils.simUtilsBrkr import read_pulse_program_structure
 
 
@@ -13,6 +13,21 @@ def test_compiled_rf_shape_respects_the_logical_transmit_channel() -> None:
 
     assert compiled_rf_shape({"rf_shape": "sp3", "rf_channel": 1}, structure) is None
     assert compiled_rf_shape({"rf_shape": "sp3", "rf_channel": 2}, structure) == (1, shape)
+
+
+def test_parallel_rf_refreshes_phase_and_adc_reference_after_resolving_shapes() -> None:
+    structure = {"rf_shape_schedules": {"sp3": [{"duration": .004, "phase": None}]}}
+    pulse = {"rf_channel": 1, "rf_shape": "sp3", "phase_setting_channel": 1}
+    updates = ((1, "ph1", 90, None), (2, "ph2", 180, .002))
+    event = {"kind": "rf", "rf_pulses": [pulse], "parallel_adc_duration": .010,
+             "rf_trains": [("lalign", [{"duration": .008}]), ("center", [pulse])],
+             "phase_setup": updates, "adc_reference_updates": updates}
+    for _ in range(2):
+        assert prepare_schematic_rf([event], structure) == {}
+        assert event["duration"] == .010
+        assert pulse["rf_start_offset"] == .002
+        assert event["phase_setup"] == event["adc_reference_updates"] == (
+            (1, "ph1", 90, .006), updates[1])
 
 
 def test_compiled_rf_registry_preserves_variants_and_converts_shape_phase(tmp_path: Path) -> None:
