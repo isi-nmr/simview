@@ -95,8 +95,8 @@ class TopSpinFileWrite:
 class TopSpinOutputFiles:
     """Track the SER file position in FIDs for each output dataset."""
 
-    def __init__(self, parameters):
-        self.block_sizes = {receiver: topspin_buffer_count(parameters, receiver) for receiver in TOPSPIN_DUMMY_COUNTS}
+    def __init__(self, parameters, block_sizes):
+        self.block_sizes = block_sizes
         experiments = parameters.get("MULEXPNO", ())
         if not isinstance(experiments, (list, tuple)):
             experiments = ()
@@ -145,6 +145,72 @@ def topspin_buffer_count(parameters, receiver=1):
     if isinstance(size, (int, float)) and math.isfinite(size) and size >= 1:
         return int(size)
     return 1
+
+
+class TopSpinBuffers:
+    """Track dummy scans and FID positions as each receiver switches memory buffers."""
+
+    def __init__(self, parameters, runtime, *, track_scans):
+        self.runtime = runtime
+        self.sizes = {r: topspin_buffer_count(parameters, r) for r in TOPSPIN_DUMMY_COUNTS}
+        self.positions = dict.fromkeys(self.sizes, 0)
+        self.defaults = dict.fromkeys(self.sizes, 0)
+        self.dummies = {r: {} for r in self.sizes}
+        self.fids = {}
+        self.scans = {}
+        self.track_scans = track_scans
+        if track_scans:
+            runtime["nsdone"] = 0
+
+    def annotate(self, record, state):
+        acquisition = record.get("topspin_acquisition")
+        receiver = (topspin_receiver_channel(record["topspin_receiver"]) if acquisition
+                    else record.get("topspin_prescan_receiver"))
+        if not receiver:
+            return
+        if acquisition and self.sizes[receiver] > 1:
+            state["adc_memory_buffer"] = self.positions[receiver] + 1
+        if self.runtime.get(TOPSPIN_DUMMY_COUNTS[receiver], 0) > 0:
+            state["topspin_dummy"] = True
+        elif acquisition and (group := record.get("topspin_mc_fid_group")) is not None:
+            state["adc_fid_index"] = self.fids.get(group, 0)
+
+    def advance(self, record, iteration):
+        """Return the repeat candidate only when its counter changes are replayable."""
+        finished = record.get("topspin_scan_finish")
+        if finished:
+            register = TOPSPIN_DUMMY_COUNTS[finished]
+            if remaining := self.runtime.get(register, 0):
+                self.runtime[register] = self.dummies[finished][self.positions[finished]] = remaining - 1
+                iteration = None
+        if self.track_scans and finished == 1:
+            self.runtime["nsdone"] += 1
+            if self.sizes[1] > 1:
+                self.scans[self.positions[1]] = self.runtime["nsdone"]
+                iteration = None
+            elif iteration:
+                iteration.increment("nsdone", 1)
+        if preparation := record.get("topspin_scan_prepare"):
+            receiver, count = preparation
+            self.defaults[receiver] = self.runtime[TOPSPIN_DUMMY_COUNTS[receiver]] = count
+            self.dummies[receiver].clear()
+            if self.track_scans and receiver == 1:
+                self.scans.clear()
+                self.runtime["nsdone"] = -count
+            iteration = None
+        for receiver, advance in record.get("topspin_buffer_steps", ()):
+            if self.sizes[receiver] == 1:
+                continue
+            position = (self.positions[receiver] + 1) % self.sizes[receiver] if advance else 0
+            self.positions[receiver] = position
+            initial = self.defaults[receiver]
+            self.runtime[TOPSPIN_DUMMY_COUNTS[receiver]] = self.dummies[receiver].get(position, initial)
+            if self.track_scans and receiver == 1:
+                self.runtime["nsdone"] = self.scans.get(position, -initial)
+        if (group := record.get("topspin_mc_fid_write")) is not None:
+            self.fids[group] = self.fids.get(group, 0) + 1
+            return None
+        return iteration
 
 
 def topspin_buffer_record(record, code):

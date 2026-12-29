@@ -8,8 +8,7 @@ import operator
 import re
 
 from .ppg_acquisition import (
-    SCAN_TAG_COUNTERS, TOPSPIN_DUMMY_COUNTS, TOPSPIN_PRESCAN_ACTIONS, TopSpinOutputFiles, topspin_buffer_count,
-    topspin_receiver_channel,
+    SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS, TopSpinBuffers, TopSpinOutputFiles, topspin_receiver_channel,
 )
 from .ppg_blocks import QUOTED_BLOCK, ProgramBlocks
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
@@ -27,7 +26,7 @@ from .ppg_phases import (
 )
 from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands, watts_power
 from .ppg_signals import ROTOR_OPERATION, TRIGGER_JUMP, describe_trigger_branch, nominal_rotor_period, rotor_trigger_input
-from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
+from .ppg_timed_lists import DIRECT_FREQUENCY, advance_pointer, frequency_offset_hz
 
 
 COUNTER_TEST = re.compile(r"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)")
@@ -120,6 +119,9 @@ class LoopRepeat:
     counters: dict = field(default_factory=dict)
     guards: list = field(default_factory=list)
     count_dependencies: set = field(default_factory=set)
+
+    def increment(self, name, change):
+        self.counters[name] = self.counters.get(name, 0) + change
 
     def safe_repeats(self, limit):
         if self.count_dependencies.intersection(self.counters):
@@ -665,16 +667,9 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
     channel_phases = {}
     receiver_cycle_phases = {}
     explicit_receivers = set()
-    mc_fid_positions = defaultdict(int)
-    output_files = TopSpinOutputFiles(parameters) if any("topspin_file_actions" in record for record in records) else None
-    buffer_counts = {receiver: topspin_buffer_count(parameters, receiver) for receiver in TOPSPIN_DUMMY_COUNTS}
-    memory_buffers = dict.fromkeys(buffer_counts, 0)
-    default_dummies = dict.fromkeys(buffer_counts, 0)
-    buffer_dummies = {receiver: {} for receiver in buffer_counts}
-    track_scans = topspin and ("nsdone" in tracked or bool(cpd_bilevel))
-    buffer_scans = {}
-    if track_scans:
-        runtime["nsdone"] = 0
+    buffers = TopSpinBuffers(parameters, runtime, track_scans=topspin and ("nsdone" in tracked or bool(cpd_bilevel)))
+    output_files = (TopSpinOutputFiles(parameters, buffers.sizes)
+                    if any("topspin_file_actions" in record for record in records) else None)
     if cpd_bilevel:
         parameters.setdefault("ds", 0)
     gradient_indices = {}
@@ -892,7 +887,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 step = re.fullmatch(rf"{name}\s*([+-])\s*(\d+)", expression)
                 if step:
                     change = int(step[2]) if step[1] == "+" else -int(step[2])
-                    iteration.counters[name] = iteration.counters.get(name, 0) + change
+                    iteration.increment(name, change)
                 else:
                     iteration = None
         elif index in flow.jumps:
@@ -974,7 +969,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     # The repeated path must leave enclosing and nested loop
                     # state unchanged. Its own remaining count advances here.
                     if (limit and iteration.other_loops == other_loops(index) and iteration.pending == pending_totals
-                            and iteration.memory_buffers == tuple(memory_buffers.values())
+                            and iteration.memory_buffers == tuple(buffers.positions.values())
                             and iteration.rf_controls == rf_controls):
                         skipped = iteration.safe_repeats(limit)
                         if skipped:
@@ -986,7 +981,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                     iteration = None
                 if iteration is None and limit > 1 and remaining[index]:
                     iteration = LoopRepeat(start, index, other_loops(index), pending_totals.copy(),
-                                           tuple(memory_buffers.values()), rf_controls)
+                                           tuple(buffers.positions.values()), rf_controls)
             if remaining[index]:
                 remaining[index] -= 1
                 index = start
@@ -999,15 +994,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
             if list_names[name] in timed_lists and not publish_pointer(index, name, list_positions[name]):
                 return expanded, True
         else:
-            dummy_scan = False
-            acquisition_receiver = None
-            if record.get("topspin_acquisition"):
-                acquisition_receiver = topspin_receiver_channel(record["topspin_receiver"])
-                if (end := topspin_loops.get(record["topspin_scan_group"])) is not None:
-                    counted_state(end)
-                dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[acquisition_receiver], 0) > 0
-            elif receiver := record.get("topspin_prescan_receiver"):
-                dummy_scan = runtime.get(TOPSPIN_DUMMY_COUNTS[receiver], 0) > 0
+            if record.get("topspin_acquisition") and (end := topspin_loops.get(record["topspin_scan_group"])) is not None:
+                counted_state(end)
             state = {}
             if any((numeric_value(name, parameters, aliases, values) or 0) > 0 for name in dummy_counters):
                 state["pv_dummy_scan"] = True
@@ -1041,12 +1029,8 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 rf_controls = {channel: control for channel, control in rf_controls.items() if channel not in affected}
             active = apply_rf_controls(rf_controls, scan_controls, cpd_programs, rf_scan_activation, bilevel_selection)
             state.update(rf_control_state(active, instruction_number))
-            if acquisition_receiver and buffer_counts[acquisition_receiver] > 1:
-                state["adc_memory_buffer"] = memory_buffers[acquisition_receiver] + 1
-            if dummy_scan:
-                state["topspin_dummy"] = True
-            elif record.get("topspin_acquisition") and (group := record.get("topspin_mc_fid_group")) is not None:
-                state["adc_fid_index"] = mc_fid_positions[group]
+            if record.get("topspin_acquisition") or record.get("topspin_prescan_receiver"):
+                buffers.annotate(record, state)
             if phase_channels:
                 state["runtime_channel_phase_programs"] = {channel: program.snapshot() for channel, program in phase_programs.items()}
             else:
@@ -1131,39 +1115,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 emit(timed_record({**record, **state} if state else record))
             if PROGRAM_EXIT.fullmatch(codes[index]):
                 return expanded, False
-        finished_receiver = record.get("topspin_scan_finish")
-        if finished_receiver:
-            register = TOPSPIN_DUMMY_COUNTS[finished_receiver]
-            if dummies := runtime.get(register, 0):
-                buffer = memory_buffers[finished_receiver]
-                runtime[register] = buffer_dummies[finished_receiver][buffer] = dummies - 1
-                iteration = None
-        if track_scans and finished_receiver == 1:
-            runtime["nsdone"] += 1
-            if buffer_counts[1] > 1:
-                buffer_scans[memory_buffers[1]] = runtime["nsdone"]
-                iteration = None
-            elif iteration:
-                iteration.counters["nsdone"] = iteration.counters.get("nsdone", 0) + 1
-        if preparation := record.get("topspin_scan_prepare"):
-            receiver, count = preparation
-            default_dummies[receiver] = runtime[TOPSPIN_DUMMY_COUNTS[receiver]] = count
-            buffer_dummies[receiver].clear()
-            if track_scans and receiver == 1:
-                buffer_scans.clear()
-                runtime["nsdone"] = -count
-            iteration = None
-        for receiver, advance in record.get("topspin_buffer_steps", ()):
-            size = buffer_counts[receiver]
-            if size > 1:
-                buffer = (memory_buffers[receiver] + 1) % size if advance else 0
-                memory_buffers[receiver] = buffer
-                runtime[TOPSPIN_DUMMY_COUNTS[receiver]] = buffer_dummies[receiver].get(buffer, default_dummies[receiver])
-                if track_scans and receiver == 1:
-                    runtime["nsdone"] = buffer_scans.get(buffer, -default_dummies[receiver])
-        if (group := record.get("topspin_mc_fid_write")) is not None:
-            mc_fid_positions[group] += 1
-            iteration = None
+        iteration = buffers.advance(record, iteration)
         if phase_change := record.get("topspin_mc_phase_change"):
             phase, step = phase_change
             for phase_program in active_phase_programs:
@@ -1201,7 +1153,7 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 change = 1 if operation == "i" else -1
                 runtime[name] = value(name, record) + change
                 if iteration:
-                    iteration.counters[name] = iteration.counters.get(name, 0) + change
+                    iteration.increment(name, change)
         if updates := timing_updates.get(index):
             for name, increment, operation in updates:
                 if operation == "r":
@@ -1217,18 +1169,13 @@ def execute_records(records, structure, *, observe=None, skip_limit=None, repeat
                 change = delta if operation == "i" else -delta
                 runtime[name] = before + change
                 if iteration:
-                    iteration.counters[name] = iteration.counters.get(name, 0) + change
+                    iteration.increment(name, change)
                     iteration.count_dependencies.update(counter_references((increment,), aliases))
             publish_timing(name for name, _, _ in updates)
         for name, mode in pointer_changes.get(index, ()):
-            if mode == "store":
-                saved_positions[name] = list_positions[name]
-            elif mode == "restore":
-                set_list_position(name, saved_positions[name])
-            elif mode == "res":
-                set_list_position(name, 0)
-            else:
-                set_list_position(name, list_positions[name] + (1 if mode == "inc" else -1))
+            advance_pointer(list_positions, saved_positions, name, mode)
+            if mode != "store":
+                set_list_position(name, list_positions[name])
         index += 1
     if not observe and not expanded and record_sink is None:
         raise ValueError(f"No timed records reached in {MAX_INSTRUCTIONS:,} instructions")
