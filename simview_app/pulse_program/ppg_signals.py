@@ -218,3 +218,33 @@ def nco_reset_labels(code):
     for command, channels in NCO_RESET.findall(code.casefold()):
         for channel in NCO_CHANNEL.findall(channels):
             yield channel, command, NCO_RESET_ACTIONS[command]
+
+
+def signal_actions(code, rotor_input, trigger_decision=None):
+    """Describe the real-time effects of a single instruction, including conditional branches."""
+    actions = {}
+    if jump := TRIGGER_JUMP.fullmatch(code):
+        target = jump["target"]
+        if trigger_decision is None:
+            description = f"Branch to {target} depends on the runtime input."
+        else:
+            actions["trigger_branch_taken"] = trigger_decision
+            description = f"Branch to {target} {'taken' if trigger_decision else 'skipped'}."
+        actions["trigger"] = (*trigger_label(jump["trigger"]), description)
+    elif wait := TRIGGER_WAIT.search(code):
+        actions["trigger"] = (*trigger_label(wait[0]), "The preview excludes time spent waiting for this input.")
+        if wait[0].casefold().startswith("trigpe"):
+            actions["rising_trigger_input"] = int(wait[0][-1])
+    if operation := ROTOR_OPERATION.search(code):
+        action, register = operation.groups()
+        actions["rotor_operation"] = ((action or "store").casefold(), register.casefold() if register else None)
+        actions["rotor_input"] = rotor_input
+    if control := execution_control(code):
+        actions["execution_control"] = control
+    if outputs := tuple(realtime_output_labels(code)):
+        actions["realtime_outputs"] = outputs
+    if updates := tuple(realtime_update_labels(code)):
+        actions["realtime_updates"] = updates
+    if "reset" in code.lower() and (resets := tuple(nco_reset_labels(code))):
+        actions["nco_resets"] = resets
+    return actions

@@ -16,16 +16,13 @@ import numpy as np
 from utils.simUtilsBrkr import build_compiled_epi_waveform
 
 from .ppg_acquisition import (
-    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH, SCAN_TAG_COUNTERS, TOPSPIN_PRESCAN_ACTIONS,
-    attach_receiver_gates, receiver_gain_changes,
+    ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH,
+    attach_receiver_gates, attach_receiver_instructions, attach_receiver_timing, receiver_gain_changes,
 )
 from .ppg_decoupling import rf_control_actions, rf_control_delay
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
 from .ppg_gradients import gradient_binary, indexed_parameter, with_gradient_list_indices
-from .ppg_signals import (
-    ROTOR_OPERATION, TRIGGER_JUMP, TRIGGER_WAIT, execution_control, nco_reset_labels,
-    realtime_output_labels, realtime_update_labels, rotor_trigger_input, trigger_label,
-)
+from .ppg_signals import TRIGGER_JUMP, rotor_trigger_input, signal_actions
 from ..ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, LEADING_DURATION, SHIM_RAMP, collect_ppg_loops, duration_base,
@@ -170,15 +167,9 @@ class ProgramEvents:
 
         parse_rf_control = lru_cache(maxsize=1024)(rf_control_actions)
         parse_duration_token = lru_cache(maxsize=1024)(self.get_ppg_duration_token)
+        parse_signals = lru_cache(maxsize=1024)(signal_actions)
+        parse_switch = lru_cache(maxsize=1024)(ADC_SWITCH.search)
         parse_shim_command = lru_cache(maxsize=1024)(SHIM_RAMP.search)
-
-        @lru_cache(maxsize=1024)
-        def parse_actions(code):
-            jump = TRIGGER_JUMP.fullmatch(code)
-            return (ADC_SWITCH.search(code), jump, TRIGGER_WAIT.search(code) if not jump else None,
-                    ROTOR_OPERATION.search(code), execution_control(code),
-                    tuple(realtime_output_labels(code)), tuple(realtime_update_labels(code)),
-                    tuple(nco_reset_labels(code)) if "reset" in code.lower() else ())
 
         @lru_cache(maxsize=1024)
         def source_is_epi(source):
@@ -315,24 +306,26 @@ class ProgramEvents:
                 continue
             if not text or text.startswith(";") or re.match(r"define\b", lowered) or text in {"{", "}"}:
                 continue
-            (receiver_switch, trigger_jump, trigger_wait, rotor_operation, control_action,
-             outputs, realtime_updates, nco_resets) = parse_actions(code)
-            if (not trigger_jump and lowered.startswith(("if", "else", '"'))) or re.match(r"\w+\s*=", text):
+            if lowered.startswith(("if", "else", '"')) and not TRIGGER_JUMP.fullmatch(code):
                 continue
+            if re.match(r"\w+\s*=", text):
+                continue
+            receiver_switch = parse_switch(code)
+            signals = parse_signals(code, rotor_input, record.get("runtime_trigger_decision"))
             label_match = re.match(r"([A-Za-z_]\w*)\s*,", text)
             label = label_match.group(1) if label_match else None
             duration_token = parse_duration_token(text)
             subroutine_match = re.search(r"\bsubr\s+(\w+)", text, re.IGNORECASE)
-            receiver_phase_setups = record.get("runtime_receiver_phase_setups", ())
             message = record.get("program_message")
             gain_changes = (tuple(receiver_gain_changes(code, receiver_gain_lists, list_indices or {}))
                             if receiver_gain_lists else ())
+            controls = signals or gain_changes or message or shim_ramp or record.get("runtime_receiver_phase_setups")
             rf_commands = parse_rf_control(code)
             trains = parse_rf_train(record.get("rf_track_code", code))
+            resolve = partial(self.resolve_ppg_duration, aliases=delay_aliases, list_indices=list_indices,
+                              runtime_timing=record.get("runtime_timing"))
             if phase_setup := record.get("runtime_phase_setup"):
-                phase_delays = {token: self.resolve_ppg_duration(
-                    token, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"))
-                    for token in phase_setup[0]}
+                phase_delays = {token: resolve(token) for token in phase_setup[0]}
                 duration_token = max(phase_delays, key=lambda token: (
                     phase_delays[token] is None, phase_delays[token] or 0.0))
                 kind = "rf" if trains else "delay"
@@ -348,9 +341,7 @@ class ProgramEvents:
                     duration_token = None
             elif rf_commands:
                 kind = "rf_control"
-            elif (receiver_switch or receiver_phase_setups or gain_changes or message or record.get("topspin_adc_delay_group")
-                  or trigger_jump or trigger_wait or outputs or realtime_updates or nco_resets or shim_ramp
-                  or rotor_operation or control_action):
+            elif controls or receiver_switch or record.get("topspin_adc_delay_group"):
                 kind = "delay"
             elif subroutine_match:
                 # pulseprogram.precomp expands the called body immediately
@@ -382,9 +373,7 @@ class ProgramEvents:
                 options = tuple(option.strip() for option in (shim_ramp[2] or "").split(","))
                 ramp = gradient_duration_option(options)
                 event["shim_ramp_token"] = ramp
-                event["shim_ramp_duration"] = (
-                    self.resolve_ppg_duration(ramp, delay_aliases, list_indices=list_indices,
-                                              runtime_timing=record.get("runtime_timing")) if ramp else None)
+                event["shim_ramp_duration"] = resolve(ramp) if ramp else None
                 if ramp and event["shim_ramp_duration"] is None:
                     event["shim_ramp_duration"] = saved_delays.get(ramp.casefold())
                 expression = shim_ramp[3].strip()
@@ -398,97 +387,25 @@ class ProgramEvents:
                         index = pointers.get(name.casefold(), pointers.get(name, 0))
                         row = index % (len(values) // width)
                         event.update(shim_source=f"{name}[{row}]", shim_vector=values[row * width:(row + 1) * width])
-                if kind == "delay" and not is_delay(duration_token):
-                    duration_token = None
-                    event["duration"] = 0.0
             event.update((key, record[key]) for key in ("rf_active", "cpd_clock", "rf_started") if key in record)
-            if controls := record.get("topspin_dwell_actions"):
-                event["topspin_dwell_actions"] = controls
-                if kind == "acquisition" and duration_token is None:
-                    event["duration"] = 0.0
-            if receiver_phase_setups:
-                event["receiver_phase_setups"] = receiver_phase_setups
-                if kind == "delay" and not is_delay(duration_token):
-                    duration_token = None
-                    event["duration"] = 0.0
-            if receiver := record.get("topspin_dwell_end"):
-                event["topspin_dwell_end"] = receiver
             if phase_setup:
                 event["phase_setup"] = tuple((channel, symbol, degrees, phase_delays.get(delay))
                                              for channel, symbol, degrees, delay in phase_setup[1])
                 if references := record.get("runtime_receiver_reference"):
                     event["adc_reference_updates"] = tuple((channel, symbol, degrees, phase_delays.get(delay))
                                                            for channel, symbol, degrees, delay in references)
-            if writes := record.get("topspin_file_writes"):
-                event["topspin_file_writes"] = writes
-                if kind == "file_write":
-                    duration_token = None
-                    event["duration"] = 0.0
-            if record.get("topspin_acquisition"):
-                event.update(topspin_acquisition=True, topspin_dummy=record.get("topspin_dummy", False),
-                             topspin_explicit_adc=record.get("topspin_explicit_adc", False),
-                             topspin_dwell_setup=record.get("topspin_dwell_setup", False),
-                             topspin_receiver=record.get("topspin_receiver", "job0"),
-                             adc_phase_symbol=record.get("topspin_receiver_phase"))
-                if parallel_delay := record.get("topspin_adc_delay"):
-                    event["topspin_adc_delay"] = parallel_delay
-                if "adc_fid_index" in record:
-                    event["adc_fid_index"] = record["adc_fid_index"]
-                if "adc_memory_buffer" in record:
-                    event["adc_memory_buffer"] = record["adc_memory_buffer"]
-            if receiver_switch:
-                name = receiver_switch[1]
-                job = structure.get("receiver_jobs", {}).get(name.casefold())
-                event["receiver_switch"] = (job.title or name) if job else name
-                if job:
-                    event["pv_receiver_action"] = "switch", job
-                    if job.receiver_gain is not None:
-                        event["receiver_job_gain"] = job.receiver_gain
-                if kind == "delay" and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)):
-                    duration_token = None
-                    event["duration"] = 0.0
-            if scan_tag_job := record.get("scan_tag_job"):
-                job = structure.get("receiver_jobs", {}).get(scan_tag_job.casefold())
-                tags = record.get("runtime_scan_tags", (None,) * len(SCAN_TAG_COUNTERS))
-                event["scan_tags"] = ((job.title or scan_tag_job) if job else scan_tag_job, tags)
-            if control_action:
-                event["execution_control"] = control_action
-            if gain_changes:
-                event["receiver_gain_changes"] = gain_changes
+            attach_receiver_instructions(event, record, structure, receiver_switch, gain_changes)
+            event.update(signals)
             if message:
                 event.update(program_message=message, text=record["source_text"])
-            if realtime_updates:
-                event["realtime_updates"] = realtime_updates
-            if (trigger_jump or trigger_wait or outputs or realtime_updates or nco_resets or rotor_operation
-                    or control_action or gain_changes or message):
-                if trigger_jump:
-                    target = trigger_jump["target"]
-                    if "runtime_trigger_decision" in record:
-                        taken = record["runtime_trigger_decision"]
-                        event["trigger_branch_taken"] = taken
-                        description = f"Branch to {target} {'taken' if taken else 'skipped'}."
-                    else:
-                        description = f"Branch to {target} depends on the runtime input."
-                    event["trigger"] = (*trigger_label(trigger_jump["trigger"]), description)
-                elif trigger_wait:
-                    event["trigger"] = (*trigger_label(trigger_wait[0]),
-                                        "The preview excludes time spent waiting for this input.")
-                    if trigger_wait[0].casefold().startswith("trigpe"):
-                        event["rising_trigger_input"] = int(trigger_wait[0][-1])
-                if outputs:
-                    event["realtime_outputs"] = outputs
-                if nco_resets:
-                    event["nco_resets"] = nco_resets
-                if rotor_operation:
-                    action, register = rotor_operation.groups()
-                    event["rotor_operation"] = ((action or "store").casefold(), register.casefold() if register else None)
-                    event["rotor_input"] = rotor_input
-                if kind == "delay" and not is_delay(duration_token):
-                    duration_token = None
-                    event["duration"] = 0.0
+            # An instruction can combine any of these controls with a leading delay.
+            # Without one its effects occur on the current clock tick.
+            if (kind == "file_write" or (kind == "delay" and (
+                    (controls and not is_delay(duration_token))
+                    or (receiver_switch and (duration_token is None or ADC_SWITCH.fullmatch(duration_token)))))):
+                duration_token = None
+                event["duration"] = 0.0
             if kind == "rf":
-                resolve = partial(self.resolve_ppg_duration, aliases=delay_aliases, list_indices=list_indices,
-                                  runtime_timing=record.get("runtime_timing"))
                 duration_token = attach_rf_pulses(event, record, code, trains, shape_positions, resolve, duration_token)
             elif kind == "rf_control":
                 command, channel = rf_commands[0]
@@ -498,6 +415,8 @@ class ProgramEvents:
                     duration_token = None
                     event["duration"] = 0.0
             elif kind == "acquisition" and not duration_token:
+                if record.get("topspin_dwell_actions") and duration_token is None:
+                    event["duration"] = 0.0
                 explicit_delays = re.search(r"\)\s*\(([^)]*)\)", text)
                 if explicit_delays:
                     values = re.findall(r"\d+(?:\.\d+)?[mun]", explicit_delays.group(1))
@@ -507,35 +426,14 @@ class ProgramEvents:
                         )
             if duration_token:
                 event["duration_token"] = duration_token
-                resolved_duration = self.resolve_ppg_duration(duration_token, delay_aliases, list_indices=list_indices,
-                                                              runtime_timing=record.get("runtime_timing"))
+                resolved_duration = resolve(duration_token)
                 if shim_ramp and resolved_duration is None:
                     resolved_duration = saved_delays.get(duration_token.casefold())
                 if resolved_duration is not None:
                     event["duration"] = resolved_duration
                 if re.search(r"\bdwgen_\w+", text, re.IGNORECASE):
                     event["adc_gate"] = structure.get("adc_gate_durations", {}).get(duration_token.casefold())
-            if wait := record.get("topspin_wait_label"):
-                event.update(duration_token=wait, text=record["source_text"])
-            if adc_setup := record.get("topspin_adc_delay_group"):
-                group, delays = adc_setup
-                resolved = {delay: 0.0 if delay is None else self.resolve_ppg_duration(
-                    delay, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"))
-                    for delay in delays}
-                known = [duration for duration in resolved.values() if duration is not None]
-                event.update(duration=max(known, default=None), duration_token="ADC setup", text=record["source_text"],
-                             topspin_adc_setup=(group, resolved), adc_setup_time_unavailable=len(known) != len(resolved))
-            if (channel := record.get("topspin_prescan_receiver")) and event.get("duration") is not None:
-                actions = []
-                timing = record.get("runtime_timing", {})
-                for delay in TOPSPIN_PRESCAN_ACTIONS:
-                    if delay == "deadc" and record.get("topspin_dummy"):
-                        continue
-                    remaining = timing.get(delay, structure["parameters"].get(delay))
-                    if isinstance(remaining, (int, float)) and 0 <= remaining <= event["duration"]:
-                        actions.append((delay, remaining))
-                if actions:
-                    event["topspin_prescan"] = channel, actions
+            attach_receiver_timing(event, record, structure.get("parameters", {}), resolve)
             if kind == "rf":
                 apply_programmed_power(event, record, structure["parameters"], power_lists)
             if record_index in gcon_blocks:
@@ -558,9 +456,7 @@ class ProgramEvents:
                 if override := gradient_duration_option(event["gradient_options"]):
                     key = "gradient_shape" if event["gradient_command"] == "grad_shape" else "gradient_ramp"
                     event[f"{key}_token"] = override
-                    event[f"{key}_duration"] = self.resolve_ppg_duration(
-                        override, delay_aliases, list_indices=list_indices, runtime_timing=record.get("runtime_timing"),
-                    )
+                    event[f"{key}_duration"] = resolve(override)
                 if re.match(r"(?:\w+\s*,\s*)?grad_ramp\b", text, re.IGNORECASE):
                     event["duration"] = 0.0
                 if original := record.get("topspin_rectangular_gradient"):

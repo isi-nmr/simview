@@ -496,6 +496,67 @@ def receiver_reference_symbol(code):
     return None
 
 
+def attach_receiver_instructions(event, record, structure, switch, gain_changes):
+    """Bind job switches, receiver settings and file writes to their actual execution point."""
+    for key in ("topspin_dwell_actions", "topspin_dwell_end", "topspin_file_writes"):
+        if value := record.get(key):
+            event[key] = value
+    if phase := record.get("runtime_receiver_phase_setups"):
+        event["receiver_phase_setups"] = phase
+    if gain_changes:
+        event["receiver_gain_changes"] = gain_changes
+    jobs = structure.get("receiver_jobs", {})
+    if switch:
+        name = switch[1]
+        job = jobs.get(name.casefold())
+        event["receiver_switch"] = (job.title or name) if job else name
+        if job:
+            event["pv_receiver_action"] = "switch", job
+            if job.receiver_gain is not None:
+                event["receiver_job_gain"] = job.receiver_gain
+    if name := record.get("scan_tag_job"):
+        job = jobs.get(name.casefold())
+        tags = record.get("runtime_scan_tags", (None,) * len(SCAN_TAG_COUNTERS))
+        event["scan_tags"] = ((job.title or name) if job else name, tags)
+    if not record.get("topspin_acquisition"):
+        return
+    event.update(topspin_acquisition=True, topspin_dummy=record.get("topspin_dummy", False),
+                 topspin_explicit_adc=record.get("topspin_explicit_adc", False),
+                 topspin_dwell_setup=record.get("topspin_dwell_setup", False),
+                 topspin_receiver=record.get("topspin_receiver", "job0"),
+                 adc_phase_symbol=record.get("topspin_receiver_phase"))
+    if parallel_delay := record.get("topspin_adc_delay"):
+        event["topspin_adc_delay"] = parallel_delay
+    for key in ("adc_fid_index", "adc_memory_buffer"):
+        if key in record:
+            event[key] = record[key]
+
+
+def attach_receiver_timing(event, record, parameters, resolve):
+    """Account for parallel ADC setup delays and events scheduled before the first sample."""
+    if wait := record.get("topspin_wait_label"):
+        event.update(duration_token=wait, text=record["source_text"])
+    if setup := record.get("topspin_adc_delay_group"):
+        group, delays = setup
+        resolved = {delay: 0.0 if delay is None else resolve(delay) for delay in delays}
+        known = [duration for duration in resolved.values() if duration is not None]
+        event.update(duration=max(known, default=None), duration_token="ADC setup", text=record["source_text"],
+                     topspin_adc_setup=(group, resolved), adc_setup_time_unavailable=len(known) != len(resolved))
+    channel = record.get("topspin_prescan_receiver")
+    if not channel or event.get("duration") is None:
+        return
+    timing = record.get("runtime_timing", {})
+    actions = []
+    for delay in TOPSPIN_PRESCAN_ACTIONS:
+        if delay == "deadc" and record.get("topspin_dummy"):
+            continue
+        remaining = timing.get(delay, parameters.get(delay))
+        if isinstance(remaining, (int, float)) and 0 <= remaining <= event["duration"]:
+            actions.append((delay, remaining))
+    if actions:
+        event["topspin_prescan"] = channel, actions
+
+
 def attach_receiver_gates(events, structure, *, continuation=None):
     """Attach the selected receiver gate to each active acquisition instruction."""
     jobs = structure.get("receiver_jobs", {})
