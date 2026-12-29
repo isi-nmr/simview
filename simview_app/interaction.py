@@ -3842,32 +3842,24 @@ class InteractionMixin(ProgramEvents):
         self.update_status(cursor_time=target)
 
     def jump_to_next_rf_pulse(self) -> None:
-        pulse_times = np.asarray(getattr(self, "rfPulseStartTimes", []), dtype=float)
-        if pulse_times.size == 0:
-            dialog.showErrorMessage("No RF pulse starts were detected in the loaded channels.")
-            return
-
-        cursor_time = self.currentCursorTime
-        if cursor_time is None:
-            target_index = 0
-        else:
-            target_index = int(np.searchsorted(pulse_times, float(cursor_time) + 1e-15, side="right"))
-            target_index = min(target_index, pulse_times.size - 1)
-        self.jump_to_rf_pulse_time(float(pulse_times[target_index]))
+        self._jump_rf_pulse(forward=True)
 
     def jump_to_previous_rf_pulse(self) -> None:
-        pulse_times = np.asarray(getattr(self, "rfPulseStartTimes", []), dtype=float)
-        if pulse_times.size == 0:
+        self._jump_rf_pulse(forward=False)
+
+    def _jump_rf_pulse(self, *, forward: bool) -> None:
+        times = np.asarray(getattr(self, "rfPulseStartTimes", []), dtype=float)
+        if not times.size:
             dialog.showErrorMessage("No RF pulse starts were detected in the loaded channels.")
             return
-
-        cursor_time = self.currentCursorTime
-        if cursor_time is None:
-            target_index = pulse_times.size - 1
+        cursor = self.currentCursorTime
+        if cursor is None:
+            index = 0 if forward else -1
+        elif forward:
+            index = min(times.searchsorted(float(cursor) + 1e-15, side="right"), times.size - 1)
         else:
-            target_index = int(np.searchsorted(pulse_times, float(cursor_time) - 1e-15, side="left") - 1)
-            target_index = max(target_index, 0)
-        self.jump_to_rf_pulse_time(float(pulse_times[target_index]))
+            index = max(times.searchsorted(float(cursor) - 1e-15, side="left") - 1, 0)
+        self.jump_to_rf_pulse_time(float(times[index]))
 
     def setInteractionMode(self, mode: str) -> None:
         self.interactionMode = mode
@@ -4094,89 +4086,43 @@ class InteractionMixin(ProgramEvents):
             return f"{dt_seconds * 1e6:.3f} us"
         return f"{dt_seconds * 1e9:.3f} ns"
 
-    def get_pulse_program_location(self, cursor_time: float | None) -> str:
-        if cursor_time is None:
-            return "-"
-
+    def _program_timeline(self):
         timeline = getattr(self, "pulseProgramTimeline", None)
-        if timeline is None:
-            return "-"
+        if not isinstance(timeline, tuple) or len(timeline) != 2 or any(seq is None for seq in timeline):
+            return (), ()
+        return timeline
 
-        if not isinstance(timeline, tuple) or len(timeline) != 2:
-            return "-"
+    def _program_line_label(self, line: int) -> str:
+        mapped = getattr(self, "pulseProgramLineMapping", {}).get(line, {})
+        source = mapped.get("source")
+        if source is None:
+            return f"ln {line}"
+        if (number := mapped.get("line")) is not None:
+            source = f"{source}:{number}"
+        return f"{source} (ln {line})"
 
-        times, line_numbers = timeline
-        if times is None or line_numbers is None:
-            return "-"
-        if len(times) == 0 or len(line_numbers) == 0:
-            return "-"
-
-        index = int(np.searchsorted(times, cursor_time, side="right") - 1)
-        if index < 0:
-            return "-"
-
-        line_number = int(line_numbers[min(index, len(line_numbers) - 1)])
-        mapping = getattr(self, "pulseProgramLineMapping", {})
-        mapped = mapping.get(line_number, {})
-
-        source_name = mapped.get("source")
-        source_line = mapped.get("line")
-        if source_name is not None and source_line is not None:
-            return f"{source_name}:{source_line} (ln {line_number})"
-        if source_name is not None:
-            return f"{source_name} (ln {line_number})"
-        return f"ln {line_number}"
+    def get_pulse_program_location(self, cursor_time: float | None) -> str:
+        line = self.get_pulse_program_line_number(cursor_time)
+        return "-" if line is None else self._program_line_label(line)
 
     def get_pulse_program_line_number(self, cursor_time: float | None) -> int | None:
-        if cursor_time is None:
+        times, lines = self._program_timeline()
+        if cursor_time is None or not len(times) or not len(lines):
             return None
-
-        timeline = getattr(self, "pulseProgramTimeline", None)
-        if timeline is None or not isinstance(timeline, tuple) or len(timeline) != 2:
-            return None
-
-        times, line_numbers = timeline
-        if times is None or line_numbers is None:
-            return None
-        if len(times) == 0 or len(line_numbers) == 0:
-            return None
-
-        index = int(np.searchsorted(times, cursor_time, side="right") - 1)
-        if index < 0:
-            return None
-        return int(line_numbers[min(index, len(line_numbers) - 1)])
+        index = int(np.searchsorted(times, cursor_time, side="right")) - 1
+        return None if index < 0 else int(lines[min(index, len(lines) - 1)])
 
     def get_pulse_program_jump_targets(self) -> list[tuple[str, float, int]]:
-        timeline = getattr(self, "pulseProgramTimeline", None)
-        if timeline is None or not isinstance(timeline, tuple) or len(timeline) != 2:
-            return []
-        times, line_numbers = timeline
-        if times is None or line_numbers is None:
-            return []
-        if len(times) == 0 or len(line_numbers) == 0:
-            return []
-
-        mapping = getattr(self, "pulseProgramLineMapping", {})
-        seen_lines: set[int] = set()
-        targets: list[tuple[str, float, int]] = []
-        for time_value, line_number_value in zip(times, line_numbers, strict=False):
-            line_number = int(line_number_value)
-            if line_number in seen_lines:
+        times, lines = self._program_timeline()
+        targets = []
+        seen = set()
+        for time, number in zip(times, lines, strict=False):
+            line = int(number)
+            if line in seen:
                 continue
-            seen_lines.add(line_number)
-            mapped = mapping.get(line_number, {})
-            source_name = mapped.get("source")
-            source_line = mapped.get("line")
-            if source_name is not None and source_line is not None:
-                location_text = f"{source_name}:{source_line} (ln {line_number})"
-            elif source_name is not None:
-                location_text = f"{source_name} (ln {line_number})"
-            else:
-                location_text = f"ln {line_number}"
-
-            target_time = float(time_value)
-            label = f"{location_text} @ {self.format_time(target_time)}"
-            targets.append((label, target_time, line_number))
+            seen.add(line)
+            label = f"{self._program_line_label(line)} @ {self.format_time(float(time))}"
+            targets.append((label, float(time), line))
         return targets
 
     def jump_to_pulse_program_time(self, target_time: float) -> None:
