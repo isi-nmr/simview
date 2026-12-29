@@ -16,9 +16,12 @@ It is intended for quick inspection of RF, gradient, and derived channels during
 - `simview_app/pulse_program/` reads ParaVision and TopSpin programs and
   supplies resolved records. Start with `ppg_source.py` for source and
   parameters, `ppg_preprocess.py` for preprocessing, and `ppg_execution.py`
-  for execution, including the `record_sink` used for streaming.
-- `simview_app/schematic_execution.py` adapts execution to the schematic,
-  and `ppg_loop_navigation.py` controls the displayed loop index.
+  for execution, including the `record_sink` used for streaming. The
+  `ppg_events.py` stage converts selected records into RF, gradient,
+  receiver and timing events without loading Qt.
+- `ProgramPreview` in `simview_app/schematic_execution.py` runs this
+  pipeline for a schematic. `ppg_loop_navigation.py` controls the
+  displayed loop index.
 - `simView.py`, `simview_app/interaction.py`, and `simview_app/schematic_*.py`
   handle the viewer, plots and interaction. `utils/` reads saved simulator
   output. The interpreter package needs no Qt widgets and does not

@@ -9,14 +9,9 @@ def loop_navigation(viewer):
 
 
 def plan_schematic_events(structure, navigation, acquisition_windows=()):
-    from .interaction import InteractionMixin
-    from .schematic_execution import ProgramExecutionView
-    from .pulse_program.ppg_gradients import ProgramGradientView
+    from .schematic_execution import ProgramPreview
 
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
-    preview = Preview()
+    preview = ProgramPreview()
     preview.pulseProgramStructure = structure
     preview.acquisitionWindowDetails = acquisition_windows
     expand, iterations, expanded = navigation

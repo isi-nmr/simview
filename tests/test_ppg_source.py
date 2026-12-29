@@ -1,14 +1,40 @@
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
-from simview_app.interaction import InteractionMixin
-from simview_app.schematic_execution import ProgramExecutionView
+from simview_app.pulse_program.ppg_events import ProgramEvents
+from simview_app.schematic_execution import ProgramExecutionView, ProgramPreview
 from simview_app.pulse_program.ppg_execution import execute_records, independent_channel_blocks
-from simview_app.pulse_program.ppg_gradients import ProgramGradientView
 from simview_app.ppg_loop_navigation import bind_executed_pointer_positions
 from simview_app.pulse_program.ppg_loops import numeric_value
 from simview_app.pulse_program.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
 from utils.simUtilsBrkr import read_pulse_program_structure
+
+
+class ExecutionPreview(ProgramExecutionView, ProgramEvents):
+    """Execute source records without resolving measured gradient channels."""
+
+
+def test_program_execution_needs_no_qt_imports():
+    # Other tests use Qt in this process. Check the interpreter in a fresh one.
+    code = """
+import sys
+from pathlib import Path
+from simview_app.pulse_program.ppg_source import program_records, evaluate_program
+from simview_app.schematic_execution import ProgramPreview
+
+program = "start, 5m\\n100u\\nlo to start times 4\\nexit\\n"
+view = ProgramPreview()
+view.pulseProgramStructure = evaluate_program(program_records(program, Path("test.ppg")), {}, "test.ppg")
+view.pulseProgramStructure["execute_counted_loops"] = True
+events = view.build_full_ppg_schematic_events()
+assert [round(e["duration"] * 1e6) for e in events] == [5000, 100] * 4
+assert not ({"PyQt6", "pyqtgraph"} & sys.modules.keys())
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], check=True)
 
 
 def test_executed_frequency_lists_preserve_gradient_matrix_advances():
@@ -29,12 +55,9 @@ def test_executed_frequency_lists_preserve_gradient_matrix_advances():
 ])
 def test_ppg_prescan_delay_uses_the_station_minimum_for_pv360_zero(tmp_path, recorded_de, station_de, topspin,
                                                                 effective_de):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     program = tmp_path / "prescan"
     records = program_records('define delay pad\n"pad=19u-de"\npad\nexit\n', program)
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, {"DE": recorded_de}, program.name,
                                                     pre_scan_delay_us=station_de, topspin=topspin)
     events = viewer.build_full_ppg_schematic_events()
@@ -52,12 +75,9 @@ def test_ppg_truncated_parallel_block_keeps_the_visible_branches_without_a_join(
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("rate", ["10000", "0"])
 def test_ppg_store_spinrate_resolves_subsequent_delay_relations(tmp_path, expand, rate):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('spincnt_use3\n10u store_spinrate_d31\n"d30 = (d31-p1)/2"\nd31\nd30\np1\nexit\n')
     raw = {"P": "(1..1)\n20", "D": "(31..31)\n0.00009", "MASR": rate, "SPINCNT": "2"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "rotor"), raw, "rotor", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -71,13 +91,10 @@ def test_ppg_store_spinrate_resolves_subsequent_delay_relations(tmp_path, expand
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_independent_phase_changes_stay_with_their_transmitter(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("exec_on_chan:f2\nrepeat, 0u ip1\n0u ipp1\n(p1 ph1):f2\nlo to repeat times 2\nexec_wait\n"
             "exec_on_other\n(p1 ph1):f1\nexec_wait\n"
             "(p1 ph1):f1 (p1 ph1):f2\n0u ipp1\n(p1 ph1):f1 (p1 ph1):f2\nexit\nph1=0 2 3\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     program = tmp_path / "parallel"
     viewer.pulseProgramStructure = evaluate_program(program_records(text, program), {"P": "(1..1)\n6"}, program.name,
                                                     topspin=True)
@@ -90,14 +107,11 @@ def test_ppg_independent_phase_changes_stay_with_their_transmitter(tmp_path, exp
 
 
 def test_ppg_independent_receiver_cycles_retain_their_own_recph(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("exec_on_chan:f2\n0u ip31\n2u recph2 ph31\nexec_wait\n"
             "exec_on_other\n2u recph ph31\nexec_wait\n"
             "(4u adc1 syrec1) (4u adc2 syrec2)\n(aq1) (aq2)\neoscnp2\neoscnp\nexit\nph31=0\n")
     raw = {"TD": "4", "DW": "10", "aq2": "0.000060"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "parallel"), raw, "parallel", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -106,13 +120,10 @@ def test_ppg_independent_receiver_cycles_retain_their_own_recph(tmp_path):
 
 
 def test_ppg_collapsed_independent_loop_can_skip_constant_phases(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
     text = ("exec_on_chan:f2\nrepeat, 1u\n(p1 ph1):f2\nlo to repeat times 10000\nexec_wait\n"
             "exec_on_other\n(p1 ph1):f1\nexec_wait\n7u\nexit\nph1=1\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "parallel"), {"P": "(1..1)\n6"},
                                                     "parallel", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -126,9 +137,6 @@ def test_ppg_collapsed_independent_loop_can_skip_constant_phases(tmp_path, monke
 
 @pytest.mark.parametrize(("enabled", "expected"), [("1", 1), ("On", 1), ("0", 0), ("Off", 0)])
 def test_ovs_module_accepts_numeric_and_named_switches(tmp_path, enabled, expected):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "subroutine Ovs() {\n"
         "if (PVM_OvsOnOff == 1) {\n200u grad_ramp{0,0,10}\n}\n}\n"
@@ -137,7 +145,7 @@ def test_ovs_module_accepts_numeric_and_named_switches(tmp_path, enabled, expect
         "10u\nsubr WsOvs()\n"
     )
     records = expand_subroutines(program_records(text, tmp_path / "demo.ppg"))
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(records, {"PVM_OvsOnOff": enabled}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -148,11 +156,8 @@ def test_ovs_module_accepts_numeric_and_named_switches(tmp_path, enabled, expect
 
 @pytest.mark.parametrize(("preparation", "expected"), [(0, "20u"), (2, "10u")])
 def test_ppg_resolves_indexed_register_conditions(tmp_path, preparation, expected):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("if(L[7] != L[6] && L[7])\n{\n10u\n}\nelse\n{\n20u\n}\n")
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"L": f"( 8 )\n0 0 0 0 0 0 0 {preparation}"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -173,11 +178,8 @@ def test_ppg_resolves_indexed_register_conditions(tmp_path, preparation, expecte
     ("+2.5e-2 < Repetitions", "10u"),
 ])
 def test_ppg_resolves_literal_branches(tmp_path, expand, condition, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f"if ({condition}) {{\n10u\n}} else {{\n20u\n}}\n"
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"Repetitions": "2"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -192,11 +194,8 @@ def test_ppg_resolves_literal_branches(tmp_path, expand, condition, expected):
     ('if (0 < Missing)', "0 < Missing"),
 ])
 def test_collapsed_ppg_reports_unresolved_branch(tmp_path, guard, condition):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f"{guard} {{\n10u\n}} else {{\n20u\n}}\n"
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -205,14 +204,11 @@ def test_collapsed_ppg_reports_unresolved_branch(tmp_path, guard, condition):
 
 
 def test_rf_shape_list_follows_the_displayed_iteration(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ('define list <shape> preparation = {$PrepPulseList}\n'
             '0u preparation.res\n'
             'prep, (p0:preparation ph0):f1\n'
             '5u preparation.inc\nlo to prep times 4\n')
-    viewer = Preview()
+    viewer = ProgramPreview()
     structure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {"P": "( 1 )\n100"}, "demo.ppg")
     add_program_waveforms(structure, {"PrepPulseList": [
         {"waveform": "first", "power_watts": 1}, {"waveform": "second", "power_watts": 2},
@@ -243,14 +239,11 @@ def test_rf_shape_list_follows_the_displayed_iteration(tmp_path):
 
 
 def test_assigned_echo_count_changes_between_outer_iterations(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ('define loopcounter echo_count\n'
             '"initial = l3 + 1"\n"echo_count = initial"\n'
             'image, 1u\necho, 2u\nlo to echo times echo_count\n'
             '"echo_count = l4"\nlo to image times 2\n')
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"L": "( 5 )\n0 0 0 3 2"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -274,9 +267,6 @@ def test_assigned_echo_count_changes_between_outer_iterations(tmp_path):
 
 
 def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_state(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6}\n"
         '"l3 = 6000"\n'
@@ -286,7 +276,7 @@ def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_
         'lo to scan times 10000\n'
         '5u grad_ramp{Phase,0,0}\nexit\n'
     )
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = False
@@ -306,9 +296,6 @@ def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_
 
 
 def test_dummy_countdown_stays_outside_counted_loops_with_the_same_label(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "define loopcounter lds = {$PVM_DummyScans}\n"
         "define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6, 7}\n"
@@ -317,7 +304,7 @@ def test_dummy_countdown_stays_outside_counted_loops_with_the_same_label(tmp_pat
         "lo to start times l2\nlo to start times NR\nexit\n"
     )
     source = program_records(text, tmp_path / "demo.ppg")
-    view = Preview()
+    view = ProgramPreview()
     raw = {"PVM_DummyScans": "2", "L": "(3)\n0 0 3", "NR": "2"}
     view.pulseProgramStructure = evaluate_program(source, raw, "demo.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
@@ -341,12 +328,9 @@ def test_dummy_countdown_stays_outside_counted_loops_with_the_same_label(tmp_pat
 
 
 def test_terminal_collapsed_loop_can_finish_after_the_selected_repetition(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('"l3 = 99"\nscan, 10u\n"l3 = l3 - 1"\n'
             'if "l3 == 0" goto scan\nlo to scan times 100\nexit\n')
-    view = Preview()
+    view = ExecutionPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = False
@@ -356,12 +340,9 @@ def test_terminal_collapsed_loop_can_finish_after_the_selected_repetition(tmp_pa
     assert "execution limit" not in view.execution_status
 
 def test_ppg_topspin_go_skips_the_digitizer_enable_marker_during_dummy_scans(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = "ze\nstart, 10u\ngo=start\nexit\n"
     raw = {"DS": "1", "NS": "1", "DE": "10", "DE1": "4.5", "DEADC": ".5", "TD": "4", "DW": "5"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -375,9 +356,6 @@ def test_ppg_topspin_go_skips_the_digitizer_enable_marker_during_dummy_scans(tmp
     (True, [1, 10, 10, 1, 10, 30]),
 ])
 def test_segmented_preview_executes_compound_counter_updates(tmp_path, monkeypatch, expand, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"total = 6"\n'
         'scan, 1u\n"shot = 0"\n'
@@ -385,7 +363,7 @@ def test_segmented_preview_executes_compound_counter_updates(tmp_path, monkeypat
         '"shot += 1"\nif "shot < 2" goto acq\nlo to scan times 5\n'
         'done, 30u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -399,15 +377,12 @@ def test_segmented_preview_executes_compound_counter_updates(tmp_path, monkeypat
     (True, [1, 10, 10, 10, 30]),
 ])
 def test_ppg_numeric_labels_and_scaled_counters(tmp_path, expand, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"count = 4"\n"count *= 3"\n"count /= (2 + 2)"\n'
         '1u\ngoto 2\n99u\n2 10u\nlo to 2 times count\n'
         '3\n30u\nexit\nph1=0 1\n2 3\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -418,16 +393,13 @@ def test_ppg_numeric_labels_and_scaled_counters(tmp_path, expand, expected):
 
 @pytest.mark.parametrize("expand", [False, True])
 def test_topspin_counter_registers_change_and_reset(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '1u iu2\nif "l2 == 3" goto decrement\n99u\n'
         'decrement, 2u du2\nif "l2 == 2" goto increment\n99u\n'
         'increment, 3u iu2\n4u ru2\nif "l2 == 2" goto finish\n99u\n'
         'finish, 5u\nlo to finish times 1\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"L": "(3)\n0 0 2"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -437,15 +409,12 @@ def test_topspin_counter_registers_change_and_reset(tmp_path, expand):
 
 
 def test_ppg_runtime_arithmetic_follows_selected_iteration(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"l5 = 3"\nrepeat, 1u\n"l5 += 1"\n'
         'if "{(l5 % 2) == 0} && {l5 > 4}" {\n10u\n} else {\n20u\n}\n'
         'lo to repeat times 5\n30u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -464,15 +433,12 @@ def test_ppg_runtime_arithmetic_follows_selected_iteration(tmp_path):
 
 @pytest.mark.parametrize("expand", [False, True])
 def test_ppg_runtime_arithmetic_jump_without_a_counted_loop(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"l5 = -5"\n1u\n'
         'if "!(l5 % 2 == 1) && abs(l5 - 1) / 4 == 1.5 && (1 || Missing)" goto next\n'
         '99u\nnext, 10u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -484,12 +450,9 @@ def test_ppg_runtime_arithmetic_jump_without_a_counted_loop(tmp_path, expand):
 @pytest.mark.parametrize("transfer", ["goto next", "goto dispatch\n77u\ndispatch, goto next", "7 goto 8",
                                       'dispatch, if "l0 == 1" goto next'])
 def test_ppg_follows_forward_jumps_to_labeled_exit(tmp_path, expand, transfer):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     target = "8" if transfer.endswith(" 8") else "next,"
     text = f'"l0 = 1"\n10u\n{transfer}\n99u\nexit\n{target} 20u\ndone, exit\n88u\nph0 = 0\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -501,11 +464,8 @@ def test_ppg_follows_forward_jumps_to_labeled_exit(tmp_path, expand, transfer):
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("terminate", ["exit", "done, exit", "7 exit"])
 def test_ppg_stops_at_exit_without_a_loop_or_jump(tmp_path, expand, terminate):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f'10u\n{terminate}\n0.000099\nph0 = 0\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -515,11 +475,8 @@ def test_ppg_stops_at_exit_without_a_loop_or_jump(tmp_path, expand, terminate):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_recognizes_a_labeled_loop_guard(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = '"l0 = 3"\nrepeat, 10u\n"l0 = l0 - 1"\ncheck, if "l0 > 0" goto repeat\n20u\nexit\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -531,11 +488,8 @@ def test_ppg_recognizes_a_labeled_loop_guard(tmp_path, expand):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_follows_a_backward_jump_with_a_changing_bound_register(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = '"l0 = 8"\nrepeat, 10u\n"l0 = l0 / 2"\ncheck, if "l0 > 1" goto repeat\n20u\nexit\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -544,11 +498,8 @@ def test_ppg_follows_a_backward_jump_with_a_changing_bound_register(tmp_path, ex
 
 
 def test_ppg_runtime_condition_accepts_fractional_delay_parameters(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'if "{abs(d1 - d2) < 0.1}" {\n10u\n} else {\n20u\n}\nexit\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"D": "(3)\n0 0.25 0.2"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -558,9 +509,6 @@ def test_ppg_runtime_condition_accepts_fractional_delay_parameters(tmp_path):
 
 
 def test_ppg_topspin_relation_functions_drive_branches_loops_and_timing(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"d1 = trunc(114, 10) * 1u"\n'
         '"l0 = sqrt(9) + kronecker_delta(2, 2)"\n'
@@ -568,7 +516,7 @@ def test_ppg_topspin_relation_functions_drive_branches_loops_and_timing(tmp_path
         'if "tdmax(12, 9, 3) == 3 && abs(round(1.3, 0.2) - 1.4) < 0.00001" {\n'
         'repeat, d1\nlo to repeat times l0\n}\n}\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -581,9 +529,6 @@ def test_ppg_topspin_relation_functions_drive_branches_loops_and_timing(tmp_path
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("first_instruction", ["10u", "0u", "startupDelay", "(p1 ph0):f1", "ADC_INIT_(job0,ph0,ph0)"])
 def test_ppg_paravision_static_branches_keep_the_initial_counter_values(tmp_path, expand, first_instruction):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f'''\
 define delay startupDelay
 "startupDelay = 10u"
@@ -621,7 +566,7 @@ exit
 ph0 = 0
 '''
     raw = {"P": "( 2 )\n0 4", "DE": "4.75", "InitialLoops": "9"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -634,14 +579,11 @@ ph0 = 0
 
 
 def test_ppg_executes_ordered_relation_assignments_with_temporary_variables(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"$d0 = 5.5u; $d0 *= 2; $b0 = $d0 > 10u; d1 = $d0 + $b0 * 1u; l0 = 2 + $b0" ; setup\n'
         'repeat, d1\nlo to repeat times l0\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -695,10 +637,7 @@ def test_forward_jump_and_repeated_loop_labels_resolve_at_their_use_site(tmp_pat
 
 
 def test_ppg_reports_unsupported_statements_within_a_relation(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
-    viewer = Preview()
+    viewer = ExecutionPreview()
     records = program_records('"l0 = 1; for (;;) l0 = 0"\n10u\nexit\n', tmp_path / "demo.ppg")
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -709,16 +648,13 @@ def test_ppg_reports_unsupported_statements_within_a_relation(tmp_path):
 
 @pytest.mark.parametrize(("count", "expected"), [(3, 8), (0, 7)])
 def test_ppg_executes_topspin_control_statements_inside_quoted_relations(tmp_path, count, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         'subroutine configure() {\n'
         f'"if (1) {{ $d0 = 2u; $d1 = {count}; while ($d1 > 0) {{ $d0 += 2u; $d1 -= 1; }} '
         'if ($d0 > 2u) { d1 = $d0; } else d1 = 7u; }"\n'
         '}\nsubr configure()\nd1\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     records = expand_subroutines(program_records(text, tmp_path / "demo.ppg"))
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -729,11 +665,8 @@ def test_ppg_executes_topspin_control_statements_inside_quoted_relations(tmp_pat
 
 
 def test_ppg_bounds_a_nonterminating_quoted_while(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     records = program_records('"while (1) { d1 = 1u; }"\nd1\nexit\n', tmp_path / "demo.ppg")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -746,13 +679,10 @@ def test_ppg_bounds_a_nonterminating_quoted_while(tmp_path, monkeypatch):
 @pytest.mark.parametrize(("pre_scan_us", "named_delay"), [(10, 90), (30, 80)])
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_named_timing_uses_the_executed_relation_branch(tmp_path, pre_scan_us, named_delay, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('"if (de > 20u) { gap = 20u; } else { gap = de; }"\n'
             '"DELTA1 = 100u - gap"\n'
             'DELTA1\n"gap = gap + 3u"\n"DELTA1 = 100u - gap"\nDELTA1*2\nexit\n')
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), {"DE": str(pre_scan_us)}, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -763,14 +693,11 @@ def test_ppg_named_timing_uses_the_executed_relation_branch(tmp_path, pre_scan_u
 
 
 def test_ppg_topspin_duration_multipliers_preserve_scan_timing_and_phase(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('define pulse halfPulse\n"halfPulse = p1/2"\nze\n0u\nrepeat, d1 * 2 id1\n'
             'p1*.5 ph1\nhalfPulse*2 ph1\nd1*.5 lo to repeat times 2\ngosc ph31\nexit\nph1=1\nph31=0\n')
     raw = {"D": "(1..1)\n0.000010", "IN": "(1..1)\n0.000003", "P": "(1..1)\n20",
            "NS": "1", "TD": "4", "DW": "10", "DE": "0"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -782,9 +709,6 @@ def test_ppg_topspin_duration_multipliers_preserve_scan_timing_and_phase(tmp_pat
 
 
 def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     includes = tmp_path / "lists/pp"
     includes.mkdir(parents=True)
     (includes / "timing.incl").write_text('#include "pulse.incl"\n#ifdef LONG\n#define SCALE 3\n#else\n#define SCALE 2\n#endif\n')
@@ -795,7 +719,7 @@ def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(t
         "#if 0\n#include <inactive.incl>\n77up\n#endif\n"
         "#include <not-saved.incl>\n"
         "p1*WIDTH_SCALE ph1\nexit\nph1=1\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     pulses = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
@@ -807,9 +731,6 @@ def test_ppg_saved_topspin_preprocesses_local_headers_and_retains_source_lines(t
 
 
 def test_ppg_saved_topspin_selects_subroutine_name_and_class(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$SUBNAM1= <Prepare>\n##$P= (1..2)\n20 40\n")
     (tmp_path / "stages.incl").write_text(
         "subroutine Prepare:setup() {\n30u\n}\n"
@@ -819,7 +740,7 @@ def test_ppg_saved_topspin_selects_subroutine_name_and_class(tmp_path):
     (tmp_path / "pulseprogram").write_text(
         '#include "stages.incl"\nsubr <$SUBNAM1>:setup()\nsubr <$SUBNAM1>:pulse(p2, f2)\nexit\nph1=1\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -829,16 +750,13 @@ def test_ppg_saved_topspin_selects_subroutine_name_and_class(tmp_path):
 
 
 def test_ppg_nested_subroutine_calls_keep_labels_local(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         'subroutine Skip(any dest)\n{\ngoto dest\n}\n'
         'subroutine Inner(delay width)\n{\nsubr Skip(4)\n99u\n4 width\n}\n'
         'subroutine Outer(delay width)\n{\n4 subr Inner(width)\nlo to 4 times 2\n}\n'
         'subr Outer(10u)\nsubr Outer(20u)\n30u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     records = expand_subroutines(program_records(text, tmp_path / "sequence.ppg"))
     viewer.pulseProgramStructure = evaluate_program(records, {}, "sequence.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -856,16 +774,13 @@ def test_ppg_reports_unset_topspin_subroutine_selector(tmp_path):
 
 @pytest.mark.parametrize("continuation", [" ", "\\\n    "])
 def test_ppg_saved_topspin_macro_newlines_schedule_sequential_events(tmp_path, continuation):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$P= (1..2)\n20 40\n")
     program = tmp_path / "pulseprogram"
     source = (f"#define PREP(a,b) (a ph1):f1 \\n{continuation}10u \\n (b ph2):f2\n"
               "PREP(p1,p2)\n50u\nexit\nph1= 0\nph2= 1\n")
     program.write_text(source)
     source_line = source.splitlines().index("PREP(p1,p2)") + 1
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -887,9 +802,6 @@ def test_ppg_macro_newlines_leave_quotes_and_comments_intact(tmp_path):
 @pytest.mark.parametrize("origin", ["source", "header", "recorded"])
 @pytest.mark.parametrize("continuation", ["", "\\"])
 def test_ppg_topspin_joins_wrapped_relations_and_retains_source_lines(tmp_path, origin, continuation):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$CNST= (0..0)\n2\n")
     relation = (f'"if (cnst0 > 1) {{ {continuation}\n'
                 f'    d0 = 70u + cn{continuation}\n'
@@ -901,7 +813,7 @@ def test_ppg_topspin_joins_wrapped_relations_and_retains_source_lines(tmp_path, 
     else:
         program = tmp_path / ("pulseprogram" if origin == "source" else "pulseprogram.precomp")
     program.write_text(relation)
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     delay, = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "delay"]
@@ -910,9 +822,6 @@ def test_ppg_topspin_joins_wrapped_relations_and_retains_source_lines(tmp_path, 
 
 
 def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text(
         "##$PULPROG= <demo>\n##$P= (0..2)\n0 20 0\n##$INP= (0..2)\n0 2 0\n"
         "##$IN= (0..2)\n0 0.001 0\n##$CNST= (0..2)\n0 1.5 0\n"
@@ -924,7 +833,7 @@ def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_p
         'if "td1 == 10 && inf1 > 1m && aq == dw * td" {\n'
         'repeat, d1\n(p1 ph0):f1\nlo to repeat times ns\n}\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -933,12 +842,9 @@ def test_ppg_resolves_topspin_saved_registers_and_fractional_intermediates(tmp_p
 
 @pytest.mark.parametrize(("prepare", "dummy", "rf_phases"), [("ze", 2, [180, 270, 0, 90]), ("zd", 0, [0, 90])])
 def test_ppg_topspin_go_shows_adc_only_on_real_scans(tmp_path, prepare, dummy, rf_phases):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f'1 {prepare}\n2 1m\np1 ph1\ngo=2 ph31\nexit\nph1=0 1 2 3\nph31=0 2 0 2\n'
     raw = {"P": "(0..1)\n0 20", "TD": "8", "SW_h": "1000", "DE": "10", "NS": "2", "DS": "2"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "zg"), raw, "zg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -956,12 +862,9 @@ def test_ppg_topspin_go_shows_adc_only_on_real_scans(tmp_path, prepare, dummy, r
 
 
 def test_ppg_topspin_single_scan_macros_obey_phase_advance(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'p1 ph1\ngosc ph1\np1 ph1\ngoscnp ph1\np1 ph1\nexit\nph1=0 1 2 3\n'
     raw = {"P": "(0..1)\n0 20", "TD": "8", "SW_h": "1000", "DE": "10", "NS": "8"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -973,12 +876,9 @@ def test_ppg_topspin_single_scan_macros_obey_phase_advance(tmp_path):
 
 @pytest.mark.parametrize("command", ["go=scan", "gonp=scan", "gosc", "goscnp"])
 def test_ppg_topspin_go_uses_the_documented_postscan_delay(tmp_path, command):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f"zd\nscan, 10u\n{command} ph31\n20u\nexit\nph31=0\n"
     raw = {"NS": "1", "DE": "4", "TD": "5", "DW": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "zg"), raw, "zg", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -988,15 +888,12 @@ def test_ppg_topspin_go_uses_the_documented_postscan_delay(tmp_path, command):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_recph_latches_each_receiver_across_scans(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("outer, 1u\n2u recph ph31 recph2 ph30\nscan, 10u\n"
             "(4u adc1 syrec1) (4u adc2 syrec2)\n(aq1) (aq2)\neoscnp2\nrcyc=scan\n"
             "10u ip31\nlo to outer times 2\n4u adc2 ph29\n100u\neoscnp2\nexit\n"
             "ph29=3\nph30=2 1 0\nph31=0 2 1\n")
     raw = {"NS": "3", "TD": "4", "DW": "10", "aq2": "0.00006"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -1016,13 +913,10 @@ def test_ppg_topspin_recph_latches_each_receiver_across_scans(tmp_path, expand):
 
 @pytest.mark.parametrize("adc", ["(de adc ph31 syrec) (1u 1u ph30:r):f1", "ACQ_START(ph30,ph31)"])
 def test_ppg_topspin_adc_and_rcyc_keep_the_acquisition_wait_single(tmp_path, adc):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (f'ze\n2 1m\np1 ph1\n{adc}\n'
             'aq DWELL_GEN\n100u rcyc=2\nexit\nph1=0 1 2 3\nph31=0 2 0 2\n')
     raw = {"P": "(0..1)\n0 20", "TD": "8", "SW_h": "1000", "DE": "10", "NS": "2", "DS": "2"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "zgadc"), raw, "zgadc")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1043,13 +937,10 @@ def test_ppg_topspin_adc_and_rcyc_keep_the_acquisition_wait_single(tmp_path, adc
 
 
 def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze1\nze2\nrepeat, 1u\nadc1 ph1\naq DWELL_GEN\nadc2 ph1\naq DWELL_GEN\n'
             '100u eoscnp2\n100u eoscnp1\nlo to repeat times 2\nexit\nph1=0 1\n')
     raw = {"TD": "8", "SW_h": "1000", "NS": "2", "DS": "1"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1059,13 +950,10 @@ def test_ppg_topspin_eosc_counts_one_dummy_per_scan_with_multiple_gates(tmp_path
 
 
 def test_ppg_topspin_receiver_preparation_and_buffers_are_independent(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("10u zd1\nze2\n10u st2\nsecond, 2u\ngo2=second ph1\ngosc1 ph1\n"
             "10u st02\n10u st\nthird, 2u\ngonp2=third ph1\ngoscnp1 ph1\nexit\nph1=0\n")
     raw = {"NS": "1", "DS": "1", "NBL": "2", "NBL2": "2", "TD": "4", "DW": "10", "DE": "0"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1079,13 +967,10 @@ def test_ppg_topspin_receiver_preparation_and_buffers_are_independent(tmp_path):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_numbered_scan_loop_uses_its_own_dummy_count(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("ze1\n4u zd2\nfirst, 1u\nadc1 ph1\n(4u adc2 ph1 syrec2)\n150u\neoscnp2\nrcyc1=first\n"
             "exit\nph1=0\n")
     raw = {"NS": "1", "DS": "1", "TD": "4", "DW": "10", "aq2": "0.000060"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -1107,9 +992,6 @@ def test_ppg_topspin_numbered_scan_loop_uses_its_own_dummy_count(tmp_path, expan
     "(de adc1 ph30 syrec1) (1u 1u ph29:r):f1 (de adc2 ph31 syrec2) (1u 1u ph29:r):f2",
 ])
 def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, start, wait):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     first, second = tmp_path / "1", tmp_path / "2"
     first.mkdir()
     second.mkdir()
@@ -1120,7 +1002,7 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
     (first / "pulseprogram").write_text(
         f'zd\n2 1m\n{start}\n{wait}\neoscnp2\nrcyc=2\nexit\nph30=0 1\nph31=2 3\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -1151,9 +1033,6 @@ def test_ppg_topspin_parallel_receivers_share_one_acquisition_wait(tmp_path, sta
 
 
 def test_ppg_topspin_dwell_delays_use_each_saved_receiver_dataset(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     first, second = tmp_path / "1", tmp_path / "7"
     first.mkdir()
     second.mkdir()
@@ -1162,7 +1041,7 @@ def test_ppg_topspin_dwell_delays_use_each_saved_receiver_dataset(tmp_path):
     (second / "acqus").write_text("##$TD= 8\n##$DW= 12.5\n##$DWOV= 2.5\n")
     (first / "pulseprogram").write_text(
         "dw1\ndwov1\ndw2\ndwov2\n(dw1 adc1 ph31 syrec1) (dw2 adc2 ph31 syrec2)\naq2\nexit\nph31=0\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -1176,14 +1055,11 @@ def test_ppg_topspin_dwell_delays_use_each_saved_receiver_dataset(tmp_path):
 def test_ppg_topspin_dwell_receivers_keep_independent_sample_budgets(tmp_path):
     from simview_app.pulse_program.ppg_acquisition import topspin_dwell_windows
 
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     program = ("ACQ_START1(ph29,ph30) ACQ_START2(ph29,ph31)\n0u DWELL_HOLD_F2\n"
                "0u START_NEXT_SCAN_F1\n30u\n0u eoscnp1\n0u START_NEXT_SCAN_F2 DWELL_RELEASE_F2\n"
                "15u\n0u DWELL_HOLD_F2\n20u\n0u DWELL_RELEASE_F2\n50u\nexit\nph30=0\nph31=2\n")
     raw = {"DE": "0", "aq1": "0.000020", "aq2": "0.000040"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(program, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1202,13 +1078,10 @@ def test_ppg_topspin_dwell_receivers_keep_independent_sample_budgets(tmp_path):
 
 @pytest.mark.parametrize("clause", ["F1QF(id0)", "F1QF(caldel(d0, +in0))"])
 def test_ppg_topspin_mc_qf_repeats_fids_and_updates_the_indirect_delay(tmp_path, clause):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = f'ze\n2 1m\nd0\ngo=2 ph31\n1m mc #0 to 2\n{clause}\nexit\nph31=0 2\n'
     raw = {"D": "(0..0)\n0.000005", "IN": "(0..0)\n0.000002", "NS": "2", "TD1": "3",
            "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1224,12 +1097,9 @@ def test_ppg_topspin_mc_qf_repeats_fids_and_updates_the_indirect_delay(tmp_path,
 
 
 def test_ppg_topspin_mc_f0_keeps_dummy_scans_in_the_first_fid(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'ze\n2 1m\ngo=2 ph31\n1m mc #0 to 2 F0(zd)\nexit\nph31=0 2\n'
     raw = {"NS": "2", "DS": "1", "TD0": "3", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1239,16 +1109,13 @@ def test_ppg_topspin_mc_f0_keeps_dummy_scans_in_the_first_fid(tmp_path):
 
 
 def test_ppg_topspin_mixed_f0_reuses_the_indirect_fid_position(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('define loopcounter parity\n"parity = 6 / 4"\n"l10 = 0"\nze\n2 1m\nd0\nd9\n'
             'if "l10 % parity == 1" {\n111u\n}\np1 ph1\ngo=2\n'
             '600u mc #0 to 2 F1QF(id0) F0(id9 & iu10 & ip1*2)\nexit\nph1=0\n')
     raw = {"NS": "1", "DS": "1", "TD0": "2", "TD1": "3",
            "D": "(0..9)\n5e-6 @8*(0) 10e-6", "IN": "(0..9)\n2e-6 @8*(0) 3e-6",
            "P": "(1..1)\n20", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1266,14 +1133,11 @@ def test_ppg_topspin_mixed_f0_reuses_the_indirect_fid_position(tmp_path):
 
 
 def test_ppg_topspin_mc_qf_resets_inner_points_and_obeys_aqseq(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('aqseq 321\nze\n2 1m\nd0\nd1\ngo=2\n1m mc #0 to 2 F1QF(caldel(d0))\n'
             'F2QF(\ncaldel(d1)\n)\nexit\n')
     raw = {"NS": "1", "TD1": "2", "TD2": "3", "D": "(0..1)\n0.000005 0.000010",
            "IN": "(0..1)\n0.000002 0.000003", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1283,12 +1147,9 @@ def test_ppg_topspin_mc_qf_resets_inner_points_and_obeys_aqseq(tmp_path):
 
 
 def test_ppg_topspin_reports_an_unsupported_mc_mode(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = "ze\n2 1m\ngo=2\n1m mc #0 to 2 F1PH(ip1, id0)\nexit\n"
     records = program_records(text, tmp_path / "demo")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, {"NS": "1"}, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -1304,15 +1165,12 @@ def test_ppg_topspin_reports_an_unsupported_mc_mode(tmp_path):
 ])
 @pytest.mark.parametrize("clause", ["F1PH(ip1, id0)", "F1PH(calph(ph1), caldel(d0, +in0))"])
 def test_ppg_topspin_mc_phase_sensitive_fids_follow_fnmode(tmp_path, mode, delays, phases, clause):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     first, indirect = tmp_path / "acqus", tmp_path / "acqu2s"
     first.write_text("##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$D= (0..0)\n0.000005\n"
                      "##$IN= (0..0)\n0.000002\n##$P= (0..1)\n0 20\n##$DE= 10\n")
     indirect.write_text(f"##$TD= 4\n##$FnMODE= {mode}\n")
     (tmp_path / "pulseprogram").write_text(f'ze\n2 1m\nd0\np1 ph1\ngo=2\n1m mc #0 to 2 {clause}\nexit\nph1=0\n')
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -1331,9 +1189,6 @@ def test_ppg_topspin_mc_phase_sensitive_fids_follow_fnmode(tmp_path, mode, delay
     ("p1", 20e-6), ("10mp", 10e-3), ("p1*3.33", 66.6e-6), ("gradPulse*3.33", 66.6e-6),
 ])
 def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_path, gradient_duration, expected_duration):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text(
         "##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n##$D= (0..0)\n0.000005\n"
         "##$IN= (0..0)\n0.000002\n##$P= (0..1)\n0 20\n##$L= (0..0)\n0\n"
@@ -1351,7 +1206,7 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
         '1m mc #0 to 2 F1EA(calgrad(EA) & calclc(l0, 1), caldel(d0, +in0) & calph(ph31, +180))\n'
         'exit\nph31=0\n'
     )
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -1373,16 +1228,13 @@ def test_ppg_topspin_mc_echo_antiecho_renders_counter_delay_and_gradient(tmp_pat
     (False, [2 ** -.5, 1, 2 ** -.5, 0]), (True, [0, 3 ** .5 / 2, 3 ** .5 / 2, 0]),
 ])
 def test_ppg_named_gradient_functions_and_tables(tmp_path, topspin, expected):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     (tmp_path / "tiny").write_text("##NPOINTS=4\n##XYDATA= (X++(Y..Y))\n1\n1\n1\n1\n##END=\n")
     text = ("define list<grad_scalar, 2> step\n"
             "define list<grad_shape, 4> sinp\n"
             "define list<grad_shape> gsh1 = <tiny>\n"
             "1, 100u grad_shape{gsh1()*step*30, sinp()*20, 0}\nstep.inc\nlo to 1 times 2\nexit\n")
     records = program_records(text, tmp_path / "program")
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(records, {}, "program", gradient_directories=(tmp_path,), topspin=topspin)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1399,11 +1251,8 @@ def test_ppg_named_gradient_functions_and_tables(tmp_path, topspin, expected):
 
 @pytest.mark.parametrize(("topspin", "name", "edge"), [(False, "gauss5", .05), (True, "gauss2.5", .025)])
 def test_ppg_documented_gaussian_gradient_shape(tmp_path, topspin, name, edge):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     program = f"define list<grad_shape, 5> {name}\n100u grad_shape{{0, 0, 80*{name}()}}\n"
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(program, tmp_path / "program"),
                                                     {}, "program", topspin=topspin)
     event, = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "gradient"]
@@ -1412,15 +1261,12 @@ def test_ppg_documented_gaussian_gradient_shape(tmp_path, topspin, name, edge):
 
 
 def test_ppg_topspin_legacy_gradient_list_pointer_commands(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     (tmp_path / "tiny").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n1\n1\n##END=\n")
     text = ("define list<grad_scalar> EA = {1, -0.5, 0.25}\n"
             "1, 10up:gp0*EA\n5u igrad EA\nlo to 1 times 3\n"
             "2u zgrad EA\n10up:gp0*EA\nexit\n")
     raw = {"GPNAM": "(0..0)\n<tiny>", "GPX": "(0..0)\n0", "GPY": "(0..0)\n0", "GPZ": "(0..0)\n40"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"),
                                                     raw, "program", gradient_directories=(tmp_path,), topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -1440,15 +1286,12 @@ def test_ppg_topspin_legacy_gradient_list_pointer_commands(tmp_path):
     ("gauss2.5", [.025, .025 ** (1 / 9), .025 ** (1 / 9), .025], [.025, .025]),
 ])
 def test_ppg_topspin_inline_gradient_function_uses_current_list_entry(tmp_path, function, four, two):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     (tmp_path / "tiny").write_text("##NPOINTS=2\n##XYDATA= (X++(Y..Y))\n0.5\n1\n##END=\n")
     text = (f"1, 10up:gp0*{function}(4)*cnst0\n10up:gp0*{function}(2)\n"
             f"igrad {function}\nlo to 1 times 4\nexit\n")
     raw = {"GPNAM": "(0..0)\n<tiny>", "GPX": "(0..0)\n0", "GPY": "(0..0)\n0", "GPZ": "(0..0)\n40",
            "CNST": "(0..0)\n0.5"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"),
                                                     raw, "program", gradient_directories=(tmp_path,), topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -1465,14 +1308,11 @@ def test_ppg_topspin_inline_gradient_function_uses_current_list_entry(tmp_path, 
 
 
 def test_ppg_legacy_gradient_axes_accept_sized_waveforms_and_constants(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("10u gc_control\n{\n"
             "EpiD5 grad{(0)-EpiShape2(100,EpiShape2Size) | (0) | (3.125)}\n"
             "EpiD5 grad{(0) | (0) | (0)}\n}\n200u\nexit\n")
     raw = {"EpiD5": "0.00006", "EpiShape2Size": "3", "EpiShape2": "( 4 )\n0 0.25 1 77"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "epiNav.mod"), raw, "epiNav.mod")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1485,13 +1325,10 @@ def test_ppg_legacy_gradient_axes_accept_sized_waveforms_and_constants(tmp_path)
 
 @pytest.mark.parametrize("prefix_navigator", [False, True])
 def test_collapsed_parallel_gradient_loop_keeps_brace_and_leaves_adc_on_the_main_clock(tmp_path, prefix_navigator):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ('define loopcounter dummy = {$PVM_DummyScans}\n'
             'again, 0u gc_control\n{\nloop Echos\n{\n10u grad_ramp{1, 0, 0}\n}\n}\n'
             '10u\n30u dwgen_job0\n"dummy=dummy-1"\nif "dummy>=0"\n{\n0u times.res\ngoto again\n}\nexit\n')
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "epi.mod"),
         {"Echos": "3", "PVM_DummyScans": "1", "PVM_EpiPrefixNavYes": "Yes" if prefix_navigator else "No"},
         "epi.mod")
@@ -1511,12 +1348,9 @@ def test_collapsed_parallel_gradient_loop_keeps_brace_and_leaves_adc_on_the_main
 
 
 def test_ppg_topspin_legacy_phase_ramp_follows_indirect_loop(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("3, 10m\n2, 5u grad{ (0)+r3d(5.057) | (0)+r2d(5.057) | (3.112) }\n"
             "5m igrad r2d\nlo to 2 times td1\n5m zgrad r2d\n5m igrad r3d\nlo to 3 times td2\nexit\n")
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "imgegp3d"),
                                                     {"TD1": "4", "TD2": "2"}, "imgegp3d", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -1528,9 +1362,6 @@ def test_ppg_topspin_legacy_phase_ramp_follows_indirect_loop(tmp_path):
 
 @pytest.mark.parametrize("command", ["shim_ramp<dsramp>", "grad_ramp<shims,dsramp>"])
 def test_ppg_dynamic_shim_ramps_select_the_current_coil_vector(tmp_path, command):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("define delay dsramp = {$PVM_DynamicShimRisetime}\n"
             '"dsramp = dsramp * 2e-3"\n'
             "define delay dshimdur = {$PVM_DynamicShimEventDuration}\n"
@@ -1541,7 +1372,7 @@ def test_ppg_dynamic_shim_ramps_select_the_current_coil_vector(tmp_path, command
             "0u dynamicShim.inc\nlo to slice times 3\nexit\n")
     raw = {"PVM_DynamicShimRisetime": "0.1", "PVM_DynamicShimEventDuration": "0.3",
            "PVM_DynamicShim": "( 2, 4 )\n0 0.1 -0.5 0.6 1 -0.8 -0.2 0.3"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "DynamicShim.mod"),
                                                     raw, "DynamicShim.mod")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -1562,12 +1393,9 @@ def test_ppg_dynamic_shim_ramps_select_the_current_coil_vector(tmp_path, command
 
 
 def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ('"shapeTime = 10u"\n1,\n"shapeTime += 10u"\n'
             '100u grad_shape<shapeTime>{0,0,10}\nlo to 1 times 2\n')
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), {}, "program")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1586,16 +1414,13 @@ def test_ppg_gradient_shape_duration_relation_updates_each_iteration(tmp_path):
 ])
 @pytest.mark.parametrize("declaration", ["define list<grad_vector> vec = {$GradVec}", "define list<grad_vector> vec"])
 def test_ppg_applies_sampled_shape_to_selected_gradient_vector(tmp_path, qualifier, expected, declaration):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (f'{declaration}\n'
             f'shot, 100u grad_shape<{qualifier}>{{g0 * GradShape1() * vec[]}}\n'
             'vec.inc\nlo to shot times 3\n')
     parameter = "GradVec" if "$GradVec" in declaration else "vec"
     raw = {parameter: "( 2, 3 )\n1 0.5 0 0 -1 0.25", "GradShape1": "( 2 )\n0.25 1",
            "ACQ_gradient_amplitude": "( 1 )\n40", "ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), raw, "program")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
 
@@ -1612,12 +1437,9 @@ def test_ppg_applies_sampled_shape_to_selected_gradient_vector(tmp_path, qualifi
 
 
 def test_ppg_multiline_inline_gradient_vectors(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("define list<grad_vector> fovSat = { 10, 20, 30,\n0, 0, 50,\n50, 20, 0.32 }\n"
             "1, 100u grad_ramp{fovSat[]}\nfovSat.inc\nlo to 1 times 3\n")
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program"), {}, "program")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1629,9 +1451,6 @@ def test_ppg_multiline_inline_gradient_vectors(tmp_path):
 
 @pytest.mark.parametrize("library_name", ["gp", "gp.dexam", "gp.dimag", "gp.dsolids"])
 def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp_path, library_name):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text(
         "##$GPX= (2..2)\n0\n##$GPY= (2..2)\n0\n##$GPZ= (2..2)\n7\n##$GPNAM= (2..2)\n<tiny>\n"
         "##$CNST= (23..23)\n2.5\n##$L= (2..2)\n4\n"
@@ -1642,7 +1461,7 @@ def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp
     (tmp_path / "pulseprogram").write_text(
         '"gpz2=cnst23*l2"\n1 100up:gp2\n"gpz2 += 2.5"\n100u gron2\n100u groff\nlo to 1 times 3\n100up:gp2\n'
     )
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
 
     def levels(events):
@@ -1664,9 +1483,6 @@ def test_ppg_topspin_recalculates_shaped_and_rectangular_gradient_amplitudes(tmp
 
 
 def test_ppg_topspin_reads_saved_rf_shapes_from_experiment_and_imported_libraries(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     experiment = tmp_path / "experiment"
     local_shapes = experiment / "lists/wave.tomo"
     local_shapes.mkdir(parents=True)
@@ -1679,7 +1495,7 @@ def test_ppg_topspin_reads_saved_rf_shapes_from_experiment_and_imported_librarie
     (imported / "wave.hwt").mkdir()
     (imported / "wave.hwt/shared").write_text("##XYPOINTS=(XY..XY)\n20, 45\n100, 90\n##END=\n")
     (imported / "wave.hwt/local").write_text("##XYPOINTS=(XY..XY)\n20, 45\n100, 90\n##END=\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     structure = viewer.pulseProgramStructure = read_pulse_program_structure(
         str(experiment), None, topspin_include_directories=(programs,))
     pulses = [event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "rf"]
@@ -1693,15 +1509,12 @@ def test_ppg_topspin_reads_saved_rf_shapes_from_experiment_and_imported_librarie
 
 @pytest.mark.parametrize("order", ["312", "321"])
 def test_ppg_topspin_mc_nests_two_phase_sensitive_dimensions(tmp_path, order):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (f'aqseq {order}\nze\n2 1m\nd0\nd1\np1 ph1\np2:f2 ph2\ngo=2\n600u mc #0 to 2\n'
             'F1PH(calph(ph1), caldel(d0))\nF2PH(rd0 & ip2, id1)\nexit\nph1=0\nph2=0\n')
     raw = {"NS": "1", "TD1": "4", "TD2": "4", "FnMODE1": "5", "FnMODE2": "5",
            "D": "(0..1)\n0.000005 0.000010", "IN": "(0..1)\n0.000002 0.000003",
            "P": "(0..2)\n0 20 20", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1724,15 +1537,12 @@ def test_ppg_topspin_mc_nests_two_phase_sensitive_dimensions(tmp_path, order):
 
 
 def test_ppg_topspin_mc_combines_qf_and_echo_antiecho_points(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('"l0 = 0"\n"l11 = 2"\nze\n2 1m\nd0\n'
             'if "l0 == 1" {\n111u\n}\necho, 1u\nlo to echo times l11\ngo=2\n'
             '600u mc #0 to 2 F1QF(calclc(l11, 1)) F2EA(calclc(l0, 1), caldel(d0))\nexit\n')
     raw = {"NS": "1", "TD1": "2", "TD2": "4", "FnMODE2": "6", "D": "(0..0)\n0.000005",
            "IN": "(0..0)\n0.000002", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1744,16 +1554,13 @@ def test_ppg_topspin_mc_combines_qf_and_echo_antiecho_points(tmp_path):
 
 
 def test_ppg_topspin_interleaves_inside_the_indirect_point(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\n2 1m\nd0\np1 ph3\np2 ph13\np3 ph4\ngo=2\n'
             '600u mc #0 to 2 F1I(ip3*2, 2, ip13*2, l13)\n'
             'F1PH(ip4, id0)\nexit\nph3=0\nph13=0\nph4=0\n')
     raw = {"NS": "1", "TD1": "16", "FnMODE1": "5", "L": "(13..13)\n2",
            "D": "(0..0)\n0.000005", "IN": "(0..0)\n0.000002",
            "P": "(1..3)\n20 20 20", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1776,9 +1583,6 @@ def test_ppg_topspin_interleaves_inside_the_indirect_point(tmp_path):
 @pytest.mark.parametrize("sampling", ["1", "2", "nus-reversed"])
 @pytest.mark.parametrize("tppi", [False, True])
 def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path, sampling, tppi):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     sparse = sampling != "1"
     (tmp_path / "acqus").write_text(
         f"##$FnTYPE= {2 if sparse else 1}\n##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n"
@@ -1792,7 +1596,7 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
     (tmp_path / "pulseprogram").write_text(
         order + "ze\n2 1m\nd0\nd1\np1 ph1\np2 ph2\ngo=2\n600u mc #0 to 2\n"
         "F1PH(calph(ph1), caldel(d0))\nF2PH(calphptr(ph2), caldel(d1))\nexit\nph1=0\nph2=0 1\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     points = [(1, 2), (3, 0), (0, 1)] if sparse else [(0, 0), (1, 0), (0, 1), (1, 1)]
@@ -1839,9 +1643,6 @@ def test_ppg_topspin_advanced_sampling_groups_quadrature_at_each_point(tmp_path,
                            [5 + 20 / 2 ** .5, 30, 15 + 60 / 8 ** .5, 40, 50]]),
 ])
 def test_ppg_topspin_saved_projection_scales_simultaneous_delays(tmp_path, angles, total, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     dimension = len(angles) + 1
     (tmp_path / "acqus").write_text(
         "##$FnTYPE= 3\n##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n"
@@ -1854,7 +1655,7 @@ def test_ppg_topspin_saved_projection_scales_simultaneous_delays(tmp_path, angle
     clauses = "".join(f"F{axis}PH(calph(ph{axis}), caldel(d{axis - 1}))\n" for axis in range(1, dimension + 1))
     phases = "".join(f"ph{axis}=0\n" for axis in range(1, dimension + 1))
     (tmp_path / "pulseprogram").write_text(f"ze\n2 1m\n{body}go=2\n600u mc #0 to 2\n{clauses}exit\n{phases}")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -1872,9 +1673,6 @@ def test_ppg_topspin_saved_projection_scales_simultaneous_delays(tmp_path, angle
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_mc_calculated_pointers_control_lists_and_phase(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('define list<delay> levels = {$DelayTable}\n'
             'define list<frequency> offsets = {$FrequencyTable}\n'
             'define list<loopcounter> repeats = {1, 2, 3}\n'
@@ -1885,7 +1683,7 @@ def test_ppg_topspin_mc_calculated_pointers_control_lists_and_phase(tmp_path, ex
             'exit\nph1=0 1 2 3\n')
     raw = {"NS": "1", "TD1": "4", "TD": "8", "SW_h": "1000", "DE": "10",
            "DelayTable": "(0..2)\n5e-6 10e-6 20e-6", "FrequencyTable": "(0..2)\n10 20 30", "P": "(1..1)\n20"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -1909,14 +1707,11 @@ def test_ppg_topspin_mc_calculated_pointers_control_lists_and_phase(tmp_path, ex
 
 
 def test_ppg_topspin_sums_live_phase_tables_and_numeric_offsets(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\n2 1m\n(p1 ph1+ph2)\np2:f2 ph1 + ph2 + 22.5\ngo=2\n'
             '600u mc #0 to 2 F1PH(calph(ph1), calph(ph2))\nexit\nph1=3\nph2=0\n')
     raw = {"NS": "1", "TD1": "4", "FnMODE1": "4", "TD": "8", "SW_h": "1000", "DE": "10",
            "P": "(1..2)\n20 25"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -1927,15 +1722,12 @@ def test_ppg_topspin_sums_live_phase_tables_and_numeric_offsets(tmp_path):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_explicit_writes_follow_dataset_and_file_pointers(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\nrepeat, 0u\n2 1m\ngo=2 ph31\n600u wr ## if ## zd\n'
             '0u ifp\nlo to repeat times 4\n0u rfp\n0u df #0\nwr #0\n'
             '0u rf #1 3\n0u wr #1\n0u rf #0\n0u wr #0\nexit\nph31=0 2\n')
     raw = {"NS": "1", "DS": "1", "NBL": "2", "MULEXPNO": "(0..15)\n7 11 @14*(0)",
            "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -1953,13 +1745,10 @@ def test_ppg_topspin_explicit_writes_follow_dataset_and_file_pointers(tmp_path, 
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_selects_memory_buffers_and_runs_dummy_scans_per_buffer(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\nbuffer, 10u\n2 1m\ngo=2 ph31\n20u st\nlo to buffer times nbl\n'
             '20u st\n20u st0\ngosc ph31\n600u wr #0\nexit\nph31=0 2\n')
     raw = {"NS": "1", "DS": "1", "NBL": "2", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -1977,9 +1766,6 @@ def test_ppg_topspin_selects_memory_buffers_and_runs_dummy_scans_per_buffer(tmp_
 
 
 def test_ppg_topspin_numbered_writes_use_the_receivers_saved_buffer_size(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     first, second = tmp_path / "1", tmp_path / "8"
     first.mkdir()
     second.mkdir()
@@ -1988,7 +1774,7 @@ def test_ppg_topspin_numbered_writes_use_the_receivers_saved_buffer_size(tmp_pat
     (first / "pulseprogram").write_text(
         "ze1\nze2\ngosc1 ph1\ngoscnp2 ph1\n30m wr1 #0 if1 #0 zd1\n30m wr2 #1 if2 #1 zd2\n"
         "30m wr 2 #1\n30m wr #0\nexit\nph1=0\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(first), None)
     viewer.expand_ppg_loops = True
     writes = [write for event in viewer.build_full_ppg_schematic_events() for write in event.get("topspin_file_writes", ())]
@@ -1998,12 +1784,9 @@ def test_ppg_topspin_numbered_writes_use_the_receivers_saved_buffer_size(tmp_pat
 
 
 def test_ppg_topspin_skip_balanced_buffer_switches_in_collapsed_repeat(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'zd\nrepeat, 10u\ngosc ph31\n20u st\ngosc ph31\n20u st\nlo to repeat times 10000\nexit\nph31=0 2\n'
     raw = {"NS": "1", "NBL": "2", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -2017,9 +1800,6 @@ def test_ppg_topspin_skip_balanced_buffer_switches_in_collapsed_repeat(tmp_path,
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_saved_frequency_and_delay_lists_follow_selected_point(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text(
         "##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n##$VDLIST= <steps>\n##$FQ2LIST= <sweep>\n"
         "##$BF1= 400\n##$SFO1= 400\n##$BF2= 100\n##$SFO2= 100.001\n")
@@ -2033,7 +1813,7 @@ def test_ppg_topspin_saved_frequency_and_delay_lists_follow_selected_point(tmp_p
         "define list<delay> trim={1u ; settling\n2u\n3u}\n"
         "ze\nrepeat, 10u\nlevels^\ntrim^\n1u offsets:f1\n1u offsets^(receive):f2\n"
         "gosc\nlo to repeat times 3\nexit\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = expand
     if not expand:
@@ -2052,9 +1832,6 @@ def test_ppg_topspin_saved_frequency_and_delay_lists_follow_selected_point(tmp_p
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_pulse_lists_follow_loops_and_keep_same_line_entries(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     library = tmp_path / "lists/vp"
     library.mkdir(parents=True)
     (library / "pulses").write_text("1m\n60\n120u\n")
@@ -2069,7 +1846,7 @@ def test_ppg_pulse_lists_follow_loops_and_keep_same_line_entries(tmp_path, expan
         '0u excLen.inc\nlo to repeat times 3\n'
         '"Widths.idx = Widths.len - 1"\nWidths ph1\n'
         '"p2 = FileWidths.max"\n(p2 pl1 ph1):f1\nexit\nph1=1\n')
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = expand
     if not expand:
@@ -2091,13 +1868,10 @@ def test_ppg_pulse_lists_follow_loops_and_keep_same_line_entries(tmp_path, expan
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_pulse_list_applies_calculated_index_and_reports_missing_duration(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('define list<pulse> Widths={10 25}\n'
             'define list<pulse> Missing=<missing>\n'
             '"Widths.idx = Widths.len - 1"\nWidths\nMissing\nexit\n')
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), {}, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2109,9 +1883,6 @@ def test_ppg_pulse_list_applies_calculated_index_and_reports_missing_duration(tm
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_power_lists_latch_the_same_entry_on_both_channels(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     library = tmp_path / "lists/va"
     library.mkdir(parents=True)
     (library / "attenuation").write_text("dB\n-6\n-3\n")
@@ -2125,7 +1896,7 @@ def test_ppg_power_lists_latch_the_same_entry_on_both_channels(tmp_path, expand)
         '10u Attenuation[3]:f2\n'
         '"plw4=12"\n(p1 pl4 ph1):f1 (p1 ph1):f2\n'
         '(p1 ph1):f1\nexit\nph1=0\n')
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = expand
     if not expand:
@@ -2138,9 +1909,6 @@ def test_ppg_power_lists_latch_the_same_entry_on_both_channels(tmp_path, expand)
 
 
 def test_ppg_fixed_rf_durations_keep_power_and_channel_modifiers(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('define list<power> pwUsr={ Watt 0.03 }\n'
             'define list<power> levels={ Watt $PowerParameters }\n'
             '120up\n100u pl2:f1\n120up\n100u pwUsr:f1\n'
@@ -2151,7 +1919,7 @@ def test_ppg_fixed_rf_durations_keep_power_and_channel_modifiers(tmp_path):
             '120up:f1\n120up:f2\n100u pl=sp1:f1\n120up\n'
             'exit\nph1=1\n')
     raw = {"PLW": "(1..3)\n0.3 30 3", "SPW": "(0..1)\n300 600", "PowerParameters": "( 2 )\n2 5"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -2168,13 +1936,10 @@ def test_ppg_fixed_rf_durations_keep_power_and_channel_modifiers(tmp_path):
 
 
 def test_ppg_topspin_rf_applies_phcor_to_only_the_corrected_pulse(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$P= (1..1)\n20\n##$PHCOR= (7..8)\n0 2\n##$PH_ref= 15\n")
     (tmp_path / "pulseprogram").write_text(
         "(p1 ph8^:r):f2\n(p1 ph8:r):f2\n(p1 ph8):f2\nexit\nph8=0 1 2 3\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     entries = [event["programmed_phase_entry"] for event in viewer.build_full_ppg_schematic_events()
@@ -2186,13 +1951,10 @@ def test_ppg_topspin_rf_applies_phcor_to_only_the_corrected_pulse(tmp_path):
     ("ph31", 195), ("ph31:r", 185), ("ph30:r", 105), ("ph31 ph30:r", 273),
 ])
 def test_ppg_topspin_go_resolves_receiver_reference_phase(tmp_path, expression, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$TD= 4\n##$DW= 10\n##$DE= 1\n##$NS= 1\n"
                                    "##$PHCOR= (30..31)\n3 5\n##$PH_ref= 15\n")
     (tmp_path / "pulseprogram").write_text(f"start, 10u\ngo=start {expression}\nexit\nph30=1\nph31=2\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     events = viewer.build_full_ppg_schematic_events()
@@ -2203,15 +1965,12 @@ def test_ppg_topspin_go_resolves_receiver_reference_phase(tmp_path, expression, 
 @pytest.mark.parametrize("expanded", [True, False])
 @pytest.mark.parametrize(("reference", "expected"), [("ph30", 273), ("refList", 240)])
 def test_ppg_topspin_explicit_adc_reads_the_reference_phase(tmp_path, expanded, reference, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$TD= 4\n##$DW= 10\n##$DE= 4\n##$NS= 1\n"
                                    "##$PHCOR= (30..31)\n3 5\n##$PH_ref= 15\n")
     setup = f"(de adc ph31 syrec) (1u 1u {reference}:r):f1" if expanded else f"ACQ_START({reference}, ph31)"
     (tmp_path / "pulseprogram").write_text(
         f"define list<phase> refList={{45}}\n{setup}\naq DWELL_GEN\neoscnp\nexit\nph30=1\nph31=2\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     acquisition, = [event for event in viewer.build_full_ppg_schematic_events() if event.get("adc_gate")]
@@ -2220,14 +1979,11 @@ def test_ppg_topspin_explicit_adc_reads_the_reference_phase(tmp_path, expanded, 
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_receiver_reference_uses_phase_pointer_after_counted_loop(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("define list<phase> Ref={0 45 90 135 180}\nACQ_START(ph30,ph31)\n"
             "repeat, 1u\nref.inc\nlo to repeat times 9\n(2u Ref:r):f1\n"
             "20u\neoscnp\nexit\nph30=0\nph31=0\n")
     raw = {"TD": "10", "DW": "10", "DE": "4", "NS": "1"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "receiver"), raw, "receiver", topspin=True)
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2237,13 +1993,10 @@ def test_ppg_receiver_reference_uses_phase_pointer_after_counted_loop(tmp_path, 
 
 
 def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("define list<delay> levels={2m 4m 8m}\nze\n2 1m\nlevels\ngo=2\n"
             "600u mc #0 to 2 F0(zd, levels.inc)\nexit\n")
     raw = {"NS": "1", "TD0": "4", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -2253,9 +2006,6 @@ def test_ppg_topspin_f0_moves_a_named_delay_pointer(tmp_path):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_relations_read_and_set_timed_list_entries(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('define list<delay> WaitList={1u 20u 30u}\n'
             'define list<frequency> FreqList={100 400 900}\n'
             'define delay LOOP\ndefine delay extra\n"LOOP = FreqList.max*1s"\n"l7=0"\nze\nrepeat, 10u\n'
@@ -2263,7 +2013,7 @@ def test_ppg_topspin_relations_read_and_set_timed_list_entries(tmp_path, expand)
             '"extra = WaitList + LOOP"\nLOOP\nextra\n1u FreqList:f1\n1u FreqList[1]:f1\n'
             'gosc\n1u iu7\nlo to repeat times FreqList.len\nexit\n')
     raw = {"NS": "1", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2278,9 +2028,6 @@ def test_ppg_topspin_relations_read_and_set_timed_list_entries(tmp_path, expand)
 
 
 def test_ppg_indexed_frequency_lists_resolve_joined_subroutine_arguments(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("define list<frequency> sweep_f1 = {$Sweeps[0]}\n"
             "define list<frequency> sweep_f2 = {$Sweeps[1]}\n"
             "subroutine Step(any channel)\n{\n"
@@ -2288,7 +2035,7 @@ def test_ppg_indexed_frequency_lists_resolve_joined_subroutine_arguments(tmp_pat
             "start, 1u\nsubr Step(f1)\nsubr Step(f2)\nlo to start times Three\nexit\n")
     raw = {"Sweeps": "( 2, 3 )\n-100 -250 0 25 100 300", "Three": "3"}
     records = expand_subroutines(program_records(text, tmp_path / "demo.ppg"))
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, raw, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -2301,14 +2048,11 @@ def test_ppg_indexed_frequency_lists_resolve_joined_subroutine_arguments(tmp_pat
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_direct_frequency_and_runtime_phase_commands(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('"cnst1=0"\nze\nrepeat, 10u\n"cnst1=cnst1+10"\n20u fq=cnst1(bf ppm):f2\n'
             'p1:f1 ph=cnst1+5\n1u ip1+cnst1\np1 ph1\n1u ip1*2\np1 ph1\n1u rp1\np1 ph1\n'
             '1u fq=0:f2\ngosc\nlo to repeat times 2\nexit\nph1=(8) 2\n')
     raw = {"NS": "1", "BF2": "100", "SFO2": "100.001", "P": "(1..1)\n20", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2324,13 +2068,10 @@ def test_ppg_topspin_direct_frequency_and_runtime_phase_commands(tmp_path, expan
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_scan_relations_read_and_replace_current_phase_entry(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\n2 1m\n"cnst1=ph1+nsdone*90"\np1 ph=cnst1\n"ph1=(nsdone%8)*30"\np2 ph1\n'
             '10u ipp1\np3 ph1\ngo=2 ph31\nexit\nph1=0 1 2 3\nph31=0\n')
     raw = {"NS": "2", "DS": "1", "P": "(1..3)\n20 25 30", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2345,9 +2086,6 @@ def test_ppg_topspin_scan_relations_read_and_replace_current_phase_entry(tmp_pat
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_named_phase_lists_and_delay_setups_follow_channel_state(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text(
         "##$NS= 1\n##$TD= 8\n##$SW_h= 1000\n##$DE= 10\n##$PHLIST= <test-phase>\n##$P= (1..1)\n20\n")
     library = tmp_path / "lists" / "phase"
@@ -2357,7 +2095,7 @@ def test_ppg_topspin_named_phase_lists_and_delay_setups_follow_channel_state(tmp
         "define list<phase> prepared=<$PHLIST>\ndefine list<phase> ph3={45\n135}\n"
         "ze\nrepeat, 10u\n(5u prepared^):f2\np1:f2\np1:f3 prepared\np1 ph3\n"
         "1u ip3*16384\np1 ph3\n1u rp3\ngosc\nlo to repeat times 2\np1:f2\nexit\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = expand
     events = viewer.build_full_ppg_schematic_events()
@@ -2368,15 +2106,12 @@ def test_ppg_topspin_named_phase_lists_and_delay_setups_follow_channel_state(tmp
 
 
 def test_ppg_topspin_sequential_and_aligned_rf_trains(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\n5 (p6 ph1 p7 ph2 p6 ph1)\n'
             '(center\n(p1 ph1):f1\n(5u p2 ph2 5u):f2\n(100u)\n)\n'
             '(refalign (p1 ph1):f1 ralign (p2 ph2):f2)\n'
             'gosc\nexit\nph1=0\nph2=1\n')
     raw = {"NS": "1", "P": "(1..7)\n20 30 0 0 0 10 20", "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -2389,15 +2124,12 @@ def test_ppg_topspin_sequential_and_aligned_rf_trains(tmp_path):
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_ppg_topspin_decoupling_stays_active_across_scans_and_hidden_iterations(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('"l0=0"\nze\nrepeat, 10u\nif "l0 == 0" {\n(20u cw ph1):f2\n}\n'
             '10u iu0\np1 ph1\ngosc ph31 cpd3:f3 finally do:f3\n10u cpdngs4:f4\n'
             'lo to repeat times 2\n10u do:f2\n11u\nexit\nph1=0\nph31=0\n')
     raw = {"NS": "1", "CPDPRG": "(0..8)\n<> <> <> <garp> <> <> <> <> <>", "P": "(1..1)\n20",
            "TD": "8", "SW_h": "1000", "DE": "10"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2417,12 +2149,9 @@ def test_ppg_topspin_decoupling_stays_active_across_scans_and_hidden_iterations(
 
 
 def test_ppg_topspin_scan_decoupling_stops_at_its_programmed_boundary(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ('ze\n1m (cpds1 ph1):f2 (cpds2 ph1):f3\n10u do:f2 do:f3\n'
             'gosc cpd3:f4 cpdhd4:f5\n20u\nexit\nph1=0\n')
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"),
                                                     {"NS": "1", "TD": "8", "SW_h": "1000", "DE": "10"}, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -2493,16 +2222,13 @@ def test_ppg_topspin_cpd_power_and_frequency_settings_follow_source_lines(tmp_pa
 def test_ppg_topspin_bilevel_uses_the_current_scan_including_dummies(tmp_path, body, expected):
     from simview_app.pulse_program.ppg_decoupling import cpd_pulse_spans, resolve_cpd_cycle
 
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "lists/cpd").mkdir(parents=True)
     source = 'bilev "l31=(nsdone+ds)%3+1"\n' + body
     (tmp_path / "lists/cpd/demo").write_text(source)
     (tmp_path / "acqus").write_text(
         "##$CPDPRG2= <demo>\n##$PCPD2= 10\n##$DS= 2\n##$NS= 3\n##$TD= 4\n##$DW= 10\n")
     (tmp_path / "pulseprogram").write_text("ze\nrepeat, 10u\ngo=repeat cpd2:f2 finally do:f2\nexit\n")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = True
     controls = [event["rf_active"][0] for event in viewer.build_full_ppg_schematic_events()
@@ -2523,15 +2249,12 @@ def test_ppg_topspin_bilevel_uses_the_current_scan_including_dummies(tmp_path, b
 
 
 def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         'repeat, d1 id1\n(p1 ph0):f1\n1u ipu1\nlo to repeat times 3\n'
         'd1 dd1\n1u dpu1\n(p1 ph0):f1\nd1 rd1 rpu1\nd1\n(p1 ph0):f1\nexit\n'
     )
     raw = {"D": "(0..1)\n0 0.000005", "P": "(0..1)\n0 20", "IN": "(0..1)\n0 0.000002", "INP": "(0..1)\n0 3"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
 
@@ -2549,12 +2272,9 @@ def test_ppg_topspin_duration_commands_take_effect_after_the_carrier_delay(tmp_p
 
 
 def test_ppg_fast_forwards_duration_increments_in_a_collapsed_loop(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'repeat, d1 id1 ipu1\n(p1 ph0):f1\nlo to repeat times 10000\nd1\nexit\n'
     raw = {"D": "(0..1)\n0 0.000005", "P": "(0..1)\n0 20", "IN": "(0..1)\n0 0.000002", "INP": "(0..1)\n0 3"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -2583,9 +2303,6 @@ def test_ppg_unsupported_or_invalid_math_remains_unresolved(expression):
 
 
 def test_ppg_runtime_delay_and_rf_duration_follow_selected_iteration(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         'define delay prepared = {$Recovery}\n"prepared = prepared * 2"\n'
         '"l5 = 0"\nrepeat, 1u\n"l5 += 1"\n'
@@ -2593,7 +2310,7 @@ def test_ppg_runtime_delay_and_rf_duration_follow_selected_iteration(tmp_path):
         '} else {\n"d5 = prepared + 2ms"\n"p5 = 30u"\n}\n'
         'd5\n(p5 ph0):f1\nlo to repeat times 3\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"Recovery": "0.001"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -2613,11 +2330,8 @@ def test_ppg_runtime_delay_and_rf_duration_follow_selected_iteration(tmp_path):
 
 @pytest.mark.parametrize("expand", [False, True])
 def test_ppg_runtime_delay_assignment_without_branches(tmp_path, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'd1\n"d1 += 1u"\nd1\nexit\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"D": "(2)\n0 0.000002"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -2629,16 +2343,13 @@ def test_ppg_runtime_delay_assignment_without_branches(tmp_path, expand):
 @pytest.mark.parametrize("with_calibration", [False, True])
 @pytest.mark.parametrize("expand", [False, True])
 def test_ppg_topspin_explicit_receiver_preparation_uses_saved_timing(tmp_path, with_calibration, expand):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     hardware = "##$DE1= 4.5\n##$DEPA= 3.5\n##$DERX= 1.5\n##$DEADC= 0\n"
     (tmp_path / "acqus").write_text("##$DE= 9\n" + (hardware if with_calibration else ""))
     (tmp_path / "pulseprogram").write_text(
         'ze\nde\nde1\ndepa\nderx\ndeadc\n"d5=depa+2u"\nd5\n'
         '(de1 adc1 ph31 syrec1) (deadc adc2 ph31 syrec2)\nexit\nph31=0\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = expand
     events = viewer.build_full_ppg_schematic_events()
@@ -2667,14 +2378,11 @@ def test_ppg_topspin_explicit_receiver_preparation_uses_saved_timing(tmp_path, w
     (True, [1, 10, 10, 10, 40]),
 ])
 def test_ppg_counted_loop_captures_count_on_entry(tmp_path, expand, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '1u\n"l0 = 3"\nrepeat, 10u\n"l0 = 0"\nlo to repeat times l0\n'
         'if "l0 == 0" goto done\n99u\ndone, 40u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2687,15 +2395,12 @@ def test_ppg_counted_loop_captures_count_on_entry(tmp_path, expand, expected):
 @pytest.mark.parametrize("expand", [False, True])
 @pytest.mark.parametrize("counter", ["0", "l0"])
 def test_ppg_zero_count_skips_timing_and_updates(tmp_path, expand, counter):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '1u\n"l0 = 0"\nskip, 99u\n"l0 += 1"\n'
         f'13u lo to skip times {counter}\n'
         'if "l0 == 0" goto done\n99u\ndone, 40u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2705,11 +2410,8 @@ def test_ppg_zero_count_skips_timing_and_updates(tmp_path, expand, counter):
 
 @pytest.mark.parametrize(("expand", "expected"), [(False, [1, 5]), (True, [1, 1, 5])])
 def test_ppg_zero_count_in_nested_loops_with_same_label(tmp_path, expand, expected):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = 'repeat, 99u\nlo to repeat times 0\n1u\nlo to repeat times 2\n5u\nexit\n'
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -2718,16 +2420,13 @@ def test_ppg_zero_count_in_nested_loops_with_same_label(tmp_path, expand, expect
 
 
 def test_ppg_comments_do_not_consume_the_preview_budget(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     padding = "; comment on the preparation module\n\n" * 150
     text = (
         f"subroutine Prep()\n{{\n{padding}10u\n}}\n"
         '"l0 = 5"\nrepeat, 1u\nsubr Prep()\nlo to repeat times l0\n30u\nexit\n'
     )
     records = expand_subroutines(program_records(text, tmp_path / "demo.ppg", include_blank=True))
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -2744,16 +2443,13 @@ def test_ppg_comments_do_not_consume_the_preview_budget(tmp_path, monkeypatch):
     (0, "+=", "<=", 3, 4), (3, "-=", ">", 0.5, 3), (3, "-=", ">=", 0.5, 3),
 ])
 def test_ppg_backward_counter_is_a_navigable_loop(tmp_path, initial, operation, comparison, bound, count):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         'define list<gradient> Step = {0, 1, 2, 3, 4}\n'
         f'"l0 = {initial}"\nrepeat, 10u grad_ramp{{Step,0,0}}\n'
         f'0u Step.inc\n"l0 {operation} 1"\nif "l0 {comparison} Bound" goto repeat\n'
         '20u grad_ramp{Step,0,0}\nexit\n'
     )
-    viewer = Preview()
+    viewer = ProgramPreview()
     records = program_records(text, tmp_path / "demo.ppg")
     viewer.pulseProgramStructure = evaluate_program(records, {"Bound": str(bound)}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -2775,14 +2471,11 @@ def test_ppg_backward_counter_is_a_navigable_loop(tmp_path, initial, operation, 
 
 
 def test_ppg_does_not_collapse_countdown_with_early_exit(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         '"l0 = 3"\nrepeat, 10u\nif "l0 == 2" goto finish\n'
         '"l0 -= 1"\nif "l0 >= 0" goto repeat\nfinish, 20u\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
@@ -2794,9 +2487,6 @@ def test_ppg_does_not_collapse_countdown_with_early_exit(tmp_path):
 @pytest.mark.parametrize(("shots", "total"), [(4, 7), (10000, 10003)])
 @pytest.mark.parametrize("segment_closer", ['lo to segment times 2', '"seg += 1"\nif "seg < 2" goto segment'])
 def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypatch, shots, total, segment_closer):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         'define list<gradient> Phase = {0, 1, 2, 3, 4, 5, 6, 7}\n'
         f'define loopcounter Total = {{{total}}}\n'
@@ -2807,7 +2497,7 @@ def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypat
         f'{segment_closer}\n'
         'done, 30u grad_ramp{Phase,0,0}\nexit\n'
     )
-    viewer = Preview()
+    viewer = ProgramPreview()
     records = program_records(text, tmp_path / "demo.ppg")
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -2842,16 +2532,13 @@ def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypat
 ])
 def test_collapsed_projection_loop_preserves_countdown_and_pointers(
         tmp_path, monkeypatch, initial_bound, update_bound, last_phase, final_phase):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         'define list<gradient> Phase = {0, 1, 2}\n'
         f'"l11 = 1"\n"Bound = {initial_bound}"\nscan, 10u grad_ramp{{Phase,0,0}}\n'
         f'0u Phase.inc\n"l11 -= 1"\nif "l11 >= Bound" goto scan\n{update_bound}'
         'lo to scan times 10000\n20u grad_ramp{Phase,0,0}\nexit\n'
     )
-    viewer = Preview()
+    viewer = ProgramPreview()
     records = program_records(text, tmp_path / "demo.ppg")
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -2870,9 +2557,6 @@ def test_collapsed_projection_loop_preserves_countdown_and_pointers(
 
 
 def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkeypatch):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         'define loopcounter NProjPerInv = {$ProjectionsPerInversion}\n'
         'define list<gradient> IrGradient = {0, 1}\n'
@@ -2885,7 +2569,7 @@ def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkey
         '"l5 = NProjPerInv"\nskipFair, 20u\n"l5 = l5 - 1"\n'
         'lo to projection times 5\n'
     )
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "radial_CS.ppg"),
                                                   {"ProjectionsPerInversion": "2"}, "radial_CS.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
@@ -2923,7 +2607,7 @@ def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkey
 
 
 def test_programmed_gradients_use_zero_factors_and_parameter_fields(tmp_path):
-    viewer = InteractionMixin()
+    viewer = ProgramEvents()
     text = (
         'define delay dSpoil = {$SliceSpoiler.dur}\n'
         'define delay del\n"del = dSpoil / 2"\n'
@@ -2942,13 +2626,10 @@ def test_programmed_gradients_use_zero_factors_and_parameter_fields(tmp_path):
 
 @pytest.mark.parametrize("macro", ["ADC_END_INFOTAG", "ADC_END_INFOTAG_"])
 def test_ppg_scan_tag_end_preserves_the_programmed_delay(tmp_path, macro):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (f"define delay EndDelay\n\"EndDelay = 14u\"\n"
             f"AQ_(job0) ADC_START_(job0)\n{macro}(job0, EndDelay)\n50u\nexit\n")
     raw = {"ACQ_jobs": "( 1 )\n(200, 1, 0, 0, 0, 1000000, 0, 1, <job0>)"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "program.ppg"), raw, "program.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -2975,14 +2656,11 @@ def test_compiled_program_keeps_saved_receiver_jobs(tmp_path):
 
 @pytest.mark.parametrize("declared_count", [None, "0"])
 def test_ppg_uses_nominal_receiver_time_only_without_a_job_table(tmp_path, declared_count):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     raw = {"PVM_AcquisitionTime": "0.15"}
     if declared_count is not None:
         raw["ACQ_jobs_size"] = declared_count
     records = program_records("10u ADC_START_(job0)\nexit\n", tmp_path / "demo.ppg")
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, raw, "demo.ppg")
     acquisition, = viewer.build_full_ppg_schematic_events()
     if declared_count is None:
@@ -2993,9 +2671,6 @@ def test_ppg_uses_nominal_receiver_time_only_without_a_job_table(tmp_path, decla
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_ppg_resolves_scan_tags_in_expanded_receiver_subroutine(tmp_path, enabled):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = '''\
 subroutine AdcEnd_InfoTag(any job, any adcDel)
 {
@@ -3017,7 +2692,7 @@ exit
 '''
     raw = {"ACQ_ScanTagsEnabled": str(int(enabled))}
     records = expand_subroutines(program_records(text, tmp_path / "program.ppg"), raw)
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(records, raw, "program.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True
@@ -3039,12 +2714,9 @@ def test_compiled_program_listing_keeps_print_message_and_source_position(tmp_pa
 
 @pytest.mark.parametrize("averages", [2, 4])
 def test_counted_loop_reads_the_live_average_list(tmp_path, averages):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("define list<loopcounter> avList = {$AverageList}\n"
             "start, 10u\nlo to start times avList\n0u avList.inc\n")
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "PRESS.ppg"),
                                                     {"AverageList": f"( 1 )\n{averages}"}, "PRESS.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -3059,13 +2731,10 @@ def test_counted_loop_reads_the_live_average_list(tmp_path, averages):
 
 
 def test_loop_counter_list_changes_with_outer_iteration(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("define list<loopcounter> avList = {$AverageList}\n"
             "rep, 1u\nsample, 2u\nlo to sample times avList\n"
             "0u avList.inc\nlo to rep times 3\n")
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"),
                                                     {"AverageList": "( 2 )\n2 4"}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -3138,9 +2807,6 @@ def test_execution_can_extend_a_live_trace_or_cancel_it(tmp_path):
 
 
 def test_saved_topspin_loop_counter_file_and_list_expressions(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "acqus").write_text("##$PULPROG= <demo>\n##$VCLIST= <echoes>\n")
     lists = tmp_path / "lists" / "vc"
     lists.mkdir(parents=True)
@@ -3155,7 +2821,7 @@ def test_saved_topspin_loop_counter_file_and_list_expressions(tmp_path):
         '"$d0 = counts.idx - 1; counts.idx = $d0"\n'
         'fourth, 4u\nlo to fourth times counts[counts.idx - 1]\nexit\n'
     )
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), None)
     viewer.expand_ppg_loops = False
     events = viewer.build_full_ppg_schematic_events()
@@ -3168,9 +2834,6 @@ def test_saved_topspin_loop_counter_file_and_list_expressions(tmp_path):
 
 
 def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "define loopcounter Bands = {$BandCounts[0]}\n"
         "define loopcounter Echoes = {$EchoImages + 1}\n"
@@ -3179,7 +2842,7 @@ def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
     )
     raw = {"BandCounts": "( 2 )\n4 1", "EchoImages": "2", "NSLICES": "8",
            "WaitTimesValues": "( 6 )\n0.00001 0.00002 0.00003 0.00004 0.00005 0.00006"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "flash.ppg"),
                                                     raw, "flash.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
@@ -3198,9 +2861,6 @@ def test_collapsed_loop_uses_the_same_count_expression_as_execution(tmp_path):
 
 
 def test_rare_echo_iteration_uses_acquisition_phase_table(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "0u ACQ_spatial_phase_1.store\n"
         "echo1, 0u ACQ_spatial_phase_1.restore\n"
@@ -3209,7 +2869,7 @@ def test_rare_echo_iteration_uses_acquisition_phase_table(tmp_path):
         "lo to echo times 3\nlo to echo1 times 2\n"
     )
     raw = {"ACQ_spatial_phase_1": "( 3 )\n0 -.5 .75", "ACQ_gradient_amplitude": "( 5 )\n0 0 0 0 20"}
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "dtiRARE.ppg"), raw, "dtiRARE.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = False
@@ -3230,11 +2890,8 @@ def test_rare_echo_iteration_uses_acquisition_phase_table(tmp_path):
 
 
 def test_selective_expansion_counts_the_delay_on_each_loop_close(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = "echo, 100u\n50u lo to echo times 3\n"
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "timed.ppg"), {}, "timed.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = False
@@ -3259,7 +2916,7 @@ def test_precompiled_diffusion_source_uses_available_method_parameters(tmp_path)
         "##$PVM_DwD2=0.005\n##$PVM_DwSpDir=( 2, 3 )\n0.1 0.2 0.3 -0.5 0.06 -0.25\n"
         "##$PVM_EpiVdList=( 2 )\n0.001 0.002\n"
     )
-    view = InteractionMixin()
+    view = ProgramEvents()
     view.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "DtiEpi.ppg")
     gradient, delay, _, _ = view.build_full_ppg_schematic_events()
     assert gradient["duration"] == pytest.approx(0.005)
@@ -3270,9 +2927,6 @@ def test_precompiled_diffusion_source_uses_available_method_parameters(tmp_path)
 
 
 def test_idle_live_dti_snapshot_runs_acquisition_path(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     (tmp_path / "pulseprogram.precomp").write_text(
         'if (UnusedModule == On)\n{\ndefine delay OptionalDelay = {$ModuleDelay}\n}\n'
         'start, 1m\nmbBlip19, 0u\n0u mbBlipFactor.inc\nlo to mbBlip19 times PVM_MbEpiSegShift\n'
@@ -3280,7 +2934,7 @@ def test_idle_live_dti_snapshot_runs_acquisition_path(tmp_path):
     )
     (tmp_path / "acqp").write_text("##$ACQ_scan_type=No_Experiment\n")
     (tmp_path / "method").write_text("##$PVM_MbEncNBands=1\n##$Repetitions=2\n")
-    view = Preview()
+    view = ExecutionPreview()
     view.pulseProgramStructure = read_pulse_program_structure(str(tmp_path), "DtiEpi.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     events = view.build_full_ppg_schematic_events()
@@ -3295,9 +2949,6 @@ def test_idle_live_dti_snapshot_runs_acquisition_path(tmp_path):
     ("Setup_Experiment", "2", [25, 50]),
 ])
 def test_ppg_setup_mode_zeros_only_marked_gradient_lists(tmp_path, mode, setup_dim, expected):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("grad_zero_for_gs <PE, Directions>\n"
             "define list<grad_scalar> PE = {$PhaseEncoding}\n"
             "define list<grad_vector> Directions = {0, 0.1, 0, 0, 0.2, 0}\n"
@@ -3307,7 +2958,7 @@ def test_ppg_setup_mode_zeros_only_marked_gradient_lists(tmp_path, mode, setup_d
     raw = {"ACQ_scan_type": mode, "PhaseEncoding": "( 2 )\n0.25 0.5"}
     if setup_dim:
         raw["ACQ_SetupDim"] = setup_dim
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "FLASH.ppg"), raw, "FLASH.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = True
@@ -3326,14 +2977,11 @@ def test_ppg_setup_mode_zeros_only_marked_gradient_lists(tmp_path, mode, setup_d
 @pytest.mark.parametrize("expand", [True, False])
 @pytest.mark.parametrize("mode", ["1", "Setup_Experiment", "2"])
 def test_ppg_setup_goto_previews_one_sequence_cycle(tmp_path, expand, mode):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("subroutine SetupGoTo(any label)\n{\nif (ACQ_scan_type != Scan_Experiment)\n{\ngoto label\n}\n}\n"
             "10u\nstart, 100u\nsubr SetupGoTo(start)\n"
             "if (ACQ_scan_type == Scan_Experiment)\n{\n200u\n}\nexit\n")
     records = expand_subroutines(program_records(text, tmp_path / "program.ppg"))
-    view = Preview()
+    view = ExecutionPreview()
     view.pulseProgramStructure = evaluate_program(records, {"ACQ_scan_type": mode}, "program.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = expand
@@ -3344,14 +2992,11 @@ def test_ppg_setup_goto_previews_one_sequence_cycle(tmp_path, expand, mode):
 
 
 def test_ppg_bounded_setup_goto_advances_program_lists(tmp_path):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = ("subroutine SetupGoTo(any label)\n{\nif (ACQ_scan_type != Scan_Experiment)\n{\ngoto label\n}\n}\n"
             "define list<delay> waits = {$WaitList}\n0u waits.res\nfirst, waits\n"
             "0u waits.inc\nsubr SetupGoTo(first)\nexit\n")
     records = expand_subroutines(program_records(text, tmp_path / "program.ppg"))
-    view = Preview()
+    view = ExecutionPreview()
     view.pulseProgramStructure = evaluate_program(
         records, {"ACQ_scan_type": "Setup_Experiment", "WaitList": "( 3 )\n0.00005 0.0001 0.00015"},
         "program.ppg")
@@ -3366,9 +3011,6 @@ def test_ppg_bounded_setup_goto_advances_program_lists(tmp_path):
 
 
 def test_executed_gradient_lists_advance_independently(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "define list<grad_vector> DwSPD1 = {$Directions}\n"
         "define list<grad_scalar> Scale = {$Scales}\n"
@@ -3379,7 +3021,7 @@ def test_executed_gradient_lists_advance_independently(tmp_path):
         "0u DwSPD1.inc Scale.inc\nlo to direction times 3\n"
     )
     raw = {"Directions": "( 3, 3 )\n0 0 0 0.1 0.2 0.3 0.4 0.5 0.6", "Scales": "( 2 )\n7 11"}
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "DtiEpi.ppg"), raw, "DtiEpi.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     events = view.build_full_ppg_schematic_events()
@@ -3393,15 +3035,12 @@ def test_executed_gradient_lists_advance_independently(tmp_path):
 
 
 def test_source_gradient_shapes_follow_the_builtin_plusminus_list(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "define list<grad_shape> SliceRamp = {$Samples}\n"
         "slice, 50u grad_shape{0,0,SliceRamp()*plusminus}\n"
         "0u plusminus.inc\nlo to slice times 2\n"
     )
-    view = Preview()
+    view = ProgramPreview()
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "slice.ppg"),
                                                   {"Samples": "( 2 )\n10 20"}, "slice.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
@@ -3418,9 +3057,6 @@ def test_source_gradient_shapes_follow_the_builtin_plusminus_list(tmp_path):
 
 
 def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleaves(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("define list<grad_scalar> PVM_TrajInt1r\n"
             "define list<grad_shape> shape = {0.5, 1}\n"
             "readout, 100u grad_shape<xyzb0, rps_coord>{PVM_TrajInt1r*shape(),0,0,10*PVM_TrajInt1r*shape()}\n"
@@ -3429,7 +3065,7 @@ def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleave
             "PVM_TrajInt1r.inc\nlo to readout times 2\n")
     raw = {"PVM_TrajInt1r": "( 2 )\n20 40", "ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0",
            "ACQ_grad_matrix": "( 1, 3, 3 )\n1 0 0 0 1 0 0 0 1"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "trajectory.ppg"), raw, "trajectory.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
 
@@ -3450,15 +3086,12 @@ def test_ppg_trajectory_b0_gradients_respect_explicit_coordinates_and_interleave
 
 @pytest.mark.parametrize("expand", [True, False])
 def test_direct_vector_parameter_resolves_magnet_coordinate_ramps(tmp_path, expand):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("0u SlabGrad.res\n"
             "slab, 100u grad_ramp<magnet_coord>{SlabGrad[]}\n"
             "0u SlabGrad.inc\nlo to slab times 2\nexit\n")
     raw = {"SlabGrad": "( 2, 3 )\n4 0 2 0 -7 1",
            "ACQ_grad_matrix": "( 1, 3, 3 )\n0 0 -1 1 0 0 0 -1 0"}
-    viewer = Preview()
+    viewer = ProgramPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "sat.ppg"), raw, "sat.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
@@ -3472,9 +3105,6 @@ def test_direct_vector_parameter_resolves_magnet_coordinate_ramps(tmp_path, expa
 
 
 def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = (
         "define list<grad_shape> Shape = {7, 11}\n"
         "grad_matrix.res\n"
@@ -3483,7 +3113,7 @@ def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
         "30u grad_ramp<magnet_coord>{0,20,0}\n"
         "grad_matrix.inc\nlo to slice times 2\n"
     )
-    view = Preview()
+    view = ProgramPreview()
     view.expand_ppg_loops = False
     raw = {"ACQ_grad_matrix": "( 2, 3, 3 )\n1 0 0 0 1 0 0 0 1  0 0 -1 1 0 0 0 -1 0"}
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "rotation.ppg"),
@@ -3500,13 +3130,10 @@ def test_selected_gradient_matrix_rotates_logical_waveforms_and_ramps(tmp_path):
 
 
 def test_epi_trajectory_gradient_transform_maps_slice_and_read_onto_read_axis(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = "20u grad_ramp{4,5,6}\n"
     raw = {"ACQ_GradientMatrix": "( 1, 3, 3 )\n0 1 0  0 0 0  0 1 0",
            "PVM_EpiAdjustMode": "3"}
-    preview = Preview()
+    preview = ProgramPreview()
     preview.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "trajectory.ppg"),
                                                      raw, "trajectory.ppg")
     event, = preview.build_full_ppg_schematic_events()
@@ -3514,13 +3141,10 @@ def test_epi_trajectory_gradient_transform_maps_slice_and_read_onto_read_axis(tm
 
 
 def test_spatial_profile_gradient_transform_keeps_active_axes(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = "20u grad_ramp{4,5,0}\n"
     raw = {"ACQ_GradientMatrix": "( 1, 3, 3 )\n0 0 1  0 1 0  0 0 0",
            "ACQ_dim": "1", "ACQ_dim_desc": "( 1 )\nSpatial"}
-    preview = Preview()
+    preview = ProgramPreview()
     preview.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "profile.ppg"),
                                                      raw, "profile.ppg")
     event, = preview.build_full_ppg_schematic_events()
@@ -3528,14 +3152,11 @@ def test_spatial_profile_gradient_transform_keeps_active_axes(tmp_path):
 
 
 def test_trajectory_prescan_applies_each_masked_gradient_matrix(tmp_path):
-    class Preview(ProgramExecutionView, ProgramGradientView, InteractionMixin):
-        pass
-
     text = ("define list<grad_shape> shape = {0.5, 1}\n"
             "profile, 100u grad_shape<xyzb0>{4*shape(),5*shape(),0,6*shape()}\n"
             "grad_matrix.inc\nlo to profile times 2\n")
     raw = {"ACQ_GradientMatrix": "( 2, 3, 3 )\n1 0 0 0 0 0 0 0 0  0 0 0 0 -1 0 0 0 0"}
-    preview = Preview()
+    preview = ProgramPreview()
     preview.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "trajectory.ppg"),
                                                      raw, "trajectory.ppg")
     preview.pulseProgramStructure["execute_counted_loops"] = True
@@ -3556,9 +3177,6 @@ def test_continued_gradient_instruction_keeps_its_source_line(tmp_path):
 
 @pytest.mark.parametrize("start", ["START_NEXT_SCAN", "setrtp1|0"])
 def test_ppg_parallel_receiver_carrier_and_sgu_power(tmp_path, start):
-    class Preview(ProgramExecutionView, InteractionMixin):
-        pass
-
     text = (
         "define list<power> sgu={ dBo $TxLevels }\n"
         "0u sgu.inc\n"
@@ -3569,7 +3187,7 @@ def test_ppg_parallel_receiver_carrier_and_sgu_power(tmp_path, start):
     )
     raw = {"P": "( 1 )\n20", "TxLevels": "( 2 )\n-6 -4.5",
            "ACQ_jobs": "( 1 )\n(16, 1, 0, 1, 1, 100000, 0, 1, <job0>)"}
-    viewer = Preview()
+    viewer = ExecutionPreview()
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = True

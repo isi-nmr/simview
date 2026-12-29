@@ -1,9 +1,10 @@
 """Adapt the pulse-program interpreter to the schematic viewer."""
 
+from .pulse_program.ppg_events import ProgramEvents
 from .pulse_program.ppg_execution import (
     MAX_INSTRUCTIONS, MODULE_MARKER, execute_records, fold_counter_blocks, fold_linear_counter_loops,
 )
-from .pulse_program.ppg_gradients import with_gradient_list_indices
+from .pulse_program.ppg_gradients import ProgramGradientView, with_gradient_list_indices
 from .pulse_program.ppg_signals import TRIGGER_JUMP, describe_trigger_branch
 
 
@@ -84,3 +85,7 @@ class ProgramExecutionView:
 
     def note_unresolved_ppg_condition(self, expression):
         self.unresolved_condition = expression
+
+
+class ProgramPreview(ProgramExecutionView, ProgramGradientView, ProgramEvents):
+    """Expand a program and resolve its gradient waveforms without GUI state."""
