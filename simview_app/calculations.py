@@ -347,42 +347,38 @@ class CalculationMixin:
         display_raw = np.interp(display_time, source_time, source_data)
         return display_time, self.apply_trajectory_display_transforms(display_time, display_raw)
 
+    def _coherence_times(self, time):
+        time = np.asarray(time, dtype=float)
+        if not time.size:
+            return time, None, set()
+        start, end = time[0], time[-1]
+        pulses = self.detect_rf_pulse_descriptors() if hasattr(self, "detect_rf_pulse_descriptors") else ()
+        focus = float(pulses[0]["focus"]) if pulses else start
+        flips = {float(t) for t in getattr(self, "trajectoryRefocusTimes", [])
+                 if np.isfinite(float(t)) and start <= float(t) <= end}
+        # Only the display knot is clipped. A pulse beyond the displayed
+        # interval must not excite the pathways at its last sample.
+        knots = np.unique([start, np.clip(focus, start, end), *flips, end])
+        return knots, focus, flips
+
+    def _refocus_coefficients(self):
+        theta = np.deg2rad(float(self.__dict__.get("trajectoryRefocusFlipAngleDegrees", 180.0)))
+        transfer = float(np.sin(theta / 2) ** 4)
+        retained = float(np.cos(theta / 2) ** 4)
+        exchange = float(0.5 * np.sin(theta) ** 2)
+        return transfer, retained, exchange, float(np.cos(theta) ** 2)
+
     def compute_coherence_order_profile(self, time: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        time_array = np.asarray(time, dtype=float)
-        if time_array.size == 0:
-            return time_array, np.asarray([], dtype=float)
-
-        start_time = float(time_array[0])
-        end_time = float(time_array[-1])
-        anchor_time = getattr(self, "trajectoryZeroReferenceTime", None)
-        if anchor_time is None:
-            anchor_time = start_time
-        anchor_time = float(np.clip(anchor_time, start_time, end_time))
-        excitation_time = start_time
-        if hasattr(self, "detect_rf_pulse_descriptors"):
-            descriptors = self.detect_rf_pulse_descriptors()
-            if descriptors:
-                excitation_time = float(np.clip(float(descriptors[0]["focus"]), start_time, end_time))
-        flip_times = sorted(
-            {
-                float(value)
-                for value in getattr(self, "trajectoryRefocusTimes", [])
-                if np.isfinite(float(value)) and start_time <= float(value) <= end_time
-            },
-        )
-
-        profile_time = np.unique(np.asarray([start_time, excitation_time, *flip_times, end_time], dtype=float))
-        order_at_start = -1.0
-        if sum(start_time < value <= anchor_time for value in flip_times) % 2:
-            order_at_start = 1.0
-
-        coherence_order = np.full(profile_time.shape, order_at_start, dtype=float)
-        coherence_order[profile_time < excitation_time] = 0.0
-        for index, time_value in enumerate(profile_time):
-            flips_since_start = sum(value <= time_value for value in flip_times)
-            if flips_since_start % 2:
-                coherence_order[index] *= -1.0
-        return profile_time, coherence_order
+        knots, focus, flips = self._coherence_times(time)
+        if not knots.size:
+            return knots, np.array([])
+        anchor = getattr(self, "trajectoryZeroReferenceTime", None)
+        anchor = knots[0] if anchor is None else np.clip(anchor, knots[0], knots[-1])
+        order = 1.0 if sum(knots[0] < t <= anchor for t in flips) % 2 else -1.0
+        orders = np.full(knots.shape, order)
+        orders[knots < np.clip(focus, knots[0], knots[-1])] = 0.0
+        orders[np.searchsorted(sorted(flips), knots, side="right") % 2 == 1] *= -1.0
+        return knots, orders
 
     def compute_imperfect_refocus_pathway_weights(self, time: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return population weights for p-, p+, and p0 through the RF train.
@@ -392,43 +388,22 @@ class CalculationMixin:
         Away from 180 degrees it retains transverse coherence and transfers a
         portion through p0, making the otherwise hidden pathways inspectable.
         """
-        profile_time, _order = self.compute_coherence_order_profile(time)
-        if profile_time.size == 0:
-            return profile_time, np.empty((3, 0), dtype=float)
-
-        excitation_time = profile_time[0]
-        if hasattr(self, "detect_rf_pulse_descriptors"):
-            descriptors = self.detect_rf_pulse_descriptors()
-            if descriptors:
-                excitation_time = float(descriptors[0]["focus"])
-        flip_times = {
-            float(value) for value in getattr(self, "trajectoryRefocusTimes", []) if np.isfinite(float(value))
-        }
-        theta = np.deg2rad(float(self.__dict__.get("trajectoryRefocusFlipAngleDegrees", 180.0)))
-        transfer = float(np.sin(theta / 2.0) ** 4)
-        retained = float(np.cos(theta / 2.0) ** 4)
-        transverse_to_zero = float(0.5 * np.sin(theta) ** 2)
-        zero_to_transverse = float(0.5 * np.sin(theta) ** 2)
-        zero_retained = float(np.cos(theta) ** 2)
-
-        # Rows are p-, p+, p0.  Longitudinal coherence is present before the
-        # excitation pulse; the selected transverse pathway begins at p-.
-        weights = np.zeros((3, profile_time.size), dtype=float)
-        state = (
-            np.asarray([1.0, 0.0, 0.0], dtype=float)
-            if excitation_time <= profile_time[0]
-            else np.asarray([0.0, 0.0, 1.0], dtype=float)
-        )
-        for index, time_value in enumerate(profile_time):
-            if time_value >= excitation_time and index > 0 and profile_time[index - 1] < excitation_time:
-                state = np.asarray([1.0, 0.0, 0.0], dtype=float)
-            if time_value in flip_times:
-                p_minus, p_plus, p_zero = state
-                state = np.asarray([
-                    retained * p_minus + transfer * p_plus + zero_to_transverse * p_zero,
-                    transfer * p_minus + retained * p_plus + zero_to_transverse * p_zero,
-                    transverse_to_zero * (p_minus + p_plus) + zero_retained * p_zero,
-                ], dtype=float)
+        profile_time, excitation_time, flip_times = self._coherence_times(time)
+        weights = np.empty((3, profile_time.size), dtype=float)
+        if not profile_time.size:
+            return profile_time, weights
+        transfer, retained, exchange, zero_retained = self._refocus_coefficients()
+        # Rows are p-, p+, p0. Excitation transfers the initial longitudinal
+        # population to the selected transverse pathway.
+        state = (0.0, 0.0, 1.0)
+        for index, value in enumerate(profile_time):
+            if value >= excitation_time and (not index or profile_time[index - 1] < excitation_time):
+                state = (1.0, 0.0, 0.0)
+            if value in flip_times:
+                minus, plus, zero = state
+                state = (retained * minus + transfer * plus + exchange * zero,
+                         transfer * minus + retained * plus + exchange * zero,
+                         exchange * (minus + plus) + zero_retained * zero)
             weights[:, index] = state
         return profile_time, weights
 
@@ -443,44 +418,30 @@ class CalculationMixin:
         a particular succession of those states, so branches are retained by
         RF history and pruned only by their relative weight.
         """
-        profile_time, _weights = self.compute_imperfect_refocus_pathway_weights(time)
-        if profile_time.size == 0:
+        profile_time, excitation_time, flip_times = self._coherence_times(time)
+        if not profile_time.size:
             return profile_time, []
-        excitation_time = profile_time[0]
-        if hasattr(self, "detect_rf_pulse_descriptors"):
-            descriptors = self.detect_rf_pulse_descriptors()
-            if descriptors:
-                excitation_time = float(descriptors[0]["focus"])
-        flip_times = {
-            float(value) for value in getattr(self, "trajectoryRefocusTimes", []) if np.isfinite(float(value))
-        }
-        theta = np.deg2rad(float(self.__dict__.get("trajectoryRefocusFlipAngleDegrees", 180.0)))
+        transfer, retained, exchange, zero_retained = self._refocus_coefficients()
         transitions = {
-            -1: ((1, np.sin(theta / 2.0) ** 4), (-1, np.cos(theta / 2.0) ** 4), (0, 0.5 * np.sin(theta) ** 2)),
-            1: ((-1, np.sin(theta / 2.0) ** 4), (1, np.cos(theta / 2.0) ** 4), (0, 0.5 * np.sin(theta) ** 2)),
-            0: ((-1, 0.5 * np.sin(theta) ** 2), (1, 0.5 * np.sin(theta) ** 2), (0, np.cos(theta) ** 2)),
+            -1: ((1, transfer), (-1, retained), (0, exchange)),
+            1: ((-1, transfer), (1, retained), (0, exchange)),
+            0: ((-1, exchange), (1, exchange), (0, zero_retained)),
         }
         name = {-1: "p−", 0: "p0", 1: "p+"}
         branches: list[dict[str, object]] = [{"order": 0, "weight": 1.0, "history": [], "data": []}]
         for index, time_value in enumerate(profile_time):
             if time_value >= excitation_time and (index == 0 or profile_time[index - 1] < excitation_time):
                 branches = [{"order": -1, "weight": 1.0, "history": ["p−"], "data": [0.0] * index}]
-            if time_value in flip_times:
-                next_branches: list[dict[str, object]] = []
+            if time_value not in flip_times:
                 for branch in branches:
-                    for destination, factor in transitions[int(branch["order"])]:
-                        if factor <= 1e-14:
-                            continue
-                        next_branches.append({
-                            "order": destination,
-                            "weight": float(branch["weight"]) * float(factor),
-                            "history": [*branch["history"], name[destination]],
-                            "data": [*branch["data"], destination],
-                        })
-                branches = sorted(next_branches, key=lambda item: float(item["weight"]), reverse=True)[:max_branches]
-            else:
-                for branch in branches:
-                    branch["data"].append(int(branch["order"]))
+                    branch["data"].append(branch["order"])
+                continue
+            candidates = [
+                {"order": destination, "weight": branch["weight"] * factor,
+                 "history": [*branch["history"], name[destination]], "data": [*branch["data"], destination]}
+                for branch in branches for destination, factor in transitions[branch["order"]] if factor > 1e-14
+            ]
+            branches = sorted(candidates, key=lambda item: item["weight"], reverse=True)[:max_branches]
 
         result: list[dict[str, object]] = []
         for index, branch in enumerate(branches, start=1):
@@ -658,36 +619,30 @@ class CalculationMixin:
             self.refresh_trajectory_flip_markers()
 
     def update_coherence_order_in_place(self) -> None:
+        profiles = {
+            "Coherence Order": self.compute_coherence_order_profile,
+            "Imperfect RF Pathway Weights": self.compute_imperfect_refocus_pathway_weights,
+            "Candidate Coherence Pathways": self.compute_imperfect_coherence_branches,
+        }
         for channel, plot in zip(self.channels, self.plots, strict=False):
-            if not channel or channel[0].get("chanLabel") not in {
-                "Coherence Order", "Candidate Coherence Pathways", "Imperfect RF Pathway Weights",
-            }:
+            if not channel or (name := channel[0].get("chanLabel")) not in profiles:
                 continue
-            line = channel[0]
-            source_time = np.asarray(line.get("source_time", line.get("t", [])), dtype=float)
-            profile_time, coherence_order = self.compute_coherence_order_profile(source_time)
-            _weight_time, pathway_weights = self.compute_imperfect_refocus_pathway_weights(source_time)
-            _branch_time, branches = self.compute_imperfect_coherence_branches(source_time)
-            for line_index, path_line in enumerate(channel):
-                path_line["t"] = profile_time
-                key = str(path_line.get("key", ""))
-                if channel[0].get("chanLabel") == "Imperfect RF Pathway Weights":
-                    weight_index = {"p-": 0, "p+": 1, "p0": 2}.get(key, 0)
-                    path_line["data"] = pathway_weights[weight_index]
-                elif channel[0].get("chanLabel") == "Candidate Coherence Pathways":
-                    if line_index >= len(branches):
+            source_time = channel[0].get("source_time", channel[0].get("t", []))
+            time, data = profiles[name](source_time)
+            step_time = np.repeat(time, 2)[1:]
+            for index, line in enumerate(channel):
+                line["t"] = time
+                key = str(line.get("key", ""))
+                if name == "Imperfect RF Pathway Weights":
+                    line["data"] = data[{"p-": 0, "p+": 1, "p0": 2}.get(key, 0)]
+                elif name == "Candidate Coherence Pathways":
+                    if index >= len(data):
                         continue
-                    path_line["data"] = np.asarray(branches[line_index]["data"], dtype=float)
-                    path_line["label"] = str(branches[line_index]["label"])
+                    line.update(data=data[index]["data"], label=data[index]["label"])
                 else:
-                    path_line["data"] = (
-                        -coherence_order if key == "p+" else np.zeros_like(coherence_order) if key == "p0" else coherence_order
-                    )
-                if line_index >= len(plot.managed_curves):
-                    continue
-                step_time = np.repeat(profile_time, 2)[1:]
-                step_order = np.repeat(path_line["data"], 2)[:-1]
-                plot.update_managed_curve(line_index, step_time, step_order)
+                    line["data"] = -data if key == "p+" else np.zeros_like(data) if key == "p0" else data
+                if index < len(plot.managed_curves):
+                    plot.update_managed_curve(index, step_time, np.repeat(line["data"], 2)[:-1])
 
     def compute_trajectory_residual(self, trajectory_channel: list[dict]) -> tuple[np.ndarray, np.ndarray]:
         if not trajectory_channel:
