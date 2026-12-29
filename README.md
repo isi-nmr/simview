@@ -23,6 +23,10 @@ It is intended for quick inspection of RF, gradient, and derived channels during
   `ppg_gradients.py`, `ppg_acquisition.py` and `ppg_signals.py`.
 - `ProgramPreview` in `simview_app/schematic_execution.py` runs this
   pipeline for a schematic without loading Qt.
+- `simview_app/schematic_rf.py` resolves shape durations before the plot
+  places parallel pulses. `schematic_gradients.py` carries ramp levels
+  across instructions. `trajectory.py` calculates the minima used by both
+  the residual plot and the echo list.
 - `simView.py`, `simview_app/interaction.py`, and `simview_app/schematic_*.py`
   handle the viewer, plots and interaction. `utils/` reads saved simulator
   output. The interpreter package needs no Qt widgets and does not
