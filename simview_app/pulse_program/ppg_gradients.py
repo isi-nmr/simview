@@ -449,21 +449,27 @@ def _select_fixed_polarity(event: dict) -> None:
                 selected[:, 0] if np.array_equal(selected[:, 0], selected[:, 1]) else selected
             )
 
-def _control_blocks(codes):
-    gcon_blocks = {}
-    for control, code in enumerate(codes):
-        if not re.search(r"\bgc_control$", code, re.IGNORECASE):
+GRADIENT_CONTROL = re.compile(r"\bgc_control$", re.I)
+
+
+def gradient_control_blocks(codes):
+    """Match each instruction to its innermost parallel gradient controller."""
+    owners = {}
+    parents = []
+    owner = pending = None
+    for index, code in enumerate(codes):
+        if code == "}" and parents:
+            owner = parents.pop()
+        if owner is not None:
+            owners[index] = owner
+        if not code:
             continue
-        opening = next((i for i in range(control + 1, len(codes)) if codes[i]), None)
-        if opening is None or codes[opening] != "{":
-            continue
-        depth = 1
-        for index in range(opening + 1, len(codes)):
-            depth += (codes[index] == "{") - (codes[index] == "}")
-            if depth == 0:
-                break
-            gcon_blocks[index] = control
-    return gcon_blocks
+        if code == "{":
+            parents.append(owner)
+            if pending is not None:
+                owner = pending
+        pending = index if GRADIENT_CONTROL.search(code) else None
+    return owners
 
 
 def _arguments(text):
@@ -477,7 +483,7 @@ class GradientInstructions:
         self.targets = structure.get("ramped_gradient_targets", ())
         self.waveforms = structure.get("sampled_gradient_points", {})
         self.b0_points = structure.get("compiled_b0_points", {})
-        self.control_blocks = _control_blocks(codes)
+        self.control_blocks = gradient_control_blocks(codes)
         self.polarity_varies = any(re.search(r"\bplusminus\s*\.(?:inc|dec)\b", code, re.I) for code in codes)
         self.order = 0
 

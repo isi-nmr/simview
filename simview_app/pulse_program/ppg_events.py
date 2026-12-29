@@ -25,7 +25,7 @@ from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_
 from .ppg_expressions import OPERATIONS, TIMING_UNITS, expand_time_units, numeric_value
 from .ppg_gradients import GRADIENT_POINT, GradientInstructions, gradient_binary, indexed_parameter
 from .ppg_signals import TRIGGER_JUMP, rotor_trigger_input, signal_actions
-from ..ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
+from .ppg_loop_navigation import bind_executed_pointer_positions, rf_shape_list_positions, select_loop_records
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, LEADING_DURATION, collect_ppg_loops, duration_base,
     ppg_frequency_offsets, resolve_loop_count,

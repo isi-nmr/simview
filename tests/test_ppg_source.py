@@ -7,7 +7,7 @@ import pytest
 from simview_app.pulse_program.ppg_events import ProgramEvents
 from simview_app.schematic_execution import ProgramExecutionView, ProgramPreview
 from simview_app.pulse_program.ppg_execution import execute_records, independent_channel_blocks
-from simview_app.ppg_loop_navigation import bind_executed_pointer_positions
+from simview_app.pulse_program.ppg_loop_navigation import bind_executed_pointer_positions
 from simview_app.pulse_program.ppg_expressions import numeric_value
 from simview_app.pulse_program.ppg_source import add_program_waveforms, evaluate_program, expand_subroutines, program_records
 from simview_app.schematic_rf import compiled_rf_shape
@@ -16,6 +16,18 @@ from utils.simUtilsBrkr import read_pulse_program_structure
 
 class ExecutionPreview(ProgramExecutionView, ProgramEvents):
     """Execute source records without resolving measured gradient channels."""
+
+
+def test_nested_gradient_controls_restore_the_enclosing_controller():
+    codes = ["0u gc_control", "; comment", "{", "5u grad_ramp{1,2,3}",
+             "1u gc_control", "{", "2u grad_ramp{4,5,6}", "}",
+             "3u grad_off", "}", "6u grad_off"]
+    records = [{"text": code, "line": i + 1} for i, code in enumerate(codes)]
+    view = ProgramPreview()
+    view.pulseProgramStructure = {"parameters": {}, "records": records}
+    events = view.build_ppg_events_from_records(records)
+    assert [(event["record_index"], event.get("gcon_control")) for event in events
+            if event["kind"] == "gradient"] == [(3, 0), (6, 4), (8, 0), (10, None)]
 
 
 def test_program_execution_needs_no_qt_imports():
@@ -120,7 +132,7 @@ def test_ppg_independent_receiver_cycles_retain_their_own_recph(tmp_path):
 
 
 def test_ppg_collapsed_independent_loop_can_skip_constant_phases(tmp_path, monkeypatch):
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
     text = ("exec_on_chan:f2\nrepeat, 1u\n(p1 ph1):f2\nlo to repeat times 10000\nexec_wait\n"
             "exec_on_other\n(p1 ph1):f1\nexec_wait\n7u\nexit\nph1=1\n")
     viewer = ExecutionPreview()
@@ -280,7 +292,7 @@ def test_collapsed_conditional_loop_skips_hidden_iterations_without_losing_list_
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
 
     events = view.build_full_ppg_schematic_events()
     loop = next(event for event in events if event["kind"] == "loop")
@@ -334,7 +346,7 @@ def test_terminal_collapsed_loop_can_finish_after_the_selected_repetition(tmp_pa
     view.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     view.pulseProgramStructure["execute_counted_loops"] = True
     view.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 15)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 15)
     events = view.build_full_ppg_schematic_events()
     assert next(event for event in events if event["kind"] == "loop")["count"] == 100
     assert "execution limit" not in view.execution_status
@@ -367,7 +379,7 @@ def test_segmented_preview_executes_compound_counter_updates(tmp_path, monkeypat
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = expand
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
     events = viewer.build_full_ppg_schematic_events()
     assert [round(event["duration"] * 1e6) for event in events if event.get("duration")] == expected
 
@@ -670,7 +682,7 @@ def test_ppg_bounds_a_nonterminating_quoted_while(tmp_path, monkeypatch):
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 40)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 40)
     events = viewer.build_full_ppg_schematic_events()
     assert not any(event.get("duration") for event in events)
     assert "execution limit" in viewer.execution_status
@@ -1790,7 +1802,7 @@ def test_ppg_topspin_skip_balanced_buffer_switches_in_collapsed_repeat(tmp_path,
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo"), raw, "demo")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
     loop = next(event for event in viewer.build_full_ppg_schematic_events() if event.get("target") == "repeat")
     viewer.ppg_loop_iterations = {loop["selection_key"]: 9999}
     events = viewer.build_full_ppg_schematic_events()
@@ -2278,7 +2290,7 @@ def test_ppg_fast_forwards_duration_increments_in_a_collapsed_loop(tmp_path, mon
     viewer.pulseProgramStructure = evaluate_program(program_records(text, tmp_path / "demo.ppg"), raw, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
     loop = next(event for event in viewer.build_full_ppg_schematic_events() if event["kind"] == "loop")
     viewer.ppg_loop_iterations = {loop["selection_key"]: 9999}
     events = viewer.build_full_ppg_schematic_events()
@@ -2430,8 +2442,8 @@ def test_ppg_comments_do_not_consume_the_preview_budget(tmp_path, monkeypatch):
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 50)
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_INSTRUCTIONS", 4)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 50)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_INSTRUCTIONS", 4)
     events = viewer.build_full_ppg_schematic_events()
     assert [event["text"] for event in events if event.get("duration")] == ["repeat, 1u", "10u", "30u"]
     assert next(event["module"] for event in events if event["text"] == "10u") == "Prep"
@@ -2502,7 +2514,7 @@ def test_ppg_navigates_shot_loops_with_a_short_final_segment(tmp_path, monkeypat
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 150)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 150)
 
     def gradient_indices(events):
         return [event["gradient_list_indices"]["Phase"] for event in events if event["kind"] == "gradient"]
@@ -2543,7 +2555,7 @@ def test_collapsed_projection_loop_preserves_countdown_and_pointers(
     viewer.pulseProgramStructure = evaluate_program(records, {}, "demo.ppg")
     viewer.pulseProgramStructure["execute_counted_loops"] = True
     viewer.expand_ppg_loops = False
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_CONDITIONAL_STEPS", 100)
 
     events = viewer.build_full_ppg_schematic_events()
     assert "execution limit" not in viewer.execution_status
@@ -2594,7 +2606,7 @@ def test_radial_ir_jump_changes_displayed_projection_iterations(tmp_path, monkey
     assert timed(events) == sum(expected, [])
     assert gradients(events) == [0, 1, 1]
 
-    monkeypatch.setattr("simview_app.ppg_loop_navigation.MAX_INSTRUCTIONS", 10)
+    monkeypatch.setattr("simview_app.pulse_program.ppg_loop_navigation.MAX_INSTRUCTIONS", 10)
     events = view.build_full_ppg_schematic_events()
     assert timed(events) == expected[-1]
     assert key not in view.ppg_expanded_loops

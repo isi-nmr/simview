@@ -4,16 +4,16 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import re
 
-from .pulse_program.ppg_decoupling import rf_control_actions
-from .pulse_program.ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit, unit_counter_guard, use_compiled_epi_train
-from .pulse_program.ppg_gradients import has_gradient_register_assignments
-from .pulse_program.ppg_loops import (
+from .ppg_decoupling import rf_control_actions
+from .ppg_execution import MAX_INSTRUCTIONS, execute_records, has_early_exit, unit_counter_guard, use_compiled_epi_train
+from .ppg_gradients import has_gradient_register_assignments
+from .ppg_loops import (
     ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, INDEX_ASSIGNMENT, UNCONDITIONAL_JUMP, has_pulse_list_index_assignments,
     resolve_loop_count, timing_targets,
 )
-from .pulse_program.ppg_phases import phase_pointer_changes
-from .pulse_program.ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands
-from .pulse_program.ppg_signals import ROTOR_OPERATION
+from .ppg_phases import phase_pointer_changes
+from .ppg_rf import POWER_VALUE_REGISTER, rf_inline_power_commands, rf_power_commands
+from .ppg_signals import ROTOR_OPERATION
 
 MAX_CONDITIONAL_STEPS = 250_000
 NONDISPLAYED_RECORD = re.compile(r'^(?:[{}]$|(?:define|if|else|exit)\b|[";]|\w+\s*(?:=|,$))', re.I)
