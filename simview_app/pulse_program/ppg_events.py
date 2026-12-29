@@ -19,6 +19,7 @@ from .ppg_acquisition import (
     ACQUIRE, ADC_END, ADC_GATE, ADC_SETUP, ADC_SWITCH,
     attach_receiver_gates, attach_receiver_instructions, attach_receiver_timing, receiver_gain_changes,
 )
+from .ppg_blocks import CONDITION, QUOTED_BLOCK, ProgramBlocks
 from .ppg_decoupling import rf_control_actions, rf_control_delay
 from .ppg_execution import MAX_INSTRUCTIONS, MODULE_MARKER, independent_channel_blocks
 from .ppg_expressions import OPERATIONS, TIMING_UNITS, expand_time_units, numeric_value
@@ -58,6 +59,31 @@ def ppg_delay_expression(expression: str) -> ast.Expression:
 @lru_cache(maxsize=1024)
 def ppg_gradient_expression(expression: str) -> ast.Expression:
     return ast.parse(expression.replace("[]", "").strip(), mode="eval")
+
+
+def _apply_preamble(record, text, parameters, aliases, temporaries):
+    """Update assignment values used by conditions before the first timed instruction."""
+    if declaration := ALIAS.fullmatch(text):
+        aliases[declaration[1]] = declaration[2].strip()
+        return False
+    if not (assignment := ASSIGNMENT.fullmatch(text)):
+        return False
+    name, operator, value = assignment.groups()
+    expression = f"{name} {operator} ({value})" if operator else value
+    if record.get("relation_start"):
+        temporaries.clear()
+    scope = temporaries if "relation_start" in record else {}
+    number = numeric_value(expression, parameters, aliases, scope)
+    if number is None:
+        return False
+    if name.startswith("$"):
+        temporaries[name] = int(bool(number)) if name.startswith("$b") else number
+    else:
+        try:
+            parameters[name] = float(number)
+        except OverflowError:
+            parameters.pop(name, None)
+    return True
 
 
 class ProgramEvents:
@@ -629,72 +655,17 @@ class ProgramEvents:
             "<": left < right, ">=": left >= right, "<=": left <= right,
         }[operator]
 
-    @staticmethod
-    def compiled_ppg_branches(statements: list[dict], compiled_lines: Collection[int]) -> dict[str, bool]:
-        """Use emitted instruction references to resolve compile-time branches."""
-        if not compiled_lines:
-            return {}
-        code = [str(record["text"]).partition(";")[0].strip() for record in statements]
-        meaningful = [index for index, text in enumerate(code) if text]
-        emitted = [index for index, record in enumerate(statements) if record.get("internal_line") in compiled_lines]
-        blocks = {}
-        openings = []
-        for index in meaningful:
-            if code[index] == "{":
-                openings.append(index)
-            elif code[index] == "}" and openings:
-                blocks[openings.pop()] = index
-
-        def has_instructions(start: int, stop: int) -> bool:
-            index = bisect_left(emitted, start + 1)
-            return index < len(emitted) and emitted[index] < stop
-
-        choices: dict[str, set[bool]] = {}
-        for index, following in zip(meaningful, meaningful[1:]):
-            match = re.fullmatch(r"if\s*\((.*)\)", code[index], re.IGNORECASE)
-            if not match or following not in blocks:
-                continue
-            end = blocks[following]
-            alternate = bisect_left(meaningful, end + 1)
-            else_start = meaningful[alternate + 1] if alternate + 1 < len(meaningful) else -1
-            then_compiled = has_instructions(following, end)
-            else_compiled = (
-                else_start in blocks and code[meaningful[alternate]].lower() == "else"
-                and has_instructions(else_start, blocks[else_start])
-            )
-            if then_compiled != else_compiled:
-                key = re.sub(r"\s+", "", match[1])
-                choices.setdefault(key, set()).add(then_compiled)
-        return {key: next(iter(values)) for key, values in choices.items() if len(values) == 1}
-
     def select_active_ppg_records(
         self, records: list[dict], parameters: dict, compiled_lines: Collection[int] = (),
     ) -> list[dict]:
         """Select one basic if/else path using resolved method parameters."""
         selected: list[dict] = []
-        active_stack = [{"active": True, "condition": True, "parent": True}]
-        pending_condition: bool | None = None
-        last_closed: dict | None = None
-        statements = []
-        for record in records:
-            code = str(record["text"]).partition(";")[0].strip()
-            combined = re.fullmatch(r"(\})\s*(else)\s*(\{)?", code, re.IGNORECASE)
-            opener = re.fullmatch(r'(if\s*(?:\(.*\)|"[^"]+")|else|loop\s+\w+)\s*(\{)', code, re.IGNORECASE)
-            parts = (combined or opener).groups() if combined or opener else ()
-            if parts:
-                statements.extend({**record, "text": part} for part in parts if part)
-            else:
-                statements.append(record)
-        compiled_branches = self.compiled_ppg_branches(statements, compiled_lines)
-        codes = [record["text"].partition(";")[0].strip() for record in statements]
-        meaningful = [index for index, code in enumerate(codes) if code]
-        blocks = {}
-        openings = []
-        for index in meaningful:
-            if codes[index] == "{":
-                openings.append(index)
-            elif codes[index] == "}" and openings:
-                blocks[openings.pop()] = index
+        active_stack = [(True, True)]  # Effective activity and the local branch decision.
+        pending_condition = None
+        last_condition = False
+        blocks = ProgramBlocks(records)
+        compiled_branches = blocks.compiled_choices(compiled_lines)
+        codes = blocks.codes
         timing_names = {match[1].casefold() for code in codes
                         if (match := re.match(r"define\s+(?:delay|pulse)\s+(\w+)", code, re.IGNORECASE))}
         structure = getattr(self, "pulseProgramStructure", {})
@@ -707,106 +678,60 @@ class ProgramEvents:
             name = duration_base(token).casefold() if token else ""
             return bool(name in delay_names or TIME_LITERAL.fullmatch(name) or re.fullmatch(r"d\d+", name))
 
-        def scheduling_instruction(code, local_counters):
-            if not code or re.match(r"(?:[{}]|(?:define|if|else|subroutine)\b)", code, re.IGNORECASE):
-                return False
-            assignment = re.match(r'"\s*(\w+)\s*=', code)
-            return not assignment or assignment[1].casefold() not in timing_names | local_counters
-
-        def branch_has_instructions(index):
-            position = bisect_left(meaningful, index + 1)
-            if position >= len(meaningful) or (start := meaningful[position]) not in blocks:
-                return True
-            stop = blocks[start]
-            alternate = bisect_left(meaningful, stop + 1)
-            if (alternate + 1 < len(meaningful) and codes[meaningful[alternate]].casefold() == "else"
-                    and meaningful[alternate + 1] in blocks):
-                stop = blocks[meaningful[alternate + 1]]
-            body = codes[start + 1:stop]
-            local_counters = {match[1].casefold() for code in body
-                              if (match := re.match(r"define\s+loopcounter\s+(\w+)", code, re.IGNORECASE))}
-            return any(scheduling_instruction(code, local_counters) for code in body)
-
         runtime_parameters = dict(parameters)
         static_parameters = None
         initial_aliases = {}
         initial_temporaries = {}
-        for index, (record, text) in enumerate(zip(statements, codes, strict=True)):
-            if_match = re.match(r"if\s*\((.*)\)\s*$", text, re.IGNORECASE)
-            if if_match:
-                expression = if_match[1]
-                evaluated = compiled_branches.get(re.sub(r"\s+", "", expression))
+        for index, (record, text) in enumerate(zip(blocks.records, codes, strict=True)):
+            active, _ = active_stack[-1]
+            condition = CONDITION.fullmatch(text)
+            if match := condition or QUOTED_BLOCK.fullmatch(text):
+                expression = match[1]
+                evaluated = compiled_branches.get(re.sub(r"\s+", "", expression)) if condition else None
                 if evaluated is None:
-                    evaluated = self.evaluate_ppg_condition(expression, static_parameters if static_parameters is not None
-                                                            else runtime_parameters)
-                if evaluated is None and active_stack[-1]["active"] and branch_has_instructions(index):
+                    scope = static_parameters if condition and static_parameters is not None else runtime_parameters
+                    evaluated = self.evaluate_ppg_condition(expression, scope)
+                if evaluated is None and active and blocks.schedules_instructions(index, timing_names):
                     self.note_unresolved_ppg_condition(expression)
-                # Unknown runtime conditions use the primary branch only;
-                # importantly, they never include both if and else bodies.
+                # Unknown inputs select only the primary branch. Quoted ifs
+                # also remain in the trace for the runtime counter interpreter.
                 pending_condition = True if evaluated is None else evaluated
-                continue
-            quoted = re.fullmatch(r'if\s+"([^"]+)"', text, re.IGNORECASE)
-            if quoted:
-                expression = quoted[1]
-                evaluated = self.evaluate_ppg_condition(expression, runtime_parameters)
-                if evaluated is None and active_stack[-1]["active"] and branch_has_instructions(index):
-                    self.note_unresolved_ppg_condition(expression)
-                pending_condition = True if evaluated is None else evaluated
-            if re.match(r"else\b", text, re.IGNORECASE):
-                pending_condition = not bool(last_closed and last_closed["condition"])
+                if condition:
+                    continue
+            if re.match(r"else\b", text, re.I):
+                pending_condition = not last_condition
                 continue
             if text == "{":
-                condition = True if pending_condition is None else pending_condition
-                parent_active = bool(active_stack[-1]["active"])
-                active_stack.append({
-                    "active": parent_active and condition,
-                    "condition": condition,
-                    "parent": parent_active,
-                })
+                take_branch = pending_condition is None or bool(pending_condition)
+                active_stack.append((active and take_branch, take_branch))
                 pending_condition = None
-                last_closed = None
-                if active_stack[-1]["active"]:
+                last_condition = False
+                if active and take_branch:
                     selected.append(record)
                 continue
             if text == "}":
                 if len(active_stack) > 1:
-                    last_closed = active_stack.pop()
-                    if last_closed["active"]:
+                    was_active, last_condition = active_stack.pop()
+                    if was_active:
                         selected.append(record)
                 continue
-            if active_stack[-1]["active"]:
-                selected.append(record)
-                if static_parameters is None and not structure.get("topspin_source"):
-                    if (starts_delay(self.get_ppg_duration_token(text)) or ADC_SETUP.search(text)
-                            or ADC_GATE.search(text) or GRADIENT_POINT.search(text)
-                            or rf_trains(text, pulse_names, starts_delay, pulse_lists)):
-                        static_parameters = runtime_parameters.copy()
-                    elif declaration := ALIAS.fullmatch(text):
-                        initial_aliases[declaration[1]] = declaration[2].strip()
-                    elif preamble_assignment := ASSIGNMENT.fullmatch(text):
-                        name, operator, value = preamble_assignment.groups()
-                        expression = f"{name} {operator} ({value})" if operator else value
-                        if record.get("relation_start"):
-                            initial_temporaries.clear()
-                        scope = initial_temporaries if "relation_start" in record else {}
-                        number = numeric_value(expression, runtime_parameters, initial_aliases, scope)
-                        if number is not None:
-                            try:
-                                if name.startswith("$"):
-                                    initial_temporaries[name] = int(bool(number)) if name.startswith("$b") else number
-                                else:
-                                    runtime_parameters[name] = float(number)
-                            except OverflowError:
-                                runtime_parameters.pop(name, None)
-                            continue
-                assignment = re.fullmatch(r'"(\w+)\s*=\s*([+-]?\d+|\w+)"', text)
-                if assignment:
-                    name, value = assignment.groups()
-                    resolved = runtime_parameters.get(value, value)
-                    try:
-                        runtime_parameters[name] = float(resolved)
-                    except (ValueError, TypeError):
-                        runtime_parameters.pop(name, None)
+            if not active:
+                continue
+            selected.append(record)
+            if static_parameters is None and not structure.get("topspin_source"):
+                if (starts_delay(self.get_ppg_duration_token(text)) or ADC_SETUP.search(text)
+                        or ADC_GATE.search(text) or GRADIENT_POINT.search(text)
+                        or rf_trains(text, pulse_names, starts_delay, pulse_lists)):
+                    static_parameters = runtime_parameters.copy()
+                elif _apply_preamble(record, text, runtime_parameters, initial_aliases, initial_temporaries):
+                    continue
+            if assignment := re.fullmatch(r'"(\w+)\s*=\s*([+-]?\d+|\w+)"', text):
+                name, value = assignment.groups()
+                resolved = runtime_parameters.get(value, value)
+                try:
+                    runtime_parameters[name] = float(resolved)
+                except (ValueError, TypeError):
+                    runtime_parameters.pop(name, None)
         return selected
 
     def note_unresolved_ppg_condition(self, expression: str) -> None:

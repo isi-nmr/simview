@@ -11,12 +11,13 @@ from .ppg_acquisition import (
     SCAN_TAG_COUNTERS, TOPSPIN_DUMMY_COUNTS, TOPSPIN_PRESCAN_ACTIONS, TopSpinOutputFiles, topspin_buffer_count,
     topspin_receiver_channel,
 )
+from .ppg_blocks import QUOTED_BLOCK, ProgramBlocks
 from .ppg_decoupling import apply_rf_controls, cpd_bilevel_relation, rf_control_actions, rf_control_state
 from .ppg_expressions import NUMERIC_FUNCTIONS, TIMING_LITERAL, integer_value, numeric_value, relation_round
 from .ppg_gradients import GRADIENT_VALUE_REGISTER
 from .ppg_loops import (
     ALIAS, ASSIGNMENT, CONDITIONAL_JUMP, COUNTED, COUNTER_INDEX_ASSIGNMENT, PROGRAM_EXIT,
-    QUOTED_CONDITION, UNCONDITIONAL_JUMP, collect_ppg_loops, counter_instructions,
+    UNCONDITIONAL_JUMP, collect_ppg_loops, counter_instructions,
     counter_references, has_pulse_list_index_assignments, timing_instructions, timing_targets,
 )
 from .ppg_phases import (
@@ -30,7 +31,6 @@ from .ppg_timed_lists import DIRECT_FREQUENCY, frequency_offset_hz
 
 
 COUNTER_TEST = re.compile(r"(\w+)\s*([<>]\s*=?|==|!=)\s*([+-]?\w+)")
-CONDITIONAL_BLOCK = re.compile(QUOTED_CONDITION, re.I)
 COMPARISONS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
                "==": operator.eq, "!=": operator.ne}
 INVERSE_COMPARISON = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
@@ -149,16 +149,8 @@ class LoopRepeat:
 
 def fold_counter_blocks(records, parameters, counter_lists):
     """Translate runtime if/else blocks into conditional jumps."""
-    normalized = []
-    for record in records:
-        code = record["text"].partition(";")[0].strip()
-        combined = re.fullmatch(r"(\})\s*(else)\s*(\{)?", code, re.I)
-        opening = re.fullmatch(r'(if\s*(?:\(.*\)|"[^"]+")|else|loop\s+\w+)\s*(\{)', code, re.I)
-        if match := combined or opening:
-            normalized.extend({**record, "text": part} for part in match.groups() if part)
-        else:
-            normalized.append(record)
-    codes = [record["text"].partition(";")[0].strip() for record in normalized]
+    blocks = ProgramBlocks(records)
+    normalized, codes = blocks.records, blocks.codes
     counters = set(counter_lists)
     counters.update(match[1] for code in codes
                     if (match := ASSIGNMENT.fullmatch(code) or ALIAS.fullmatch(code)))
@@ -167,19 +159,9 @@ def fold_counter_blocks(records, parameters, counter_lists):
     def counter_operand(token):
         return token in counters or numeric_value(token, parameters, {}, {}) is not None
 
-    statements = [index for index, code in enumerate(codes) if code]
-    positions = {index: position for position, index in enumerate(statements)}
-    blocks = {}
-    braces = []
-    for index in statements:
-        if codes[index] == "{":
-            braces.append(index)
-        elif codes[index] == "}" and braces:
-            blocks[braces.pop()] = index
-
     changes = {}
-    for position, index in enumerate(statements):
-        guard = CONDITIONAL_BLOCK.fullmatch(codes[index])
+    for index, (opening, closing, alternate_open, alternative) in blocks.branches.items():
+        guard = QUOTED_BLOCK.fullmatch(codes[index])
         if not guard:
             continue
         condition = guard[1].strip()
@@ -187,16 +169,6 @@ def fold_counter_blocks(records, parameters, counter_lists):
         dependencies = counter_references((condition,), {}) - NUMERIC_FUNCTIONS.keys()
         if not all(counter_operand(name) for name in dependencies):
             continue
-        following = position + 1
-        opening = statements[following] if following < len(statements) else None
-        if opening not in blocks:
-            continue
-        closing = blocks[opening]
-        following = positions[closing] + 1
-        alternate = statements[following] if following < len(statements) else None
-        alternate_open = (statements[following + 1] if alternate is not None and codes[alternate].lower() == "else"
-                          and following + 1 < len(statements) else None)
-        alternative = blocks.get(alternate_open)
         if simple:
             left, comparison, right = simple.groups()
             inverse = f"{left} {INVERSE_COMPARISON[''.join(comparison.split())]} {right}"
