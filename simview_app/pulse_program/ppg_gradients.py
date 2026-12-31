@@ -271,10 +271,10 @@ def gradient_binary(node, evaluate):
         left = evaluate(node.left)
     except ValueError:
         right = evaluate(node.right)
-        if not np.any(right):
+        if not (np.any(right) if isinstance(right, np.ndarray) else right):
             return right
         raise
-    if not np.any(left):
+    if not (np.any(left) if isinstance(left, np.ndarray) else left):
         return left
     return left * evaluate(node.right)
 
@@ -308,9 +308,9 @@ def with_gradient_list_indices(records, parameters, names, *, continuation=None)
     return result
 
 
-def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None,
-                     vector_lists=(), b0=False):
-    """Evaluate axis expressions or one vector expression with a sample axis."""
+@lru_cache(maxsize=512)
+def _gradient_sample_nodes(text, b0):
+    """Parse the instruction once while leaving all parameter values live."""
     match = (GRADIENT_EXPRESSION if b0 else SHAPED_GRADIENT).search(text.partition(";")[0])
     if not match:
         return None
@@ -324,6 +324,22 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
     vector_expression = not b0 and len(components) == 1 and VECTOR_USE.search(components[0]) is not None
     if not (b0 or vector_expression) and len(components) != 3:
         return None
+    if vector_expression:
+        # An empty tuple preserves the empty PPG subscript in the Python AST.
+        components[0] = VECTOR_USE.sub(r"\1[()]", components[0].strip())
+    try:
+        return vector_expression, tuple(ast.parse(part.strip(), mode="eval").body for part in components)
+    except SyntaxError:
+        return None
+
+
+def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_lists=(), list_indices=None,
+                     vector_lists=(), b0=False):
+    """Evaluate axis expressions or one vector expression with a sample axis."""
+    parsed = _gradient_sample_nodes(text, b0)
+    if parsed is None:
+        return None
+    vector_expression, nodes = parsed
     list_indices = list_indices or {}
     dimensions = dimensions or {}
 
@@ -379,12 +395,10 @@ def gradient_samples(text, parameters, *, dimensions=None, iteration=0, indexed_
     try:
         with np.errstate(divide="raise", invalid="raise", over="raise"):
             if vector_expression:
-                # An empty tuple preserves the empty PPG subscript in the Python AST.
-                expression = VECTOR_USE.sub(r"\1[()]", components[0].strip())
-                value = np.atleast_1d(evaluate(ast.parse(expression, mode="eval").body))
+                value = np.atleast_1d(evaluate(nodes[0]))
                 samples = np.broadcast_to(value, (3, value.shape[-1]))
             else:
-                values = [np.atleast_1d(evaluate(ast.parse(part.strip(), mode="eval").body)) for part in components]
+                values = [np.atleast_1d(evaluate(node)) for node in nodes]
                 samples = np.stack(np.broadcast_arrays(*values))
     except (FloatingPointError, IndexError, SyntaxError, ValueError, ZeroDivisionError):
         return None
