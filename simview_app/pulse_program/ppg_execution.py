@@ -375,7 +375,8 @@ def has_early_exit(codes):
 def use_compiled_epi_train(structure):
     """The compact waveform builder expects one shaped train and a gate at EpiD2."""
     parameters = structure["parameters"]
-    return (parameters.get("PVM_EpiRampMode") != "SystemRamp"
+    return (not structure.get("expand_epi_loops")
+            and parameters.get("PVM_EpiRampMode") != "SystemRamp"
             and parameters.get("PVM_EpiPrefixNavYes") not in ("Yes", 1)
             and parameters.get("PVM_EpiDynCorr") not in ("Yes", 1)
             and parameters.get("PVM_MbEncNBands", 1) == 1)

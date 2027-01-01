@@ -169,16 +169,40 @@ class SchematicPlotItem(pg.PlotItem):
 class SchematicPlotWidget(pg.PlotWidget):
     def __init__(self, *, viewBox=None):
         super().__init__(plotItem=SchematicPlotItem(viewBox=viewBox))
+        self._loop_menu_pressed = False
 
-    def contextMenuEvent(self, event):
-        scene_position = self.mapToScene(event.pos())
-        for item in self.items(event.pos()):
+    def _loop_menu_at(self, position):
+        scene_position = self.mapToScene(position)
+        for item in self.items(position):
             if (control := getattr(item, "loop_label_menu", None)) is not None:
                 label, open_menu = control
                 if label.geometry().contains(item.mapFromScene(scene_position).toPoint()):
-                    open_menu(event.globalPos())
-                    event.accept()
-                    return
+                    return open_menu
+
+    def mousePressEvent(self, event):
+        # pyqtgraph opens its own menu on release, before Windows sends
+        # the context-menu event. Keep the whole label click out of the plot.
+        if event.button() == Qt.MouseButton.RightButton:
+            self._loop_menu_pressed = self._loop_menu_at(event.pos()) is not None
+            if self._loop_menu_pressed:
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton and self._loop_menu_pressed:
+            self._loop_menu_pressed = False
+            if open_menu := self._loop_menu_at(event.pos()):
+                open_menu(event.globalPosition().toPoint())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        if open_menu := self._loop_menu_at(event.pos()):
+            open_menu(event.globalPos())
+            event.accept()
+            return
         super().contextMenuEvent(event)
 
 
@@ -881,7 +905,13 @@ class InteractionMixin(ProgramEvents):
             label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
             def open_menu(global_position):
-                menu = QtWidgets.QMenu(label)
+                if any(menu.isVisible() for menu in plot.findChildren(QtWidgets.QMenu, "loopMenu")):
+                    return
+                # Parent the popup outside the scene so it uses screen
+                # coordinates even when the plot is panned or zoomed.
+                menu = QtWidgets.QMenu(plot)
+                menu.setObjectName("loopMenu")
+                label.destroyed.connect(menu.close)
                 menu.addAction(action, lambda: toggle_loop(event))
                 menu.aboutToHide.connect(menu.deleteLater)
                 menu.popup(global_position)

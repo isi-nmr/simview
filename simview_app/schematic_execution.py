@@ -3,6 +3,7 @@
 from .pulse_program.ppg_events import ProgramEvents
 from .pulse_program.ppg_execution import (
     MAX_INSTRUCTIONS, MODULE_MARKER, execute_records, fold_counter_blocks, fold_linear_counter_loops,
+    use_compiled_epi_train,
 )
 from .pulse_program.ppg_gradients import ProgramGradientView, with_gradient_list_indices
 from .pulse_program.ppg_signals import TRIGGER_JUMP, describe_trigger_branch
@@ -87,5 +88,27 @@ class ProgramExecutionView:
         self.unresolved_condition = expression
 
 
-class ProgramPreview(ProgramExecutionView, ProgramGradientView, ProgramEvents):
+class SchematicExecutionView(ProgramExecutionView):
+    """Keep the entire EPI train visible even without a combined waveform."""
+
+    def build_full_ppg_schematic_events(self):
+        events = super().build_full_ppg_schematic_events()
+        structure = self.pulseProgramStructure
+        if (structure.get("execute_counted_loops") and use_compiled_epi_train(structure)
+                and any(event["kind"] == "loop" and not event["expanded"]
+                        and event["source"].casefold() == "epi.mod"
+                        and event["count_token"] == "PVM_EpiEchoCounter"
+                        and (event["count"] or 0) > 1 for event in events)):
+            # The compact interpreter left a single body for the waveform
+            # builder, but the renderer could not combine this readout.
+            # Retry via ordinary parallel EPI execution on a private copy.
+            self.pulseProgramStructure = {**structure, "expand_epi_loops": True}
+            try:
+                return super().build_full_ppg_schematic_events()
+            finally:
+                self.pulseProgramStructure = structure
+        return events
+
+
+class ProgramPreview(SchematicExecutionView, ProgramGradientView, ProgramEvents):
     """Expand a program and resolve its gradient waveforms without GUI state."""

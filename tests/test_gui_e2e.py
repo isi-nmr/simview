@@ -141,6 +141,12 @@ def test_schematic_batches_paths_and_keeps_individual_readings(qapp, slices):
 
 def test_unfolded_schematic_yields_to_gui_and_keeps_zoom(qapp, isolated_settings, monkeypatch):
     from simview_app import schematic_preview
+    from itertools import count
+
+    # Advance only the renderer's time budget deterministically. On fast
+    # hosts all 160 slices can otherwise fit in one 12 ms frame.
+    clock = count()
+    monkeypatch.setattr("simview_app.interaction.perf_counter", lambda: next(clock) * .00025)
 
     preparing, release = Event(), Event()
     plan = schematic_preview.plan_schematic_events
@@ -221,6 +227,10 @@ def qapp() -> QtWidgets.QApplication:
     app = QtWidgets.QApplication.instance()
     if app is None:
         app = QtWidgets.QApplication([])
+    # The Windows offscreen plugin may have no fonts and use square
+    # placeholders, which prevents timing labels fitting their brackets.
+    if os.name == "nt" and not QtGui.QFontDatabase.families():
+        QtGui.QFontDatabase.addApplicationFont(str(Path(os.environ["WINDIR"]) / "Fonts/segoeui.ttf"))
     return app
 
 
@@ -407,15 +417,19 @@ def test_ppg_loop_label_menu_expands_one_loop_and_warns_at_preview_limit(qapp, i
     dialog = gui._sequenceSchematicDialog
     plot = dialog.findChild(pg.PlotWidget)
 
-    def select_action(text, action):
+    def select_action(text, action, *, mouse=False):
         proxy, label = next((item, label) for item in plot.items() if isinstance(item, QtWidgets.QGraphicsProxyWidget)
                             for label in item.widget().findChildren(QtWidgets.QLabel) if label.text() == text)
         center = label.mapTo(proxy.widget(), label.rect().center())
         position = plot.mapFromScene(proxy.mapToScene(QtCore.QPointF(center)))
         viewport = plot.viewport()
-        context = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position))
-        QtWidgets.QApplication.sendEvent(viewport, context)
-        menu = label.findChild(QtWidgets.QMenu)
+        if mouse:
+            QtTest.QTest.mouseClick(viewport, QtCore.Qt.MouseButton.RightButton, pos=position)
+        else:
+            context = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse, position, viewport.mapToGlobal(position))
+            QtWidgets.QApplication.sendEvent(viewport, context)
+        menu = plot.findChild(QtWidgets.QMenu, "loopMenu")
+        assert menu is not None and menu.isVisible() and menu.graphicsProxyWidget() is None
         rendered = QtTest.QSignalSpy(plot.getViewBox().schematicRendered)
         next(item for item in menu.actions() if item.text() == action).trigger()
         menu.close()
@@ -427,7 +441,7 @@ def test_ppg_loop_label_menu_expands_one_loop_and_warns_at_preview_limit(qapp, i
         intermediate_updates = []
         plot.getViewBox().sigXRangeChanged.connect(lambda *_: intermediate_updates.append(dialog.updatesEnabled()))
         assert plot.cursor_time_from_x(1e6) == pytest.approx(300e-6)
-        select_action("Slices 1/2", "Expand this loop")
+        select_action("Slices 1/2", "Expand this loop", mouse=True)
         assert plot.viewRange()[0] == pytest.approx(initial)
         assert intermediate_updates and not any(intermediate_updates)
         assert plot.cursor_time_from_x(1e6) == pytest.approx(500e-6)
